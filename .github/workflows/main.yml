@@ -10,18 +10,23 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
-      - name: Estrai progetto dallo ZIP
+      - name: Estrai progetto
         run: |
-          ZIP_FILE=$(ls -1 *.zip | head -n 1)
-          unzip -o "$ZIP_FILE" -d project
-          python3 -c '
-          from pathlib import Path
-          q, nl, bs = chr(34), chr(10), chr(92)
-          p = Path("project/app/src/main/java/com/nico/pixelprocam/MainActivity.kt")
-          t = p.read_text(encoding="utf-8")
-          for k in ("ISO", "S", "AF", "EV", "WB"):
-              t = t.replace(q + k + nl, q + k + bs + "n")
-          p.write_text(t, encoding="utf-8")
-          x = Path("project/app/src/main/res/layout/activity_main.xml")
-          x.write_text(x.read_text(encoding="utf-8").
+          unzip -o PixelProCam-Android.zip -d project
+          perl -0777 -pi -e 's/"(ISO|S|AF|EV|WB)\r?\n/"$1\\n/g' project/app/src/main/java/com/nico/pixelprocam/MainActivity.kt
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Compila APK
+        working-directory: project
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PixelProCam-APK
+          path: project/app/build/outputs/apk/debug/app-debug.apk
