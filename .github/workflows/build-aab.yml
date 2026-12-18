@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Prepara sorgenti e aggiorna a API 36 (versionCode 60)
+      - name: Prepara sorgenti e aggiorna a API 36 (versionCode 61)
         run: |
           if [ -f "PixelProCam-Android.zip" ]; then
             ZIP_FILE="PixelProCam-Android.zip"
@@ -34,7 +34,7 @@ jobs:
           [ ! -f "$GRADLE_FILE" ] && GRADLE_FILE="$PROJ/app/build.gradle"
           sed -i -E 's/(compileSdk[[:space:]]*=?[[:space:]]*)35/\136/g' "$GRADLE_FILE"
           sed -i -E 's/(targetSdk[[:space:]]*=?[[:space:]]*)35/\136/g' "$GRADLE_FILE"
-          sed -i -E 's/(versionCode[[:space:]]*=?[[:space:]]*)(58|59)/\160/g' "$GRADLE_FILE"
+          sed -i -E 's/(versionCode[[:space:]]*=?[[:space:]]*)(58|59|60)/\161/g' "$GRADLE_FILE"
           echo "PROJECT_DIR=$PROJ" >> "$GITHUB_ENV"
 
       - name: Configura Java 17
@@ -92,7 +92,7 @@ jobs:
             yes | "$ANDROID_HOME/cmdline-tools/latest/sdkmanager" --licenses > /dev/null 2>&1 || true
           fi
 
-      - name: Attiva simboli di debug nativi
+      - name: Attiva offuscamento R8 e simboli di debug
         run: |
           cat << 'EOF' > "$RUNNER_TEMP/symbols.gradle"
           allprojects { proj ->
@@ -101,6 +101,15 @@ jobs:
                   if (ac != null) {
                       ac.finalizeDsl { extension ->
                           def release = extension.buildTypes.getByName("release")
+                          release.minifyEnabled = true
+                          release.shrinkResources = true
+                          if (release.proguardFiles.isEmpty()) {
+                              release.proguardFiles.add(extension.getDefaultProguardFile("proguard-android-optimize.txt"))
+                              def customRules = proj.file("proguard-rules.pro")
+                              if (customRules.exists()) {
+                                  release.proguardFiles.add(customRules)
+                              }
+                          }
                           release.ndk.debugSymbolLevel = "FULL"
                       }
                   }
@@ -125,7 +134,7 @@ jobs:
       - name: Carica AAB pronto per Play Console
         uses: actions/upload-artifact@v4
         with:
-          name: PixelProCam-5.44-vc60-API36-AAB
+          name: PixelProCam-5.44-vc61-API36-AAB
           path: ${{ env.PROJECT_DIR }}/app/build/outputs/bundle/release/app-release.aab
           retention-days: 30
 
