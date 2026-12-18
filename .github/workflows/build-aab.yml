@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Prepara sorgenti da PixelProCam-Android.zip
+      - name: Prepara sorgenti e aggiorna a API 36 (versionCode 59)
         run: |
           if [ -f "PixelProCam-Android.zip" ]; then
             ZIP_FILE="PixelProCam-Android.zip"
@@ -30,6 +30,11 @@ jobs:
           else
             PROJ=$(dirname "$(find . -maxdepth 3 -name 'settings.gradle.kts' | head -n 1)")
           fi
+          GRADLE_FILE="$PROJ/app/build.gradle.kts"
+          [ ! -f "$GRADLE_FILE" ] && GRADLE_FILE="$PROJ/app/build.gradle"
+          sed -i -E 's/(compileSdk[[:space:]]*=?[[:space:]]*)35/\136/g' "$GRADLE_FILE"
+          sed -i -E 's/(targetSdk[[:space:]]*=?[[:space:]]*)35/\136/g' "$GRADLE_FILE"
+          sed -i -E 's/(versionCode[[:space:]]*=?[[:space:]]*)58/\159/g' "$GRADLE_FILE"
           echo "PROJECT_DIR=$PROJ" >> "$GITHUB_ENV"
 
       - name: Configura Java 17
@@ -104,7 +109,7 @@ jobs:
       - name: Carica AAB pronto per Play Console
         uses: actions/upload-artifact@v4
         with:
-          name: PixelProCam-5.44-AAB
+          name: PixelProCam-5.44-API36-AAB
           path: ${{ env.PROJECT_DIR }}/app/build/outputs/bundle/release/app-release.aab
           retention-days: 30
 
