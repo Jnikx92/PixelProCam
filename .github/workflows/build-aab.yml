@@ -1,6 +1,11 @@
 name: Build PixelProCam AAB (Play Console)
 
 on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'PixelProCam*.zip'
+      - '.github/workflows/build-aab.yml'
   workflow_dispatch:
     inputs:
       password_chiave:
@@ -16,14 +21,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Prepara sorgenti e aggiorna a API 36 (versionCode 61)
+      - name: Prepara sorgenti, aggiorna a API 36 e leggi versione
         run: |
           if [ -f "PixelProCam-Android.zip" ]; then
             ZIP_FILE="PixelProCam-Android.zip"
           else
-            ZIP_FILE=$(ls -1 PixelProCam*.zip 2>/dev/null | head -n 1 || true)
+            ZIP_FILE=$(ls -1t PixelProCam*.zip 2>/dev/null | head -n 1 || true)
           fi
           if [ -n "$ZIP_FILE" ]; then
+            rm -rf build_src
             mkdir -p build_src
             unzip -qo "$ZIP_FILE" -d build_src
             PROJ=$(dirname "$(find build_src -name 'settings.gradle.kts' | head -n 1)")
@@ -34,8 +40,12 @@ jobs:
           [ ! -f "$GRADLE_FILE" ] && GRADLE_FILE="$PROJ/app/build.gradle"
           sed -i -E 's/(compileSdk[[:space:]]*=?[[:space:]]*)35/\136/g' "$GRADLE_FILE"
           sed -i -E 's/(targetSdk[[:space:]]*=?[[:space:]]*)35/\136/g' "$GRADLE_FILE"
-          sed -i -E 's/(versionCode[[:space:]]*=?[[:space:]]*)(58|59|60)/\161/g' "$GRADLE_FILE"
+          APP_VER_NAME=$(grep -m1 'versionName' "$GRADLE_FILE" | sed -E 's/.*"([^"]+)".*/\1/')
+          APP_VER_CODE=$(grep -m1 'versionCode' "$GRADLE_FILE" | grep -oE '[0-9]+')
           echo "PROJECT_DIR=$PROJ" >> "$GITHUB_ENV"
+          echo "APP_VER_NAME=${APP_VER_NAME:-unknown}" >> "$GITHUB_ENV"
+          echo "APP_VER_CODE=${APP_VER_CODE:-0}" >> "$GITHUB_ENV"
+          echo "Versione rilevata: ${APP_VER_NAME} (versionCode ${APP_VER_CODE})"
 
       - name: Configura Java 17
         uses: actions/setup-java@v4
@@ -134,7 +144,7 @@ jobs:
       - name: Carica AAB pronto per Play Console
         uses: actions/upload-artifact@v4
         with:
-          name: PixelProCam-5.44-vc61-API36-AAB
+          name: PixelProCam-${{ env.APP_VER_NAME }}-vc${{ env.APP_VER_CODE }}-API36-AAB
           path: ${{ env.PROJECT_DIR }}/app/build/outputs/bundle/release/app-release.aab
           retention-days: 30
 
