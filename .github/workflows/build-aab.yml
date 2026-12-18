@@ -1,0 +1,117 @@
+name: Build PixelProCam AAB (Play Console)
+
+on:
+  workflow_dispatch:
+    inputs:
+      password_chiave:
+        description: 'Password chiave di firma (min 6 caratteri, serve solo la prima volta)'
+        required: false
+        default: ''
+
+jobs:
+  build-aab:
+    name: Compila AAB firmato per Play Console
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepara sorgenti da PixelProCam-Android.zip
+        run: |
+          if [ -f "PixelProCam-Android.zip" ]; then
+            ZIP_FILE="PixelProCam-Android.zip"
+          else
+            ZIP_FILE=$(ls -1 PixelProCam*.zip 2>/dev/null | head -n 1 || true)
+          fi
+          if [ -n "$ZIP_FILE" ]; then
+            mkdir -p build_src
+            unzip -qo "$ZIP_FILE" -d build_src
+            PROJ=$(dirname "$(find build_src -name 'settings.gradle.kts' | head -n 1)")
+          else
+            PROJ=$(dirname "$(find . -maxdepth 3 -name 'settings.gradle.kts' | head -n 1)")
+          fi
+          echo "PROJECT_DIR=$PROJ" >> "$GITHUB_ENV"
+
+      - name: Configura Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Configura Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Prepara o genera chiave di firma Play Console
+        id: keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          INPUT_PASS: ${{ inputs.password_chiave }}
+        run: |
+          KS_FILE="$RUNNER_TEMP/upload-keystore.jks"
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$KS_FILE"
+            echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
+            echo "generated=false" >> "$GITHUB_OUTPUT"
+          else
+            if [ "${#INPUT_PASS}" -lt 6 ]; then
+              echo "::error::Inserisci una password di almeno 6 caratteri nel campo password_chiave."
+              exit 1
+            fi
+            echo "::add-mask::$INPUT_PASS"
+            keytool -genkeypair -v -keystore "$KS_FILE" -storetype PKCS12 \
+              -keyalg RSA -keysize 2048 -validity 10000 -alias upload \
+              -storepass "$INPUT_PASS" -keypass "$INPUT_PASS" \
+              -dname "CN=Nico, O=PixelProCam, C=IT"
+            mkdir -p "$RUNNER_TEMP/chiave_backup"
+            cp "$KS_FILE" "$RUNNER_TEMP/chiave_backup/upload-keystore.jks"
+            base64 -w 0 "$KS_FILE" > "$RUNNER_TEMP/chiave_backup/KEYSTORE_BASE64.txt"
+            echo "KEYSTORE_PASSWORD=$INPUT_PASS" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=upload" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$INPUT_PASS" >> "$GITHUB_ENV"
+            echo "generated=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "KEYSTORE_FILE=$KS_FILE" >> "$GITHUB_ENV"
+
+      - name: Accetta licenze Android SDK
+        run: |
+          if [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          elif [ -x "$ANDROID_HOME/cmdline-tools/latest/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/sdkmanager" --licenses > /dev/null 2>&1 || true
+          fi
+
+      - name: Compila e firma AAB Release
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          gradle bundleRelease --no-daemon --stacktrace
+          AAB="app/build/outputs/bundle/release/app-release.aab"
+          if ! jarsigner -verify "$AAB" | grep -q "jar verified"; then
+            jarsigner -sigalg SHA256withRSA -digestalg SHA-256 \
+              -keystore "$KEYSTORE_FILE" \
+              -storepass "$KEYSTORE_PASSWORD" \
+              -keypass "$KEY_PASSWORD" \
+              "$AAB" "$KEY_ALIAS"
+          fi
+          jarsigner -verify "$AAB"
+
+      - name: Carica AAB pronto per Play Console
+        uses: actions/upload-artifact@v4
+        with:
+          name: PixelProCam-5.44-AAB
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/bundle/release/app-release.aab
+          retention-days: 30
+
+      - name: Carica chiave di firma da salvare (solo primo avvio)
+        if: steps.keystore.outputs.generated == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: SALVA-CHIAVE-FIRMA
+          path: ${{ runner.temp }}/chiave_backup/
+          retention-days: 7
