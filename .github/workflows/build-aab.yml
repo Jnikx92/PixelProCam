@@ -1,172 +1,4 @@
-name: Build PixelProCam AAB (Play Console)
-
-on:
-  push:
-    branches: [ main, master ]
-    paths:
-      - 'PixelProCam*.zip'
-      - '.github/workflows/build-aab.yml'
-  workflow_dispatch:
-    inputs:
-      password_chiave:
-        description: 'Password chiave di firma (min 6 caratteri, serve solo la prima volta)'
-        required: false
-        default: ''
-
-jobs:
-  build-aab:
-    name: Compila AAB firmato per Play Console
-    runs-on: ubuntu-latest
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Prepara sorgenti, aggiorna a API 36 e leggi versione
-        run: |
-          if [ -f "PixelProCam-Android.zip" ]; then
-            ZIP_FILE="PixelProCam-Android.zip"
-          else
-            ZIP_FILE=$(ls -1t PixelProCam*.zip 2>/dev/null | head -n 1 || true)
-          fi
-          if [ -n "$ZIP_FILE" ]; then
-            rm -rf build_src
-            mkdir -p build_src
-            unzip -qo "$ZIP_FILE" -d build_src
-            PROJ=$(dirname "$(find build_src -name 'settings.gradle.kts' | head -n 1)")
-          else
-            PROJ=$(dirname "$(find . -maxdepth 3 -name 'settings.gradle.kts' | head -n 1)")
-          fi
-          GRADLE_FILE="$PROJ/app/build.gradle.kts"
-          if [ ! -f "$GRADLE_FILE" ]; then
-            GRADLE_FILE="$PROJ/app/build.gradle"
-          fi
-          sed -i -E 's/(compileSdk[[:space:]]*=?[[:space:]]*)35/\136/g' "$GRADLE_FILE"
-          sed -i -E 's/(targetSdk[[:space:]]*=?[[:space:]]*)35/\136/g' "$GRADLE_FILE"
-          APP_VER_NAME=$(grep -m1 'versionName' "$GRADLE_FILE" | sed -E 's/.*"([^"]+)".*/\1/')
-          APP_VER_CODE=$(grep -m1 'versionCode' "$GRADLE_FILE" | grep -oE '[0-9]+')
-          echo "PROJECT_DIR=$PROJ" >> "$GITHUB_ENV"
-          echo "APP_VER_NAME=${APP_VER_NAME:-unknown}" >> "$GITHUB_ENV"
-          echo "APP_VER_CODE=${APP_VER_CODE:-0}" >> "$GITHUB_ENV"
-          echo "Versione rilevata: ${APP_VER_NAME} (versionCode ${APP_VER_CODE})"
-
-      - name: Configura Java 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '17'
-
-      - name: Configura Gradle 8.7
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.7'
-
-      - name: Prepara o genera chiave di firma Play Console
-        id: keystore
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          INPUT_PASS: ${{ inputs.password_chiave }}
-        run: |
-          KS_FILE="$RUNNER_TEMP/upload-keystore.jks"
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > "$KS_FILE"
-            echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
-            echo "KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
-            echo "KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
-            echo "generated=false" >> "$GITHUB_OUTPUT"
-          else
-            if [ "${#INPUT_PASS}" -lt 6 ]; then
-              echo "::error::Inserisci una password di almeno 6 caratteri nel campo password_chiave."
-              exit 1
-            fi
-            echo "::add-mask::$INPUT_PASS"
-            keytool -genkeypair -v -keystore "$KS_FILE" -storetype PKCS12 \
-              -keyalg RSA -keysize 2048 -validity 10000 -alias upload \
-              -storepass "$INPUT_PASS" -keypass "$INPUT_PASS" \
-              -dname "CN=Nico, O=PixelProCam, C=IT"
-            mkdir -p "$RUNNER_TEMP/chiave_backup"
-            cp "$KS_FILE" "$RUNNER_TEMP/chiave_backup/upload-keystore.jks"
-            base64 -w 0 "$KS_FILE" > "$RUNNER_TEMP/chiave_backup/KEYSTORE_BASE64.txt"
-            echo "KEYSTORE_PASSWORD=$INPUT_PASS" >> "$GITHUB_ENV"
-            echo "KEY_ALIAS=upload" >> "$GITHUB_ENV"
-            echo "KEY_PASSWORD=$INPUT_PASS" >> "$GITHUB_ENV"
-            echo "generated=true" >> "$GITHUB_OUTPUT"
-          fi
-          echo "KEYSTORE_FILE=$KS_FILE" >> "$GITHUB_ENV"
-
-      - name: Accetta licenze Android SDK e configura NDK compatibile
-        run: |
-          SDKM=""
-          if [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
-            SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          elif [ -x "$ANDROID_HOME/cmdline-tools/latest/sdkmanager" ]; then
-            SDKM="$ANDROID_HOME/cmdline-tools/latest/sdkmanager"
-          fi
-          if [ -n "$SDKM" ]; then
-            yes | "$SDKM" --licenses > /dev/null 2>&1 || true
-          fi
-
-          NDK_VER=""
-          if [ -d "$ANDROID_HOME/ndk" ]; then
-            for v in $(ls -1 "$ANDROID_HOME/ndk" 2>/dev/null | grep -E '^(26|27)\.' | sort -V -r); do
-              if [ -f "$ANDROID_HOME/ndk/$v/source.properties" ]; then
-                NDK_VER="$v"
-                break
-              fi
-            done
-            if [ -z "$NDK_VER" ]; then
-              for v in $(ls -1 "$ANDROID_HOME/ndk" 2>/dev/null | sort -V -r); do
-                if [ -f "$ANDROID_HOME/ndk/$v/source.properties" ]; then
-                  NDK_VER="$v"
-                  break
-                fi
-              done
-            fi
-          fi
-          if [ -z "$NDK_VER" ] && [ -n "$SDKM" ]; then
-            yes | "$SDKM" "ndk;26.1.10909125"
-            if [ -f "$ANDROID_HOME/ndk/26.1.10909125/source.properties" ]; then
-              NDK_VER="26.1.10909125"
-            fi
-          fi
-          echo "ANDROID_NDK_VERSION=$NDK_VER" >> "$GITHUB_ENV"
-          if [ -n "$NDK_VER" ]; then
-            echo "ANDROID_NDK_DIR=$ANDROID_HOME/ndk/$NDK_VER" >> "$GITHUB_ENV"
-          fi
-          echo "NDK configurato per simboli nativi: ${NDK_VER:-default AGP}"
-
-      - name: Attiva R8 (mapping.txt) e simboli di debug nativi
-        run: |
-          cat << 'EOF' > "$RUNNER_TEMP/symbols.gradle"
-          allprojects { proj ->
-              proj.plugins.withId("com.android.application") {
-                  def ac = proj.extensions.findByName("androidComponents")
-                  if (ac != null) {
-                      ac.finalizeDsl { extension ->
-                          def ndkVer = System.getenv("ANDROID_NDK_VERSION")
-                          if (ndkVer != null && !ndkVer.trim().isEmpty()) {
-                              extension.ndkVersion = ndkVer.trim()
-                          }
-                          def release = extension.buildTypes.getByName("release")
-                          release.minifyEnabled = true
-                          release.shrinkResources = true
-                          if (release.proguardFiles.isEmpty()) {
-                              release.proguardFiles.add(extension.getDefaultProguardFile("proguard-android-optimize.txt"))
-                              def customRules = proj.file("proguard-rules.pro")
-                              if (customRules.exists()) {
-                                  release.proguardFiles.add(customRules)
-                              }
-                          }
-                          release.ndk.debugSymbolLevel = "SYMBOL_TABLE"
-                      }
-                  }
-              }
-          }
-          EOF
-
-      - name: Compila, garantisci simboli nativi nell'AAB e firma Release
+      - name: Compila, integra simboli puliti (zero directory) e firma AAB Release
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
           set -euo pipefail
@@ -221,8 +53,8 @@ jobs:
             done <<< "$SO_LIST"
 
             if [ "$ADDED_SYMS" -gt 0 ]; then
-              echo "Inserimento di $ADDED_SYMS simboli nativi direttamente in BUNDLE-METADATA dell'AAB..."
-              (cd "$WORK_SYM/aab_meta" && zip -q -r -u "$AAB_ABS" BUNDLE-METADATA/)
+              echo "Inserimento pulito di $ADDED_SYMS simboli nativi nell'AAB (senza voci directory né extra Unix)..."
+              (cd "$WORK_SYM/aab_meta" && zip -q -D -X -r -u "$AAB_ABS" BUNDLE-METADATA)
             fi
           fi
 
@@ -231,16 +63,21 @@ jobs:
             if ! unzip -Z1 "$AAB_ABS" | grep -qxF "BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map"; then
               mkdir -p "$WORK_SYM/aab_map/BUNDLE-METADATA/com.android.tools.build.obfuscation"
               cp "app/build/outputs/mapping/release/mapping.txt" "$WORK_SYM/aab_map/BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map"
-              (cd "$WORK_SYM/aab_map" && zip -q -r -u "$AAB_ABS" BUNDLE-METADATA/)
+              (cd "$WORK_SYM/aab_map" && zip -q -D -X -r -u "$AAB_ABS" BUNDLE-METADATA)
             fi
           fi
 
-          echo "=== Verifica finale BUNDLE-METADATA nell'AAB ==="
-          unzip -l "$AAB_ABS" | grep -E 'BUNDLE-METADATA/(com\.android\.tools\.build\.debugsymbols|com\.android\.tools\.build\.obfuscation)' || true
+          zip -q -d "$AAB_ABS" 'META-INF/*' 2>/dev/null || true
+
+          DIR_COUNT=$(unzip -Z1 "$AAB_ABS" | grep -c '/$' || true)
           SYM_COUNT=$(unzip -Z1 "$AAB_ABS" | grep -cE '^BUNDLE-METADATA/com\.android\.tools\.build\.debugsymbols/[^/]+/[^/]+\.so\.(sym|dbg)$' || true)
           MAP_COUNT=$(unzip -Z1 "$AAB_ABS" | grep -c '^BUNDLE-METADATA/com\.android\.tools\.build\.obfuscation/proguard\.map$' || true)
-          echo "Riepilogo: $SO_COUNT librerie .so, $SYM_COUNT simboli nativi nell'AAB, $MAP_COUNT proguard.map"
+          echo "Riepilogo AAB: $SO_COUNT .so, $SYM_COUNT simboli nativi, $MAP_COUNT proguard.map, $DIR_COUNT voci directory"
 
+          if [ "$DIR_COUNT" -ne 0 ]; then
+            echo "::error::Trovate $DIR_COUNT voci directory nell'AAB!"
+            exit 1
+          fi
           if [ "$SO_COUNT" -gt 0 ] && [ "$SYM_COUNT" -lt "$SO_COUNT" ]; then
             echo "::error::Simboli di debug nativi incompleti nell'AAB ($SYM_COUNT/$SO_COUNT)!"
             exit 1
@@ -250,42 +87,10 @@ jobs:
             exit 1
           fi
 
-          if ! jarsigner -verify "$AAB_ABS" | grep -q "jar verified"; then
-            jarsigner -sigalg SHA256withRSA -digestalg SHA-256 \
-              -keystore "$KEYSTORE_FILE" \
-              -storepass "$KEYSTORE_PASSWORD" \
-              -keypass "$KEY_PASSWORD" \
-              "$AAB_ABS" "$KEY_ALIAS"
-          fi
-          jarsigner -verify "$AAB_ABS"
+          jarsigner -sigalg SHA256withRSA -digestalg SHA-256 \
+            -keystore "$KEYSTORE_FILE" \
+            -storepass "$KEYSTORE_PASSWORD" \
+            -keypass "$KEY_PASSWORD" \
+            "$AAB_ABS" "$KEY_ALIAS"
 
-      - name: Carica AAB pronto per Play Console
-        uses: actions/upload-artifact@v4
-        with:
-          name: PixelProCam-${{ env.APP_VER_NAME }}-vc${{ env.APP_VER_CODE }}-API36-AAB
-          path: ${{ env.PROJECT_DIR }}/app/build/outputs/bundle/release/app-release.aab
-          retention-days: 30
-
-      - name: Carica solo simboli nativi (pronto per Play Console, senza mapping.txt)
-        uses: actions/upload-artifact@v4
-        with:
-          name: PixelProCam-${{ env.APP_VER_NAME }}-vc${{ env.APP_VER_CODE }}-SIMBOLI-NATIVI
-          path: ${{ runner.temp }}/native_symbols_only/
-          if-no-files-found: ignore
-          retention-days: 30
-
-      - name: Carica mapping R8 separato (deoffuscamento Kotlin/Java)
-        uses: actions/upload-artifact@v4
-        with:
-          name: PixelProCam-${{ env.APP_VER_NAME }}-vc${{ env.APP_VER_CODE }}-MAPPING-R8
-          path: ${{ runner.temp }}/mapping_r8_only/mapping.txt
-          if-no-files-found: ignore
-          retention-days: 30
-
-      - name: Carica chiave di firma da salvare (solo primo avvio)
-        if: steps.keystore.outputs.generated == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: SALVA-CHIAVE-FIRMA
-          path: ${{ runner.temp }}/chiave_backup/
-          retention-days: 7
+          jarsigner -verify -strict "$AAB_ABS"
