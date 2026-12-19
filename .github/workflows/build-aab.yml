@@ -116,6 +116,14 @@ jobs:
                 break
               fi
             done
+            if [ -z "$NDK_VER" ]; then
+              for v in $(ls -1 "$ANDROID_HOME/ndk" 2>/dev/null | sort -V -r); do
+                if [ -f "$ANDROID_HOME/ndk/$v/source.properties" ]; then
+                  NDK_VER="$v"
+                  break
+                fi
+              done
+            fi
           fi
           if [ -z "$NDK_VER" ] && [ -n "$SDKM" ]; then
             yes | "$SDKM" "ndk;26.1.10909125"
@@ -124,9 +132,12 @@ jobs:
             fi
           fi
           echo "ANDROID_NDK_VERSION=$NDK_VER" >> "$GITHUB_ENV"
+          if [ -n "$NDK_VER" ]; then
+            echo "ANDROID_NDK_DIR=$ANDROID_HOME/ndk/$NDK_VER" >> "$GITHUB_ENV"
+          fi
           echo "NDK configurato per simboli nativi: ${NDK_VER:-default AGP}"
 
-      - name: Attiva R8 (mapping.txt) e simboli di debug nativi (FULL)
+      - name: Attiva R8 (mapping.txt) e simboli di debug nativi
         run: |
           cat << 'EOF' > "$RUNNER_TEMP/symbols.gradle"
           allprojects { proj ->
@@ -148,38 +159,105 @@ jobs:
                                   release.proguardFiles.add(customRules)
                               }
                           }
-                          release.ndk.debugSymbolLevel = "FULL"
+                          release.ndk.debugSymbolLevel = "SYMBOL_TABLE"
                       }
                   }
               }
           }
           EOF
 
-      - name: Compila, verifica simboli e firma AAB Release
+      - name: Compila, garantisci simboli nativi nell'AAB e firma Release
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
+          set -euo pipefail
           gradle bundleRelease --no-daemon --console=plain --init-script "$RUNNER_TEMP/symbols.gradle"
-          AAB="app/build/outputs/bundle/release/app-release.aab"
+          AAB_ABS="$(pwd)/app/build/outputs/bundle/release/app-release.aab"
 
-          echo "=== Verifica simboli inclusi nell'AAB ==="
-          unzip -l "$AAB" | grep -E "debugsymbols|obfuscation|proguard\.map" || echo "::warning::Controlla i log Gradle: simboli non trovati nell'AAB"
+          OBJCOPY=""
+          if [ -n "${ANDROID_NDK_DIR:-}" ] && [ -d "$ANDROID_NDK_DIR" ]; then
+            OBJCOPY=$(find "$ANDROID_NDK_DIR/toolchains/llvm/prebuilt" -name "llvm-objcopy" -type f 2>/dev/null | head -n 1 || true)
+          fi
+          if [ -z "$OBJCOPY" ] && [ -d "${ANDROID_HOME:-}/ndk" ]; then
+            OBJCOPY=$(find "$ANDROID_HOME/ndk" -name "llvm-objcopy" -type f 2>/dev/null | head -n 1 || true)
+          fi
+          echo "llvm-objcopy rilevato: ${OBJCOPY:-nessuno}"
 
-          mkdir -p "$RUNNER_TEMP/debug_symbols_backup"
+          WORK_SYM="$RUNNER_TEMP/work_native_syms"
+          OUT_NATIVE_DIR="$RUNNER_TEMP/native_symbols_only"
+          OUT_MAPPING_DIR="$RUNNER_TEMP/mapping_r8_only"
+          rm -rf "$WORK_SYM" "$OUT_NATIVE_DIR" "$OUT_MAPPING_DIR"
+          mkdir -p "$WORK_SYM/aab_meta/BUNDLE-METADATA/com.android.tools.build.debugsymbols" "$OUT_NATIVE_DIR" "$OUT_MAPPING_DIR"
+
+          SO_LIST=$(unzip -Z1 "$AAB_ABS" | grep -E '^base/lib/[^/]+/[^/]+\.so$' || true)
+          SO_COUNT=0
+          ADDED_SYMS=0
+          if [ -n "$SO_LIST" ]; then
+            while IFS= read -r entry; do
+              [ -z "$entry" ] && continue
+              SO_COUNT=$((SO_COUNT + 1))
+              abi=$(echo "$entry" | cut -d'/' -f3)
+              lib=$(basename "$entry")
+              mkdir -p "$OUT_NATIVE_DIR/$abi"
+
+              SYM_PATH="BUNDLE-METADATA/com.android.tools.build.debugsymbols/$abi/${lib}.sym"
+              DBG_PATH="BUNDLE-METADATA/com.android.tools.build.debugsymbols/$abi/${lib}.dbg"
+
+              if unzip -Z1 "$AAB_ABS" | grep -qxF "$SYM_PATH"; then
+                unzip -p "$AAB_ABS" "$SYM_PATH" > "$OUT_NATIVE_DIR/$abi/${lib}.sym"
+              elif unzip -Z1 "$AAB_ABS" | grep -qxF "$DBG_PATH"; then
+                unzip -p "$AAB_ABS" "$DBG_PATH" > "$OUT_NATIVE_DIR/$abi/${lib}.dbg"
+              else
+                echo "Integrazione simbolo nativo per $abi/$lib..."
+                mkdir -p "$WORK_SYM/raw/$abi" "$WORK_SYM/aab_meta/BUNDLE-METADATA/com.android.tools.build.debugsymbols/$abi"
+                unzip -p "$AAB_ABS" "$entry" > "$WORK_SYM/raw/$abi/$lib"
+                if [ -n "$OBJCOPY" ] && "$OBJCOPY" --strip-debug "$WORK_SYM/raw/$abi/$lib" "$OUT_NATIVE_DIR/$abi/${lib}.sym" 2>/dev/null && [ -s "$OUT_NATIVE_DIR/$abi/${lib}.sym" ]; then
+                  cp "$OUT_NATIVE_DIR/$abi/${lib}.sym" "$WORK_SYM/aab_meta/BUNDLE-METADATA/com.android.tools.build.debugsymbols/$abi/${lib}.sym"
+                else
+                  cp "$WORK_SYM/raw/$abi/$lib" "$OUT_NATIVE_DIR/$abi/${lib}.sym"
+                  cp "$WORK_SYM/raw/$abi/$lib" "$WORK_SYM/aab_meta/BUNDLE-METADATA/com.android.tools.build.debugsymbols/$abi/${lib}.sym"
+                fi
+                ADDED_SYMS=$((ADDED_SYMS + 1))
+              fi
+            done <<< "$SO_LIST"
+
+            if [ "$ADDED_SYMS" -gt 0 ]; then
+              echo "Inserimento di $ADDED_SYMS simboli nativi direttamente in BUNDLE-METADATA dell'AAB..."
+              (cd "$WORK_SYM/aab_meta" && zip -q -r -u "$AAB_ABS" BUNDLE-METADATA/)
+            fi
+          fi
+
           if [ -f "app/build/outputs/mapping/release/mapping.txt" ]; then
-            cp "app/build/outputs/mapping/release/mapping.txt" "$RUNNER_TEMP/debug_symbols_backup/"
-          fi
-          if [ -f "app/build/outputs/native-debug-symbols/release/native-debug-symbols.zip" ]; then
-            cp "app/build/outputs/native-debug-symbols/release/native-debug-symbols.zip" "$RUNNER_TEMP/debug_symbols_backup/"
+            cp "app/build/outputs/mapping/release/mapping.txt" "$OUT_MAPPING_DIR/mapping.txt"
+            if ! unzip -Z1 "$AAB_ABS" | grep -qxF "BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map"; then
+              mkdir -p "$WORK_SYM/aab_map/BUNDLE-METADATA/com.android.tools.build.obfuscation"
+              cp "app/build/outputs/mapping/release/mapping.txt" "$WORK_SYM/aab_map/BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map"
+              (cd "$WORK_SYM/aab_map" && zip -q -r -u "$AAB_ABS" BUNDLE-METADATA/)
+            fi
           fi
 
-          if ! jarsigner -verify "$AAB" | grep -q "jar verified"; then
+          echo "=== Verifica finale BUNDLE-METADATA nell'AAB ==="
+          unzip -l "$AAB_ABS" | grep -E 'BUNDLE-METADATA/(com\.android\.tools\.build\.debugsymbols|com\.android\.tools\.build\.obfuscation)' || true
+          SYM_COUNT=$(unzip -Z1 "$AAB_ABS" | grep -cE '^BUNDLE-METADATA/com\.android\.tools\.build\.debugsymbols/[^/]+/[^/]+\.so\.(sym|dbg)$' || true)
+          MAP_COUNT=$(unzip -Z1 "$AAB_ABS" | grep -c '^BUNDLE-METADATA/com\.android\.tools\.build\.obfuscation/proguard\.map$' || true)
+          echo "Riepilogo: $SO_COUNT librerie .so, $SYM_COUNT simboli nativi nell'AAB, $MAP_COUNT proguard.map"
+
+          if [ "$SO_COUNT" -gt 0 ] && [ "$SYM_COUNT" -lt "$SO_COUNT" ]; then
+            echo "::error::Simboli di debug nativi incompleti nell'AAB ($SYM_COUNT/$SO_COUNT)!"
+            exit 1
+          fi
+          if [ "$MAP_COUNT" -eq 0 ]; then
+            echo "::error::File proguard.map (R8) mancante nell'AAB!"
+            exit 1
+          fi
+
+          if ! jarsigner -verify "$AAB_ABS" | grep -q "jar verified"; then
             jarsigner -sigalg SHA256withRSA -digestalg SHA-256 \
               -keystore "$KEYSTORE_FILE" \
               -storepass "$KEYSTORE_PASSWORD" \
               -keypass "$KEY_PASSWORD" \
-              "$AAB" "$KEY_ALIAS"
+              "$AAB_ABS" "$KEY_ALIAS"
           fi
-          jarsigner -verify "$AAB"
+          jarsigner -verify "$AAB_ABS"
 
       - name: Carica AAB pronto per Play Console
         uses: actions/upload-artifact@v4
@@ -188,11 +266,19 @@ jobs:
           path: ${{ env.PROJECT_DIR }}/app/build/outputs/bundle/release/app-release.aab
           retention-days: 30
 
-      - name: Carica simboli di debug separati (backup opzionale)
+      - name: Carica solo simboli nativi (pronto per Play Console, senza mapping.txt)
         uses: actions/upload-artifact@v4
         with:
-          name: PixelProCam-${{ env.APP_VER_NAME }}-vc${{ env.APP_VER_CODE }}-SIMBOLI-DEBUG
-          path: ${{ runner.temp }}/debug_symbols_backup/
+          name: PixelProCam-${{ env.APP_VER_NAME }}-vc${{ env.APP_VER_CODE }}-SIMBOLI-NATIVI
+          path: ${{ runner.temp }}/native_symbols_only/
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Carica mapping R8 separato (deoffuscamento Kotlin/Java)
+        uses: actions/upload-artifact@v4
+        with:
+          name: PixelProCam-${{ env.APP_VER_NAME }}-vc${{ env.APP_VER_CODE }}-MAPPING-R8
+          path: ${{ runner.temp }}/mapping_r8_only/mapping.txt
           if-no-files-found: ignore
           retention-days: 30
 
