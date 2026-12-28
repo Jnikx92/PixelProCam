@@ -234,15 +234,8 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
             glHandler.removeCallbacks(trimMemory)
             val w = width.coerceAtLeast(1)
             val h = height.coerceAtLeast(1)
-            try {
-                compositor.setUp(w, h)
-                compositor.restart()
-            } catch (e: Throwable) {
-                // Nel video la registrazione viene prima di tutto: senza memoria per lo zoom fluido si va avanti senza
-                canFollow = false
-                if (painter == null) throw e
-                compositor.trim()
-            }
+            if (painter == null) compositor.setUp(w, h)
+            compositor.restart()
             model.onNewSession()
             awaitedTs = 0L
             val textureId = createExternalTexture()
@@ -382,8 +375,26 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
         if (!canFollow) return
         val now = System.nanoTime()
         model.onFrameLatched(input.ts, now)
+        if (painter != null && !readyForVideo(input)) return
         compositor.store(input.textureId, input.matrix, input.ts, now)
         awaitedTs = if (model.isResolved(input.ts)) 0L else input.ts
+    }
+
+    /**
+     * Nei video la memoria per seguire lo zoom si prende solo se serve davvero (Android 10 e zoom sincronizzato spento non
+     * ne hanno bisogno). La registrazione viene prima di tutto: se la memoria non basta si va avanti senza.
+     */
+    private fun readyForVideo(input: Input): Boolean {
+        if (!model.isFed()) return false
+        if (compositor.isSetFor(input.width, input.height)) return true
+        try {
+            compositor.setUp(input.width, input.height)
+        } catch (_: Throwable) {
+            canFollow = false
+            compositor.trim()
+        }
+        makeDummyCurrent()
+        return canFollow
     }
 
     private fun drain(input: Input) {
@@ -423,7 +434,7 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
                 // non deve far avanzare la corsa, o sul mirino i passi diventerebbero disuguali
                 val now = System.nanoTime()
                 val clock = if (isLoopRunning && now - vsyncNs in 0L..60_000_000L) vsyncNs else now
-                val moving = canFollow && compositor.ready && run {
+                val moving = canFollow && compositor.isSetFor(input.width, input.height) && run {
                     compositor.prepare(clock)
                     note(clock)
                     compositor.known && (compositor.animating || !model.isIdle(now))

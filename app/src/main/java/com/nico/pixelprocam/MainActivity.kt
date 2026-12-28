@@ -5513,6 +5513,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         return "${camTag}_${lensTag}_${photoAspectRatio.name}_${resTag}_${uhdrTag}"
     }
 
+    /**
+     * Mirino fino a 60 fps, che con poca luce rallenta. Dove il telefono lo offre si ferma a 24, come la Fotocamera Pixel:
+     * a 15 il mirino si muove a scatti, e lo scatto guadagnerebbe solo mezzo diaframma ma con più mosso.
+     */
+    private val calmestPreviewRange = compareBy<Range<Int>> { it.lower !in 20..24 }
+        .thenBy { abs(it.lower - 15) }.thenByDescending { it.upper }
+
     private fun resolveBestAdaptive60FallbackRange(
         provider: ProcessCameraProvider,
         selector: CameraSelector
@@ -5529,7 +5536,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val candidates = if (directRanges.isNotEmpty()) directRanges else activeAvailableFpsRanges
         val adaptive60 = candidates
             .filter { it.upper >= 58 && it.lower in 10..30 }
-            .minWithOrNull(compareBy<Range<Int>> { abs(it.lower - 15) }.thenByDescending { it.upper })
+            .minWithOrNull(calmestPreviewRange)
             ?: candidates
                 .filter { it.upper >= 58 && it.lower in 31..59 }
                 .minByOrNull { it.lower }
@@ -5607,7 +5614,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val unifiedAdaptive60 = if (previewSupports60Hz) {
             candidates
                 .filter { it.upper >= 58 && it.lower in 10..30 }
-                .minWithOrNull(compareBy<Range<Int>> { abs(it.lower - 15) }.thenByDescending { it.upper })
+                .minWithOrNull(calmestPreviewRange)
                 ?: candidates
                     .filter { it.upper >= 58 && it.lower in 31..59 }
                     .minByOrNull { it.lower }
