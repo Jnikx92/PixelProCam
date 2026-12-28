@@ -2,31 +2,74 @@ name: Compila PixelProCam APK
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, 'claude/**' ]
   workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: apk-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Estrai progetto
+
+      # I sorgenti stanno nel repository. Se qualcuno carica ancora lo zip, vince lo zip (come prima).
+      - name: Prepara sorgenti
         run: |
-          unzip -o PixelProCam-Android.zip -d project
-          perl -0777 -pi -e 's/"(ISO|S|AF|EV|WB)\r?\n/"$1\\n/g' project/app/src/main/java/com/nico/pixelprocam/MainActivity.kt
+          if [ -f PixelProCam-Android.zip ]; then
+            unzip -qo PixelProCam-Android.zip -d project
+            PROJ=project
+          else
+            PROJ=.
+          fi
+          GRADLE_FILE="$PROJ/app/build.gradle.kts"
+          echo "PROJECT_DIR=$PROJ" >> "$GITHUB_ENV"
+          echo "APP_VER_NAME=$(grep -m1 'versionName' "$GRADLE_FILE" | sed -E 's/.*"([^"]+)".*/\1/')" >> "$GITHUB_ENV"
+          if grep -q 'create("prova")' "$GRADLE_FILE"; then
+            echo "BUILD_KIND=prova" >> "$GITHUB_ENV"
+          else
+            echo "BUILD_KIND=debug" >> "$GITHUB_ENV"
+          fi
+
       - uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
+
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.7'
-      - name: Compila APK
-        working-directory: project
+          gradle-version: '8.13'
+
+      - name: Test automatici e APK
+        working-directory: ${{ env.PROJECT_DIR }}
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
-          gradle assembleDebug --no-daemon
+          TASKS="assemble${BUILD_KIND^}"
+          [ "$BUILD_KIND" = prova ] && TASKS="testProvaUnitTest $TASKS"
+          gradle $TASKS --no-daemon --console=plain
+          mkdir -p "$RUNNER_TEMP/apk"
+          cp app/build/outputs/apk/$BUILD_KIND/*.apk "$RUNNER_TEMP/apk/GcamPro-$APP_VER_NAME-$BUILD_KIND.apk"
+          ls -la "$RUNNER_TEMP/apk"
+
       - uses: actions/upload-artifact@v4
         with:
           name: PixelProCam-APK
-          path: project/app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ runner.temp }}/apk/*.apk
+
+      # Link fisso con l'ultimo APK di prova: dal telefono si apre la pagina "prova" e si tocca il file .apk
+      - name: Aggiorna la release di prova
+        if: env.BUILD_KIND == 'prova'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete prova --yes --cleanup-tag >/dev/null 2>&1 || true
+          gh release create prova "$RUNNER_TEMP"/apk/*.apk \
+            --prerelease \
+            --target "$GITHUB_SHA" \
+            --title "GcamPro $APP_VER_NAME di prova" \
+            --notes "APK di prova dal ramo $GITHUB_REF_NAME. Si installa accanto alla versione ufficiale come \"GcamPro Prova\"."

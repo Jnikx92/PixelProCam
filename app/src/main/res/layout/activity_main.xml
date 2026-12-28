@@ -1,0 +1,1659 @@
+<?xml version="1.0" encoding="utf-8"?>
+<androidx.constraintlayout.widget.ConstraintLayout
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/rootLayout"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/black">
+
+    <!-- Barra superiore minimale: Stili a sinistra e Impostazioni (ingranaggio) a destra; colonna compatta in orizzontale -->
+    <LinearLayout
+        android:id="@+id/topBar"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:background="@color/black"
+        android:orientation="vertical"
+        android:paddingStart="14dp"
+        android:paddingEnd="14dp"
+        android:paddingTop="4dp"
+        android:paddingBottom="4dp"
+        app:layout_constraintTop_toTopOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintEnd_toEndOf="parent">
+
+        <LinearLayout
+            android:id="@+id/topBarRow2"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <FrameLayout
+                android:id="@+id/btnStylesToggle"
+                android:layout_width="46dp"
+                android:layout_height="46dp"
+                android:background="@drawable/bg_circle_button"
+                android:clickable="true"
+                android:focusable="true">
+
+                <ImageView
+                    android:id="@+id/ivStylesIcon"
+                    android:layout_width="24dp"
+                    android:layout_height="24dp"
+                    android:layout_gravity="center"
+                    android:src="@drawable/ic_styles"
+                    android:contentDescription="Stili fotografici" />
+            </FrameLayout>
+
+            <View
+                android:id="@+id/topBarRow2Spacer"
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+
+            <FrameLayout
+                android:id="@+id/btnCameraSettings"
+                android:layout_width="46dp"
+                android:layout_height="46dp"
+                android:background="@drawable/bg_circle_button"
+                android:clickable="true"
+                android:focusable="true">
+
+                <ImageView
+                    android:id="@+id/ivSettingsIcon"
+                    android:layout_width="24dp"
+                    android:layout_height="24dp"
+                    android:layout_gravity="center"
+                    android:src="@drawable/ic_settings"
+                    android:contentDescription="Impostazioni fotocamera" />
+            </FrameLayout>
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- Area Mirino centrata (stessa dimensione in Foto e in Video) -->
+    <androidx.constraintlayout.widget.ConstraintLayout
+        android:id="@+id/previewStage"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:background="@color/black"
+        app:layout_constraintTop_toBottomOf="@id/topBar"
+        app:layout_constraintBottom_toTopOf="@id/modeBarHost"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintEnd_toEndOf="parent">
+
+        <!-- Cornice Mirino espansa fino in cima con angoli arrotondati 22dp stile GCam -->
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/viewfinderCard"
+            android:layout_width="0dp"
+            android:layout_height="0dp"
+            android:layout_marginStart="4dp"
+            android:layout_marginEnd="4dp"
+            android:layout_marginTop="2dp"
+            android:layout_marginBottom="4dp"
+            android:clipToOutline="true"
+            android:outlineProvider="background"
+            app:cardBackgroundColor="@color/black"
+            app:cardCornerRadius="22dp"
+            app:cardElevation="0dp"
+            app:strokeWidth="0dp"
+            app:layout_constraintDimensionRatio="3:4"
+            app:layout_constraintTop_toTopOf="parent"
+            app:layout_constraintBottom_toBottomOf="parent"
+            app:layout_constraintVertical_bias="1.0"
+            app:layout_constraintStart_toStartOf="parent"
+            app:layout_constraintEnd_toEndOf="parent">
+
+            <FrameLayout
+                android:id="@+id/viewfinderContent"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent">
+
+                <!-- PreviewView CameraX in modalità TextureView per anteprima live Stili GPU 60/120fps -->
+                <androidx.camera.view.PreviewView
+                    android:id="@+id/previewView"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    app:implementationMode="compatible"
+                    app:scaleType="fillCenter" />
+
+                <!-- Mirino Camera2 Dual-Stream >= 15x (in parallelo allo stream fisico PiP live stile Google Camera) -->
+                <TextureView
+                    android:id="@+id/dualMainTextureView"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:visibility="gone" />
+
+                <!-- Ponte ottico 120Hz per dissolvenza seamless nei cambi lente fisica (0.5x <-> 1x <-> 5x) -->
+                <ImageView
+                    android:id="@+id/ivZoomSeamOverlay"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:clickable="false"
+                    android:focusable="false"
+                    android:scaleType="centerCrop"
+                    android:visibility="gone"
+                    android:contentDescription="Ponte ottico zoom fluido" />
+
+                <!-- Sfondo nero di mascheratura durante flip 3D e cambio modalità (evita flash del SurfaceView) -->
+                <View
+                    android:id="@+id/transitionBackdrop"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:background="@color/black"
+                    android:visibility="gone" />
+
+                <!-- Overlay morph ottico / frosted blur stile Google Camera -->
+                <ImageView
+                    android:id="@+id/ivTransitionSnapshot"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:scaleType="centerCrop"
+                    android:visibility="gone"
+                    android:contentDescription="Transizione fluida" />
+
+                <!-- Maschera angoli arrotondati (22dp) sempre in cima al mirino durante le transizioni -->
+                <View
+                    android:id="@+id/viewfinderCornerMask"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:clickable="false"
+                    android:focusable="false"
+                    android:visibility="gone" />
+
+                <!-- Overlay interattivo Aggiungimi (ghost AR + angoli allineamento + linea fusione) -->
+                <com.nico.pixelprocam.AddMeOverlayView
+                    android:id="@+id/addMeOverlay"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:visibility="gone" />
+
+                <!-- Griglia regola dei terzi + Livella elettronica -->
+                <com.nico.pixelprocam.GridOverlayView
+                    android:id="@+id/gridOverlay"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent" />
+
+                <!-- Anello messa a fuoco -->
+                <View
+                    android:id="@+id/focusRing"
+                    android:layout_width="68dp"
+                    android:layout_height="68dp"
+                    android:background="@drawable/bg_focus_ring"
+                    android:visibility="gone" />
+
+                <!-- Conto alla rovescia autoscatto -->
+                <TextView
+                    android:id="@+id/tvCountdown"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="center"
+                    android:shadowColor="@color/black"
+                    android:shadowRadius="14"
+                    android:text=""
+                    android:textColor="@color/white"
+                    android:textSize="82sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
+
+                <!-- Flash otturatore -->
+                <View
+                    android:id="@+id/shutterFlash"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:alpha="0"
+                    android:background="@color/black" />
+            </FrameLayout>
+        </com.google.android.material.card.MaterialCardView>
+    </androidx.constraintlayout.widget.ConstraintLayout>
+
+    <!-- Livello Overlay Mirino fisso sopra la barra modalità: barra zoom e controlli NON rimbalzano mai tra 4:3 e 16:9! -->
+    <FrameLayout
+        android:id="@+id/viewfinderChromeLayer"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:clickable="false"
+        android:clipChildren="false"
+        android:clipToPadding="false"
+        android:elevation="4dp"
+        android:focusable="false"
+        app:layout_constraintTop_toBottomOf="@id/topBar"
+        app:layout_constraintBottom_toTopOf="@id/modeBarHost"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintEnd_toEndOf="parent">
+
+        <!-- Avviso modalità (es. Blocco AF/AE, Foto Notturna, Macro) -->
+        <TextView
+            android:id="@+id/tvModeBanner"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top|center_horizontal"
+            android:layout_marginHorizontal="14dp"
+            android:layout_marginTop="12dp"
+            android:background="@drawable/bg_pill"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:paddingHorizontal="12dp"
+            android:paddingVertical="4dp"
+            android:text=""
+            android:textColor="@color/white"
+            android:textSize="10.5sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+
+        <!-- Timer registrazione video -->
+        <TextView
+            android:id="@+id/tvRecTimer"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top|center_horizontal"
+            android:layout_marginTop="12dp"
+            android:background="@drawable/bg_pill_rec"
+            android:fontFamily="monospace"
+            android:paddingHorizontal="14dp"
+            android:paddingVertical="4dp"
+            android:text="REG 00:00"
+            android:textColor="@color/white"
+            android:textSize="11.5sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+
+        <!-- Badge zoom live (bianco nitido stile GCam) -->
+        <TextView
+            android:id="@+id/tvZoomBadge"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:minWidth="62dp"
+            android:gravity="center"
+            android:layout_gravity="top|center_horizontal"
+            android:layout_marginTop="44dp"
+            android:background="@drawable/bg_pill_active"
+            android:fontFamily="monospace"
+            android:paddingHorizontal="12dp"
+            android:paddingVertical="3.5dp"
+            android:text="1.0x"
+            android:textColor="@color/ink_dark"
+            android:textSize="11.5sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+
+        <!-- Mirino PiP Zoom >= 15x stile Google Camera -->
+        <com.nico.pixelprocam.ZoomMinimapView
+            android:id="@+id/zoomMinimapView"
+            android:layout_width="104dp"
+            android:layout_height="138dp"
+            android:layout_gravity="top|end"
+            android:layout_marginTop="12dp"
+            android:layout_marginEnd="12dp"
+            android:elevation="8dp"
+            android:visibility="gone" />
+
+
+
+
+
+        <!-- Overlay Stili & Slider flottante stile Google Pixel dentro il mirino -->
+        <include
+            android:id="@+id/pixelStylesOverlay"
+            layout="@layout/layout_pixel_styles_overlay"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+        <!-- Blocco controlli Zoom in basso nel mirino: Carosello 0.5x-120x + Capsula Lenti -->
+        <LinearLayout
+            android:id="@+id/zoomControlContainer"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|center_horizontal"
+            android:layout_marginBottom="10dp"
+            android:clipChildren="false"
+            android:clipToPadding="false"
+            android:gravity="center_horizontal"
+            android:orientation="vertical"
+            android:paddingHorizontal="6dp">
+
+            <!-- Controlli dedicati Video Notturno -->
+            <LinearLayout
+                android:id="@+id/nightVideoControls"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="8dp"
+                android:background="@drawable/bg_lens_capsule"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingHorizontal="8dp"
+                android:paddingVertical="4dp"
+                android:visibility="gone">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="6dp"
+                    android:text="Luce Notte"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="9.5sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnNightVidEvAuto"
+                    android:layout_width="40dp"
+                    android:layout_height="26dp"
+                    android:layout_marginHorizontal="1.5dp"
+                    android:background="@drawable/bg_pill"
+                    android:gravity="center"
+                    android:text="Auto"
+                    android:textColor="@color/white"
+                    android:textSize="10sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnNightVidEv1"
+                    android:layout_width="34dp"
+                    android:layout_height="26dp"
+                    android:layout_marginHorizontal="1.5dp"
+                    android:background="@drawable/bg_pill_active"
+                    android:gravity="center"
+                    android:text="+1"
+                    android:textColor="@color/ink_dark"
+                    android:textSize="10sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnNightVidEv2"
+                    android:layout_width="34dp"
+                    android:layout_height="26dp"
+                    android:layout_marginHorizontal="1.5dp"
+                    android:background="@drawable/bg_pill"
+                    android:gravity="center"
+                    android:text="+2"
+                    android:textColor="@color/white"
+                    android:textSize="10sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnNightVidLowFps"
+                    android:layout_width="wrap_content"
+                    android:layout_height="26dp"
+                    android:layout_marginStart="5dp"
+                    android:background="@drawable/bg_pill_active"
+                    android:gravity="center"
+                    android:paddingHorizontal="8dp"
+                    android:text="Luce+"
+                    android:textColor="@color/ink_dark"
+                    android:textSize="9.5sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <!-- Controlli dedicati Sfocato Ritratto (Auto adattivo + Manuale f/2.8 • f/2.0 • f/1.4) -->
+            <LinearLayout
+                android:id="@+id/portraitBokehControls"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="8dp"
+                android:background="@drawable/bg_lens_capsule"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingHorizontal="7dp"
+                android:paddingVertical="4dp"
+                android:visibility="gone">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="5dp"
+                    android:text="Sfocato"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="9.5sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnPortraitBlurAuto"
+                    android:layout_width="wrap_content"
+                    android:layout_height="28dp"
+                    android:layout_marginHorizontal="1.5dp"
+                    android:background="@drawable/bg_pill_active"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:paddingHorizontal="9dp"
+                    android:text="Auto"
+                    android:textColor="@color/ink_dark"
+                    android:textSize="10.5sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnPortraitBlurLight"
+                    android:layout_width="wrap_content"
+                    android:layout_height="28dp"
+                    android:layout_marginHorizontal="1.5dp"
+                    android:background="@drawable/bg_pill"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:paddingHorizontal="8dp"
+                    android:text="f/2.8"
+                    android:textColor="@color/white"
+                    android:textSize="10.5sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnPortraitBlurMedium"
+                    android:layout_width="wrap_content"
+                    android:layout_height="28dp"
+                    android:layout_marginHorizontal="1.5dp"
+                    android:background="@drawable/bg_pill"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:paddingHorizontal="8dp"
+                    android:text="f/2.0"
+                    android:textColor="@color/white"
+                    android:textSize="10.5sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnPortraitBlurStrong"
+                    android:layout_width="wrap_content"
+                    android:layout_height="28dp"
+                    android:layout_marginHorizontal="1.5dp"
+                    android:background="@drawable/bg_pill"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:paddingHorizontal="8dp"
+                    android:text="f/1.4"
+                    android:textColor="@color/white"
+                    android:textSize="10.5sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <!-- Controlli dedicati Aggiungimi (Passo 1/2, Lato, Ghost, Rifai) -->
+            <LinearLayout
+                android:id="@+id/addMeControls"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="8dp"
+                android:background="@drawable/bg_lens_capsule"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingHorizontal="7dp"
+                android:paddingVertical="4dp"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/tvAddMeStep"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="6dp"
+                    android:text="1/2"
+                    android:textColor="@color/white"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnAddMeAuto"
+                    android:layout_width="wrap_content"
+                    android:layout_height="30dp"
+                    android:layout_marginHorizontal="1.5dp"
+                    android:background="@drawable/bg_pill_active"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:paddingHorizontal="9dp"
+                    android:text="Auto"
+                    android:textColor="@color/ink_dark"
+                    android:textSize="10.5sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnAddMeLeft"
+                    android:layout_width="wrap_content"
+                    android:layout_height="30dp"
+                    android:layout_marginHorizontal="1.5dp"
+                    android:background="@drawable/bg_pill"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:paddingHorizontal="8dp"
+                    android:text="Tu Sx"
+                    android:textColor="@color/white"
+                    android:textSize="10.5sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnAddMeRight"
+                    android:layout_width="wrap_content"
+                    android:layout_height="30dp"
+                    android:layout_marginHorizontal="1.5dp"
+                    android:background="@drawable/bg_pill"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:paddingHorizontal="8dp"
+                    android:text="Tu Dx"
+                    android:textColor="@color/white"
+                    android:textSize="10.5sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnAddMeGhost"
+                    android:layout_width="wrap_content"
+                    android:layout_height="30dp"
+                    android:layout_marginStart="4dp"
+                    android:background="@drawable/bg_pill"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:paddingHorizontal="8dp"
+                    android:text="Ghost"
+                    android:textColor="@color/white"
+                    android:textSize="10.5sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
+
+                <TextView
+                    android:id="@+id/btnAddMeReset"
+                    android:layout_width="wrap_content"
+                    android:layout_height="30dp"
+                    android:layout_marginStart="4dp"
+                    android:background="@drawable/bg_pill_rec"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:paddingHorizontal="8dp"
+                    android:text="Rifai"
+                    android:textColor="@color/white"
+                    android:textSize="10.5sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
+            </LinearLayout>
+
+            <!-- Barra Rapida Suite Magic Capture (Pixel 11 / 11 Pro / 11 Pro XL) -->
+            <HorizontalScrollView
+                android:id="@+id/magicCaptureControls"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center_horizontal"
+                android:layout_marginBottom="8dp"
+                android:scrollbars="none"
+                android:visibility="gone">
+
+                <LinearLayout
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_lens_capsule"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="6dp"
+                    android:paddingVertical="4dp">
+
+                    <TextView
+                        android:id="@+id/tvMagicStatusChip"
+                        android:layout_width="wrap_content"
+                        android:layout_height="28dp"
+                        android:layout_marginEnd="4dp"
+                        android:gravity="center"
+                        android:paddingHorizontal="6dp"
+                        android:text="✦ Magic"
+                        android:textColor="#FFD8E2FF"
+                        android:textSize="10.5sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/btnMagicBoostToggle"
+                        android:layout_width="wrap_content"
+                        android:layout_height="28dp"
+                        android:layout_marginHorizontal="2dp"
+                        android:background="@drawable/bg_pill"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:paddingHorizontal="9dp"
+                        android:text="Boost HDR"
+                        android:textColor="@color/white"
+                        android:textSize="10sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/btnMagicStableToggle"
+                        android:layout_width="wrap_content"
+                        android:layout_height="28dp"
+                        android:layout_marginHorizontal="2dp"
+                        android:background="@drawable/bg_pill_active"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:paddingHorizontal="9dp"
+                        android:text="Pro Stable"
+                        android:textColor="@color/ink_dark"
+                        android:textSize="10sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/btnMagicAutoEditToggle"
+                        android:layout_width="wrap_content"
+                        android:layout_height="28dp"
+                        android:layout_marginHorizontal="2dp"
+                        android:background="@drawable/bg_pill_active"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:paddingHorizontal="9dp"
+                        android:text="Auto Edit"
+                        android:textColor="@color/ink_dark"
+                        android:textSize="10sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/btnMagicSuiteSheet"
+                        android:layout_width="wrap_content"
+                        android:layout_height="28dp"
+                        android:layout_marginStart="2dp"
+                        android:background="@drawable/bg_pill"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:paddingHorizontal="9dp"
+                        android:text="Suite ▾"
+                        android:textColor="@color/white"
+                        android:textSize="10sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+            </HorizontalScrollView>
+
+            <!-- Gruppo Zoom Integrato stile Google Camera: pillola chiara live sopra + barra unica lenti/carosello + Stabilizzazione zoom -->
+            <LinearLayout
+                android:id="@+id/zoomIntegratedGroup"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center_horizontal"
+                android:clipChildren="false"
+                android:clipToPadding="false"
+                android:gravity="center"
+                android:orientation="vertical">
+
+                <!-- Pillola chiara live sopra il carosello (es. 1×, 0,5×, 2×, 5×) -->
+                <TextView
+                    android:id="@+id/tvZoomCarouselPill"
+                    android:layout_width="wrap_content"
+                    android:layout_height="36dp"
+                    android:minWidth="58dp"
+                    android:layout_marginBottom="8dp"
+                    android:background="@drawable/bg_zoom_carousel_pill"
+                    android:gravity="center"
+                    android:includeFontPadding="false"
+                    android:paddingHorizontal="14dp"
+                    android:text="1×"
+                    android:textColor="#FF1A1C22"
+                    android:textSize="15sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
+
+                <!-- Riga barra lenti/carosello + pulsante Stabilizzazione dello zoom (compare in sincronia col mirino >= 15x) -->
+                <LinearLayout
+                    android:id="@+id/zoomBarRow"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:clipChildren="false"
+                    android:clipToPadding="false"
+                    android:gravity="center"
+                    android:orientation="horizontal">
+
+                    <!-- Slot unico condiviso tra Capsula Lenti e Carosello Zoom nella stessa posizione -->
+                    <FrameLayout
+                        android:id="@+id/zoomBarSlot"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_gravity="center"
+                        android:clipChildren="false"
+                        android:clipToPadding="false">
+
+                        <!-- Capsula Lenti Rapide stile Google Camera (proporzioni unificate) -->
+                        <LinearLayout
+                            android:id="@+id/lensCapsule"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_gravity="center"
+                            android:background="@drawable/bg_lens_capsule"
+                            android:clipChildren="false"
+                            android:clipToPadding="false"
+                            android:gravity="center"
+                            android:orientation="horizontal"
+                            android:paddingHorizontal="5dp"
+                            android:paddingVertical="4dp">
+
+                            <com.nico.pixelprocam.VerticalPillTextView
+                                android:id="@+id/btnLens05x"
+                                android:layout_width="50dp"
+                                android:layout_height="44dp"
+                                android:layout_marginHorizontal="2.5dp"
+                                android:background="@drawable/bg_pill"
+                                android:gravity="center"
+                                android:includeFontPadding="false"
+                                android:text="0.5"
+                                android:textColor="@color/white"
+                                android:textSize="13.5sp"
+                                android:textStyle="bold" />
+
+                            <com.nico.pixelprocam.VerticalPillTextView
+                                android:id="@+id/btnLens1x"
+                                android:layout_width="50dp"
+                                android:layout_height="44dp"
+                                android:layout_marginHorizontal="2.5dp"
+                                android:background="@drawable/bg_pill_active"
+                                android:gravity="center"
+                                android:includeFontPadding="false"
+                                android:text="1x"
+                                android:textColor="@color/ink_dark"
+                                android:textSize="13.5sp"
+                                android:textStyle="bold" />
+
+                            <com.nico.pixelprocam.VerticalPillTextView
+                                android:id="@+id/btnLens2x"
+                                android:layout_width="50dp"
+                                android:layout_height="44dp"
+                                android:layout_marginHorizontal="2.5dp"
+                                android:background="@drawable/bg_pill"
+                                android:gravity="center"
+                                android:includeFontPadding="false"
+                                android:text="2x"
+                                android:textColor="@color/white"
+                                android:textSize="13.5sp"
+                                android:textStyle="bold" />
+
+                            <com.nico.pixelprocam.VerticalPillTextView
+                                android:id="@+id/btnLens5x"
+                                android:layout_width="50dp"
+                                android:layout_height="44dp"
+                                android:layout_marginHorizontal="2.5dp"
+                                android:background="@drawable/bg_pill"
+                                android:gravity="center"
+                                android:includeFontPadding="false"
+                                android:text="5x"
+                                android:textColor="@color/white"
+                                android:textSize="13.5sp"
+                                android:textStyle="bold" />
+
+                            <com.nico.pixelprocam.VerticalPillTextView
+                                android:id="@+id/btnLens10x"
+                                android:layout_width="54dp"
+                                android:layout_height="44dp"
+                                android:layout_marginHorizontal="2.5dp"
+                                android:background="@drawable/bg_pill"
+                                android:gravity="center"
+                                android:includeFontPadding="false"
+                                android:text="10x"
+                                android:textColor="@color/white"
+                                android:textSize="13sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/btnZoomWheelToggle"
+                                android:layout_width="38dp"
+                                android:layout_height="35dp"
+                                android:layout_marginHorizontal="2dp"
+                                android:background="@drawable/bg_pill"
+                                android:gravity="center"
+                                android:maxLines="1"
+                                android:text="↔"
+                                android:textColor="@color/white"
+                                android:textSize="13sp"
+                                android:textStyle="bold"
+                                android:visibility="gone" />
+                        </LinearLayout>
+
+                        <!-- Carosello Zoom Continuativo integrato direttamente sulla barra sensori -->
+                        <com.nico.pixelprocam.ZoomWheelView
+                            android:id="@+id/zoomWheelView"
+                            android:layout_width="292dp"
+                            android:layout_height="54dp"
+                            android:layout_gravity="center"
+                            android:background="@drawable/bg_zoom_wheel"
+                            android:visibility="gone" />
+                    </FrameLayout>
+
+                    <!-- Pulsante Stabilizzazione dello zoom (icona mano anti-vibrazione stile Google Camera >= 15x) -->
+                    <FrameLayout
+                        android:id="@+id/btnZoomStabilization"
+                        android:layout_width="44dp"
+                        android:layout_height="44dp"
+                        android:layout_marginStart="6dp"
+                        android:background="@drawable/bg_circle_button"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:visibility="gone"
+                        android:contentDescription="Stabilizzazione dello zoom">
+
+                        <ImageView
+                            android:id="@+id/ivZoomStabIcon"
+                            android:layout_width="25dp"
+                            android:layout_height="25dp"
+                            android:layout_gravity="center"
+                            android:src="@drawable/ic_zoom_stab"
+                            android:contentDescription="Blocca stabilizzazione zoom" />
+                    </FrameLayout>
+                </LinearLayout>
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- Barra Condivisione Rapida Social VERTICALE dentro il mirino sul bordo sinistro -->
+        <LinearLayout
+            android:id="@+id/quickShareDock"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:layout_marginBottom="52dp"
+            android:background="@drawable/bg_share_dock_vertical"
+            android:elevation="12dp"
+            android:gravity="center_horizontal"
+            android:orientation="vertical"
+            android:paddingHorizontal="7dp"
+            android:paddingVertical="8dp"
+            android:visibility="gone"
+            android:layout_gravity="bottom|start">
+
+            <TextView
+                android:id="@+id/tvShareLabel"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="6dp"
+                android:text="Social"
+                android:textColor="@color/text_secondary"
+                android:textSize="9.5sp"
+                android:textStyle="bold" />
+
+            <ImageView
+                android:id="@+id/btnShareWhatsapp"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:layout_marginVertical="2.5dp"
+                android:clickable="true"
+                android:focusable="true"
+                android:src="@drawable/ic_social_whatsapp"
+                android:contentDescription="Condividi su WhatsApp" />
+
+            <ImageView
+                android:id="@+id/btnShareInstagram"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:layout_marginVertical="2.5dp"
+                android:clickable="true"
+                android:focusable="true"
+                android:src="@drawable/ic_social_instagram"
+                android:contentDescription="Condividi nelle Storie di Instagram" />
+
+            <ImageView
+                android:id="@+id/btnShareFacebook"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:layout_marginVertical="2.5dp"
+                android:clickable="true"
+                android:focusable="true"
+                android:src="@drawable/ic_social_facebook"
+                android:contentDescription="Condividi su Facebook" />
+
+            <ImageView
+                android:id="@+id/btnShareTiktok"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:layout_marginVertical="2.5dp"
+                android:clickable="true"
+                android:focusable="true"
+                android:src="@drawable/ic_social_tiktok"
+                android:contentDescription="Condividi su TikTok" />
+
+            <ImageView
+                android:id="@+id/btnShareTelegram"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:layout_marginVertical="2.5dp"
+                android:clickable="true"
+                android:focusable="true"
+                android:src="@drawable/ic_social_telegram"
+                android:contentDescription="Condividi su Telegram" />
+
+            <FrameLayout
+                android:id="@+id/btnShareMore"
+                android:layout_width="32dp"
+                android:layout_height="36dp"
+                android:layout_marginTop="4dp"
+                android:background="@drawable/bg_circle_button"
+                android:clickable="true"
+                android:focusable="true">
+
+                <ImageView
+                    android:layout_width="15dp"
+                    android:layout_height="15dp"
+                    android:layout_gravity="center"
+                    android:src="@drawable/ic_share_quick"
+                    android:contentDescription="Altre app" />
+            </FrameLayout>
+        </LinearLayout>
+
+        <!-- Barra verticale zoom live (compare sul lato destro del mirino mentre tieni premuto Zoom+) -->
+        <com.nico.pixelprocam.VerticalZoomTrackView
+            android:id="@+id/verticalZoomTrack"
+            android:layout_width="38dp"
+            android:layout_height="188dp"
+            android:layout_marginEnd="12dp"
+            android:layout_marginBottom="56dp"
+            android:background="@drawable/bg_zoom_wheel"
+            android:elevation="12dp"
+            android:visibility="gone"
+            android:layout_gravity="bottom|end" />
+
+
+    </FrameLayout>
+
+    <!-- Contenitore Caroselli Modalità (sempre orizzontale sotto il mirino sia in verticale che in orizzontale!) -->
+    <FrameLayout
+        android:id="@+id/modeBarHost"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:background="@android:color/transparent"
+        android:elevation="2dp"
+        android:paddingTop="4dp"
+        android:paddingBottom="4dp"
+        app:layout_constraintBottom_toTopOf="@id/bottomControls"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintEnd_toEndOf="parent">
+
+        <!-- Carosello Modalità Google Camera (Foto) -->
+        <HorizontalScrollView
+            android:id="@+id/photoSubModeScroll"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:fillViewport="true"
+            android:overScrollMode="ifContentScrolls"
+            android:scrollbars="none">
+
+            <LinearLayout
+                android:id="@+id/photoModeBar"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center"
+                android:gravity="center"
+                android:orientation="horizontal"
+                android:paddingHorizontal="12dp">
+
+                <com.nico.pixelprocam.VerticalPillTextView
+                    android:id="@+id/btnModeNight"
+                    android:layout_width="wrap_content"
+                    android:layout_height="38dp"
+                    android:layout_marginHorizontal="4dp"
+                    android:background="@drawable/bg_pill"
+                    android:gravity="center"
+                    android:paddingHorizontal="15dp"
+                    android:text="Notturna"
+                    android:textColor="@color/white"
+                    android:textSize="12.5sp"
+                    android:textStyle="bold" />
+
+                <com.nico.pixelprocam.VerticalPillTextView
+                    android:id="@+id/btnModePortrait"
+                    android:layout_width="wrap_content"
+                    android:layout_height="38dp"
+                    android:layout_marginHorizontal="4dp"
+                    android:background="@drawable/bg_pill"
+                    android:gravity="center"
+                    android:paddingHorizontal="15dp"
+                    android:text="Ritratto"
+                    android:textColor="@color/white"
+                    android:textSize="12.5sp"
+                    android:textStyle="bold" />
+
+                <com.nico.pixelprocam.VerticalPillTextView
+                    android:id="@+id/btnModePhotoStd"
+                    android:layout_width="wrap_content"
+                    android:layout_height="38dp"
+                    android:layout_marginHorizontal="4dp"
+                    android:background="@drawable/bg_pill_active"
+                    android:gravity="center"
+                    android:paddingHorizontal="17dp"
+                    android:text="Foto"
+                    android:textColor="@color/ink_dark"
+                    android:textSize="12.5sp"
+                    android:textStyle="bold" />
+
+                <com.nico.pixelprocam.VerticalPillTextView
+                    android:id="@+id/btnModeMacro"
+                    android:layout_width="wrap_content"
+                    android:layout_height="38dp"
+                    android:layout_marginHorizontal="4dp"
+                    android:background="@drawable/bg_pill"
+                    android:gravity="center"
+                    android:paddingHorizontal="15dp"
+                    android:text="Macro"
+                    android:textColor="@color/white"
+                    android:textSize="12.5sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+        </HorizontalScrollView>
+
+        <!-- Carosello Modalità Video -->
+        <HorizontalScrollView
+            android:id="@+id/videoSubModeScroll"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:fillViewport="true"
+            android:overScrollMode="ifContentScrolls"
+            android:scrollbars="none"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:id="@+id/videoModeBar"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center"
+                android:gravity="center"
+                android:orientation="horizontal"
+                android:paddingHorizontal="12dp">
+
+                <com.nico.pixelprocam.VerticalPillTextView
+                    android:id="@+id/btnVideoStd"
+                    android:layout_width="wrap_content"
+                    android:layout_height="38dp"
+                    android:layout_marginHorizontal="4dp"
+                    android:background="@drawable/bg_pill_active"
+                    android:gravity="center"
+                    android:paddingHorizontal="18dp"
+                    android:text="Video"
+                    android:textColor="@color/ink_dark"
+                    android:textSize="12.5sp"
+                    android:textStyle="bold" />
+
+                <com.nico.pixelprocam.VerticalPillTextView
+                    android:id="@+id/btnVideoNight"
+                    android:layout_width="wrap_content"
+                    android:layout_height="38dp"
+                    android:layout_marginHorizontal="4dp"
+                    android:background="@drawable/bg_pill"
+                    android:gravity="center"
+                    android:paddingHorizontal="16dp"
+                    android:text="Video Notturno"
+                    android:textColor="@color/white"
+                    android:textSize="12.5sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+        </HorizontalScrollView>
+
+        <!-- Scroll verticale modalità Foto (usato automaticamente in orizzontale sulla destra fuori dal mirino) -->
+        <ScrollView
+            android:id="@+id/photoSubModeVerticalScroll"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:fillViewport="true"
+            android:overScrollMode="ifContentScrolls"
+            android:scrollbars="none"
+            android:visibility="gone" />
+
+        <!-- Scroll verticale modalità Video (usato automaticamente in orizzontale sulla destra fuori dal mirino) -->
+        <ScrollView
+            android:id="@+id/videoSubModeVerticalScroll"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:fillViewport="true"
+            android:overScrollMode="ifContentScrolls"
+            android:scrollbars="none"
+            android:visibility="gone" />
+    </FrameLayout>
+
+    <!-- Plancia Otturatore (In basso in verticale, colonna destra in orizzontale) -->
+    <LinearLayout
+        android:id="@+id/bottomControls"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:background="@android:color/transparent"
+        android:clipChildren="false"
+        android:clipToPadding="false"
+        android:elevation="2dp"
+        android:gravity="center"
+        android:orientation="vertical"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintEnd_toEndOf="parent">
+
+        <!-- Riga Otturatore Principale stile Google Camera (dimensioni identiche in verticale e in orizzontale) -->
+        <androidx.constraintlayout.widget.ConstraintLayout
+            android:id="@+id/shutterRow"
+            android:layout_width="match_parent"
+            android:layout_height="108dp"
+            android:clickable="true"
+            android:focusable="false"
+            android:paddingTop="6dp"
+            android:splitMotionEvents="true">
+
+            <!-- Rullino Galleria esterno più grande (squircle 62x62dp, r=18dp) -->
+            <com.google.android.material.card.MaterialCardView
+                android:id="@+id/btnGallery"
+                android:layout_width="62dp"
+                android:layout_height="62dp"
+                android:layout_marginStart="12dp"
+                app:cardBackgroundColor="#CC1D2129"
+                app:cardCornerRadius="18dp"
+                app:cardElevation="0dp"
+                app:strokeColor="#3BFFFFFF"
+                app:strokeWidth="1dp"
+                app:layout_constraintStart_toStartOf="parent"
+                app:layout_constraintTop_toTopOf="parent"
+                app:layout_constraintBottom_toBottomOf="parent">
+
+                <ImageView
+                    android:id="@+id/ivLastPhoto"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:scaleType="centerCrop"
+                    android:contentDescription="Galleria" />
+
+                <ImageView
+                    android:id="@+id/ivVideoThumbBadge"
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:layout_gravity="center"
+                    android:src="@drawable/ic_video_badge"
+                    android:visibility="gone"
+                    android:contentDescription="Video" />
+
+                <TextView
+                    android:id="@+id/tvGalleryPlaceholder"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:text=""
+                    android:visibility="gone" />
+            </com.google.android.material.card.MaterialCardView>
+
+            <!-- Tasto Condividi centrato tra Galleria e Otturatore (squircle 50x50dp, r=14dp, gemello di Zoom+) -->
+            <FrameLayout
+                android:id="@+id/btnQuickShareToggle"
+                android:layout_width="50dp"
+                android:layout_height="50dp"
+                android:background="@drawable/bg_squircle_inner"
+                android:clickable="true"
+                android:focusable="true"
+                app:layout_constraintStart_toEndOf="@id/btnGallery"
+                app:layout_constraintEnd_toStartOf="@id/btnShutter"
+                app:layout_constraintTop_toTopOf="parent"
+                app:layout_constraintBottom_toBottomOf="parent">
+
+                <ImageView
+                    android:id="@+id/ivQuickShareIcon"
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:layout_gravity="center"
+                    android:src="@drawable/ic_share_quick"
+                    android:contentDescription="Condivisione rapida" />
+            </FrameLayout>
+
+            <!-- Tasto Suite Magic Capture rimosso dalla plancia per design più pulito -->
+            <FrameLayout
+                android:id="@+id/btnMagicCapture"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:background="@drawable/bg_circle_button"
+                android:clickable="false"
+                android:focusable="false"
+                android:visibility="gone"
+                android:contentDescription="Magic Capture"
+                app:layout_constraintStart_toEndOf="@id/btnQuickShareToggle"
+                app:layout_constraintEnd_toStartOf="@id/btnShutter"
+                app:layout_constraintTop_toTopOf="parent"
+                app:layout_constraintBottom_toBottomOf="parent">
+
+                <ImageView
+                    android:id="@+id/ivMagicCaptureIcon"
+                    android:layout_width="23dp"
+                    android:layout_height="23dp"
+                    android:layout_gravity="center"
+                    android:src="@drawable/ic_magic_capture"
+                    android:contentDescription="Magic Capture" />
+            </FrameLayout>
+
+            <!-- Anello luminoso Magic Capture (nascosto) -->
+            <com.nico.pixelprocam.MagicShutterRingView
+                android:id="@+id/magicShutterRing"
+                android:layout_width="100dp"
+                android:layout_height="100dp"
+                android:clickable="false"
+                android:focusable="false"
+                android:visibility="gone"
+                app:layout_constraintStart_toStartOf="@id/btnShutter"
+                app:layout_constraintEnd_toEndOf="@id/btnShutter"
+                app:layout_constraintTop_toTopOf="@id/btnShutter"
+                app:layout_constraintBottom_toBottomOf="@id/btnShutter" />
+
+            <View
+                android:id="@+id/btnShutter"
+                android:layout_width="90dp"
+                android:layout_height="90dp"
+                android:background="@drawable/bg_shutter_photo"
+                android:clickable="true"
+                android:focusable="true"
+                app:layout_constraintStart_toStartOf="parent"
+                app:layout_constraintEnd_toEndOf="parent"
+                app:layout_constraintTop_toTopOf="parent"
+                app:layout_constraintBottom_toBottomOf="parent" />
+
+            <!-- Tasto Zoom+ centrato tra Otturatore e Cambio Fotocamera (squircle 50x50dp, lente+ + label omogenea) -->
+            <LinearLayout
+                android:id="@+id/btnOneHandZoom"
+                android:layout_width="50dp"
+                android:layout_height="50dp"
+                android:background="@drawable/bg_squircle_inner"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:orientation="vertical"
+                android:paddingHorizontal="2dp"
+                android:contentDescription="Tieni premuto e trascina per lo zoom"
+                app:layout_constraintStart_toEndOf="@id/btnShutter"
+                app:layout_constraintEnd_toStartOf="@id/btnSwitchCamera"
+                app:layout_constraintTop_toTopOf="parent"
+                app:layout_constraintBottom_toBottomOf="parent">
+
+                <ImageView
+                    android:id="@+id/ivOneHandZoomIcon"
+                    android:layout_width="19dp"
+                    android:layout_height="19dp"
+                    android:src="@drawable/ic_zoom_plus"
+                    android:contentDescription="Zoom+" />
+
+                <TextView
+                    android:id="@+id/tvOneHandZoomLabel"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:includeFontPadding="false"
+                    android:maxLines="1"
+                    android:text="Zoom+"
+                    android:textColor="@color/white"
+                    android:textSize="9sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <!-- Lucchetto Video Rapido stile Fotocamera Pixel (a SINISTRA dell'otturatore, invisibile a riposo) -->
+            <FrameLayout
+                android:id="@+id/quickVideoLockPill"
+                android:layout_width="52dp"
+                android:layout_height="52dp"
+                android:background="@drawable/bg_quick_lock_pill"
+                android:clickable="true"
+                android:focusable="true"
+                android:elevation="12dp"
+                android:translationZ="8dp"
+                android:visibility="gone"
+                android:contentDescription="Blocca registrazione video rapido"
+                app:layout_constraintEnd_toStartOf="@id/btnShutter"
+                app:layout_constraintTop_toTopOf="@id/btnShutter"
+                app:layout_constraintBottom_toBottomOf="@id/btnShutter"
+                android:layout_marginEnd="28dp">
+
+                <ImageView
+                    android:id="@+id/ivQuickVideoLockIcon"
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:layout_gravity="center"
+                    android:src="@drawable/ic_quick_lock_pixel"
+                    android:contentDescription="Lucchetto registrazione" />
+            </FrameLayout>
+
+            <!-- Tasto Cambio Fotocamera esterno più grande (squircle 62x62dp, r=18dp, icona 30dp) -->
+            <FrameLayout
+                android:id="@+id/btnSwitchCamera"
+                android:layout_width="62dp"
+                android:layout_height="62dp"
+                android:layout_marginEnd="12dp"
+                android:background="@drawable/bg_squircle_button"
+                android:clickable="true"
+                android:focusable="true"
+                app:layout_constraintEnd_toEndOf="parent"
+                app:layout_constraintTop_toTopOf="parent"
+                app:layout_constraintBottom_toBottomOf="parent">
+
+                <ImageView
+                    android:id="@+id/ivSwitchIcon"
+                    android:layout_width="30dp"
+                    android:layout_height="30dp"
+                    android:layout_gravity="center"
+                    android:src="@drawable/ic_flip_camera"
+                    android:contentDescription="Cambia fotocamera" />
+            </FrameLayout>
+        </androidx.constraintlayout.widget.ConstraintLayout>
+
+        <!-- Slot inferiore altezza fissa 88dp SOTTO l'otturatore: alterna Foto/Video <-> Dock Stili con ZERO salto di layout! -->
+        <FrameLayout
+            android:id="@+id/bottomDockSlot"
+            android:layout_width="match_parent"
+            android:layout_height="98dp"
+            android:background="@color/black"
+            android:clipChildren="false"
+            android:clipToPadding="false"
+            android:paddingBottom="10dp">
+
+            <LinearLayout
+                android:id="@+id/primaryControlsTray"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center"
+                android:gravity="center_horizontal"
+                android:orientation="vertical">
+
+                <LinearLayout
+                    android:id="@+id/primaryModeSwitch"
+                    android:layout_width="132dp"
+                    android:layout_height="44dp"
+                    android:layout_gravity="center_horizontal"
+                    android:layout_marginTop="6dp"
+                    android:background="@drawable/bg_mode_switch_track"
+                    android:gravity="center"
+                    android:orientation="horizontal"
+                    android:padding="3dp">
+
+                    <FrameLayout
+                        android:id="@+id/btnPrimaryPhoto"
+                        android:layout_width="0dp"
+                        android:layout_height="match_parent"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_pill_active"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:contentDescription="Modalità Foto">
+
+                        <ImageView
+                            android:id="@+id/ivPrimaryPhotoIcon"
+                            android:layout_width="21dp"
+                            android:layout_height="21dp"
+                            android:layout_gravity="center"
+                            android:src="@drawable/ic_mode_photo"
+                            android:contentDescription="Foto" />
+                    </FrameLayout>
+
+                    <FrameLayout
+                        android:id="@+id/btnPrimaryVideo"
+                        android:layout_width="0dp"
+                        android:layout_height="match_parent"
+                        android:layout_weight="1"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:contentDescription="Modalità Video">
+
+                        <ImageView
+                            android:id="@+id/ivPrimaryVideoIcon"
+                            android:layout_width="22dp"
+                            android:layout_height="22dp"
+                            android:layout_gravity="center"
+                            android:src="@drawable/ic_mode_video"
+                            android:contentDescription="Video" />
+                    </FrameLayout>
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/tvStatus"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:gravity="center"
+                    android:text="GcamPro pronto"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="10.5sp" />
+            </LinearLayout>
+
+            <include
+                android:id="@+id/stylesPanelInclude"
+                layout="@layout/layout_styles_panel"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center_vertical" />
+        </FrameLayout>
+    </LinearLayout>
+
+    <!-- Scrim scuro cliccabile dietro Impostazioni/Stili (chiude il menu toccando fuori) -->
+    <View
+        android:id="@+id/panelBackdropScrim"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:background="#80000000"
+        android:clickable="true"
+        android:elevation="14dp"
+        android:focusable="true"
+        android:visibility="gone"
+        app:layout_constraintTop_toTopOf="parent"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintEnd_toEndOf="parent" />
+
+
+
+    <!-- Pannello Controlli Manuali Pro -->
+    <LinearLayout
+        android:id="@+id/proPanel"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginHorizontal="10dp"
+        android:layout_marginBottom="8dp"
+        android:background="@drawable/bg_pro_panel"
+        android:elevation="14dp"
+        android:orientation="vertical"
+        android:padding="12dp"
+        android:visibility="gone"
+        app:layout_constraintBottom_toBottomOf="@id/viewfinderChromeLayer"
+        app:layout_constraintStart_toStartOf="@id/viewfinderChromeLayer"
+        app:layout_constraintEnd_toEndOf="@id/viewfinderChromeLayer">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/tabIso"
+                android:layout_width="0dp"
+                android:layout_height="36dp"
+                android:layout_weight="1"
+                android:layout_marginEnd="3dp"
+                android:background="@drawable/bg_pill_active"
+                android:gravity="center"
+                android:text="ISO&#10;Auto"
+                android:textColor="@color/ink_dark"
+                android:textSize="9.5sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tabShutter"
+                android:layout_width="0dp"
+                android:layout_height="36dp"
+                android:layout_weight="1"
+                android:layout_marginHorizontal="2dp"
+                android:background="@drawable/bg_pill"
+                android:gravity="center"
+                android:text="Tempo&#10;Auto"
+                android:textColor="@color/white"
+                android:textSize="9.5sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tabFocus"
+                android:layout_width="0dp"
+                android:layout_height="36dp"
+                android:layout_weight="1"
+                android:layout_marginHorizontal="2dp"
+                android:background="@drawable/bg_pill"
+                android:gravity="center"
+                android:text="Fuoco&#10;Auto"
+                android:textColor="@color/white"
+                android:textSize="9.5sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tabEv"
+                android:layout_width="0dp"
+                android:layout_height="36dp"
+                android:layout_weight="1"
+                android:layout_marginHorizontal="2dp"
+                android:background="@drawable/bg_pill"
+                android:gravity="center"
+                android:text="Luce&#10;+0.0"
+                android:textColor="@color/white"
+                android:textSize="9.5sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tabWb"
+                android:layout_width="0dp"
+                android:layout_height="36dp"
+                android:layout_weight="1"
+                android:layout_marginStart="3dp"
+                android:background="@drawable/bg_pill"
+                android:gravity="center"
+                android:text="Bianco&#10;Auto"
+                android:textColor="@color/white"
+                android:textSize="9.5sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/tvProParamLabel"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:fontFamily="monospace"
+                android:text="ISO: Auto"
+                android:textColor="@color/white"
+                android:textSize="12.5sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/btnProReset"
+                android:layout_width="wrap_content"
+                android:layout_height="26dp"
+                android:background="@drawable/bg_pill"
+                android:gravity="center"
+                android:paddingHorizontal="10dp"
+                android:text="Ripristina Auto"
+                android:textColor="@color/white"
+                android:textSize="10sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <SeekBar
+            android:id="@+id/proSeekBar"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:max="100"
+            android:progress="0"
+            android:progressTint="@color/white"
+            android:thumbTint="@color/white" />
+    </LinearLayout>
+
+    <!-- Pannello Suite Completa Magic Capture (Pixel 11 / 11 Pro / 11 Pro XL + Estrattore Fotogrammi HD) -->
+    <include
+        android:id="@+id/magicPanelInclude"
+        layout="@layout/layout_magic_capture_panel"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginHorizontal="10dp"
+        android:layout_marginTop="8dp"
+        android:layout_marginBottom="8dp"
+        app:layout_constrainedHeight="true"
+        app:layout_constraintTop_toTopOf="@id/viewfinderChromeLayer"
+        app:layout_constraintBottom_toBottomOf="@id/viewfinderChromeLayer"
+        app:layout_constraintVertical_bias="1.0"
+        app:layout_constraintStart_toStartOf="@id/viewfinderChromeLayer"
+        app:layout_constraintEnd_toEndOf="@id/viewfinderChromeLayer" />
+
+    <!-- Pannello Impostazioni Fotocamera centrato perfettamente dentro la cornice del mirino (zero strabordamento!) -->
+    <include
+        android:id="@+id/settingsPanelInclude"
+        layout="@layout/layout_settings_panel"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:layout_marginStart="10dp"
+        android:layout_marginEnd="10dp"
+        android:layout_marginTop="12dp"
+        android:layout_marginBottom="12dp"
+        app:layout_constraintTop_toTopOf="@id/viewfinderChromeLayer"
+        app:layout_constraintBottom_toBottomOf="@id/viewfinderChromeLayer"
+        app:layout_constraintStart_toStartOf="@id/viewfinderChromeLayer"
+        app:layout_constraintEnd_toEndOf="@id/viewfinderChromeLayer" />
+
+    <!-- Pillola Timer rossa Video Rapido stile Fotocamera Pixel (sotto l'otturatore in verticale) -->
+    <LinearLayout
+        android:id="@+id/quickVideoTimerPill"
+        android:layout_width="wrap_content"
+        android:layout_height="30dp"
+        android:background="@drawable/bg_quick_timer_pill"
+        android:elevation="14dp"
+        android:gravity="center"
+        android:orientation="horizontal"
+        android:paddingStart="13dp"
+        android:paddingEnd="14dp"
+        android:visibility="gone"
+        app:layout_constraintBottom_toBottomOf="@id/bottomControls"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        android:layout_marginBottom="26dp">
+
+        <ImageView
+            android:id="@+id/ivQuickTimerRecIcon"
+            android:layout_width="15dp"
+            android:layout_height="15dp"
+            android:layout_marginEnd="6dp"
+            android:src="@drawable/ic_quick_rec_cam"
+            android:contentDescription="Registrazione" />
+
+        <TextView
+            android:id="@+id/tvQuickTimerText"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:fontFamily="sans-serif-medium"
+            android:fontFeatureSettings="tnum"
+            android:includeFontPadding="false"
+            android:text="00:00"
+            android:textColor="@color/white"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <!-- Schermata Permesso Fotocamera -->
+    <LinearLayout
+        android:id="@+id/permissionOverlay"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:background="@color/bg_dark"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:padding="32dp"
+        android:visibility="gone"
+        app:layout_constraintTop_toTopOf="parent"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintEnd_toEndOf="parent">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:text="@string/permission_camera_needed"
+            android:textColor="@color/white"
+            android:textSize="16sp" />
+
+        <Button
+            android:id="@+id/btnGrantPermission"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="@string/grant_permission" />
+    </LinearLayout>
+
+
+
+</androidx.constraintlayout.widget.ConstraintLayout>

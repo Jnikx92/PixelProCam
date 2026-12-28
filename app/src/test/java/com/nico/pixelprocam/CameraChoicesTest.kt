@@ -1,0 +1,200 @@
+package com.nico.pixelprocam
+
+import com.nico.pixelprocam.CameraChoices.Dim
+import com.nico.pixelprocam.CameraChoices.Fps
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.Random
+import kotlin.math.abs
+
+class CameraChoicesTest {
+
+    private val full = listOf(
+        Fps(15, 15), Fps(15, 30), Fps(24, 24), Fps(24, 30), Fps(30, 30), Fps(15, 60), Fps(30, 60), Fps(60, 60)
+    )
+    private val front30 = listOf(Fps(7, 15), Fps(15, 15), Fps(7, 30), Fps(15, 30), Fps(30, 30))
+    private val ns60 = 16_666_666L
+    private val ns30 = 33_333_333L
+
+    // ------------------------------------------------------------------ fps
+
+    @Test
+    fun `60 fps solo se li reggono sia il sensore sia la risoluzione`() {
+        assertEquals(60, CameraChoices.videoFps(full, 60, ns60))
+        assertEquals("4K a 30: non si promettono 60", 30, CameraChoices.videoFps(full, 60, ns30))
+        assertEquals("frontale da 30", 30, CameraChoices.videoFps(front30, 60, ns60))
+        assertEquals("durata non dichiarata: vale il sensore", 60, CameraChoices.videoFps(full, 60, 0L))
+        assertEquals("nessun dato: prudenza", 30, CameraChoices.videoFps(emptyList(), 60, 0L))
+    }
+
+    @Test
+    fun `30 e 24 fps restano quelli scelti`() {
+        assertEquals(30, CameraChoices.videoFps(full, 30, ns60))
+        assertEquals(24, CameraChoices.videoFps(full, 24, ns30))
+        assertEquals("risoluzione che arriva solo a 24", 24, CameraChoices.videoFps(full, 60, 41_666_666L))
+    }
+
+    @Test
+    fun `alcuni telefoni dichiarano 59 al posto di 60`() {
+        val odd = listOf(Fps(30, 30), Fps(59, 59))
+        assertEquals(60, CameraChoices.videoFps(odd, 60, 16_900_000L))
+        assertEquals(Fps(59, 59), CameraChoices.videoRange(odd, 60))
+    }
+
+    @Test
+    fun `l'intervallo chiesto e' sempre uno di quelli dichiarati`() {
+        assertEquals(Fps(60, 60), CameraChoices.videoRange(full, 60))
+        assertEquals(Fps(30, 60), CameraChoices.videoRange(listOf(Fps(15, 30), Fps(30, 30), Fps(15, 60), Fps(30, 60)), 60))
+        assertNull("mai 60-60 inventato", CameraChoices.videoRange(front30, 60))
+        assertNull(CameraChoices.videoRange(emptyList(), 30))
+        assertEquals(Fps(15, 30), CameraChoices.nightVideoRange(full, 30))
+        assertEquals("senza variabili resta il fisso", Fps(30, 30), CameraChoices.nightVideoRange(listOf(Fps(30, 30)), 30))
+    }
+
+    @Test
+    fun `con elenchi casuali non esce mai un valore non dichiarato`() {
+        val rnd = Random(7)
+        repeat(4_000) {
+            val ranges = List(rnd.nextInt(7)) {
+                val hi = listOf(10, 15, 20, 24, 25, 30, 48, 58, 59, 60, 90, 120)[rnd.nextInt(12)]
+                Fps(minOf(hi, 5 + rnd.nextInt(56)), hi)
+            }
+            for (want in CameraChoices.VIDEO_FPS) {
+                CameraChoices.videoRange(ranges, want)?.let {
+                    assertTrue("$it non è in $ranges", it in ranges)
+                    assertTrue("$it supera $want", it.high <= want)
+                }
+                CameraChoices.nightVideoRange(ranges, want)?.let { assertTrue(it in ranges) }
+                val fps = CameraChoices.videoFps(ranges, want, rnd.nextInt(60_000_000).toLong())
+                assertTrue("$fps oltre $want", fps <= want)
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ dimensione foto
+
+    private fun dims(vararg s: String) = s.map { t -> t.split("x").let { Dim(it[0].toInt(), it[1].toInt()) } }
+
+    @Test
+    fun `la foto normale usa la piena risoluzione veloce di ogni telefono`() {
+        val pixel = dims("4080x3072", "4000x3000", "4080x2296", "3840x2160", "3264x2448", "1920x1080")
+        assertEquals(Dim(4080, 3072), CameraChoices.photoSize(pixel, wide = false))
+        assertEquals(Dim(4080, 2296), CameraChoices.photoSize(pixel, wide = true))
+
+        // Qui la misura fissa 4080x3072 faceva scendere a 3264x2448: 8 MP invece di 12,6
+        val xiaomi = dims("8192x6144", "4096x3072", "4096x2304", "3840x2160", "3264x2448", "1920x1080")
+        assertEquals(Dim(4096, 3072), CameraChoices.photoSize(xiaomi, wide = false))
+        assertEquals(Dim(4096, 2304), CameraChoices.photoSize(xiaomi, wide = true))
+
+        val samsung = dims("16320x12240", "8160x6120", "4000x3000", "4000x2252", "2992x2992")
+        assertEquals(Dim(4000, 3000), CameraChoices.photoSize(samsung, wide = false))
+        assertEquals(Dim(4000, 2252), CameraChoices.photoSize(samsung, wide = true))
+
+        val quad16 = dims("4624x3472", "4624x2600", "4000x3000")
+        assertEquals("sensore da 16 MP veri", Dim(4624, 3472), CameraChoices.photoSize(quad16, wide = false))
+
+        val front13 = dims("4208x3120", "3264x2448", "1920x1080")
+        assertEquals("frontale da 13 MP", Dim(4208, 3120), CameraChoices.photoSize(front13, wide = false))
+    }
+
+    @Test
+    fun `casi limite della dimensione foto`() {
+        assertNull(CameraChoices.photoSize(emptyList(), false))
+        assertNull("nessuna misura 4:3", CameraChoices.photoSize(dims("1920x1080"), false))
+        assertEquals("solo 20 e 5 MP: meglio 20", Dim(5184, 3888), CameraChoices.photoSize(dims("5184x3888", "2592x1944"), false))
+        assertEquals("telefono piccolo", Dim(2592, 1944), CameraChoices.photoSize(dims("2592x1944", "640x480"), false))
+        assertEquals("solo 50 MP", Dim(8160, 6120), CameraChoices.photoSize(dims("8160x6120"), false))
+        assertEquals("misure in verticale", Dim(3072, 4096), CameraChoices.photoSize(dims("3072x4096"), false))
+    }
+
+    // ------------------------------------------------------------------ esposizione manuale
+
+    private fun manual(iso: Int?, ns: Long?, autoIso: Int = 100, autoNs: Long = 10_000_000L, ev: Float = 0f) =
+        CameraChoices.manualExposure(iso, ns, autoIso, autoNs, 50, 3200, 100_000L, 4_000_000_000L, ev)
+
+    @Test
+    fun `tutto automatico non tocca niente`() = assertNull(manual(null, null))
+
+    @Test
+    fun `scegliendo solo l'ISO il tempo compensa e la luce resta uguale`() {
+        val e = manual(iso = 800, ns = null)!!
+        assertEquals(800, e.iso)
+        assertEquals(1_250_000L, e.ns)
+    }
+
+    @Test
+    fun `scegliendo solo il tempo compensa l'ISO`() {
+        val e = manual(iso = null, ns = 1_000_000L)!!
+        assertEquals(1_000_000L, e.ns)
+        assertEquals(1000, e.iso)
+    }
+
+    @Test
+    fun `con tutti e due i valori vince l'utente`() {
+        val e = manual(iso = 400, ns = 125_000_000L, ev = 2f)!!
+        assertEquals(CameraChoices.Exposure(400, 125_000_000L), e)
+    }
+
+    @Test
+    fun `il cursore Luce agisce sul valore lasciato su Auto`() {
+        val base = manual(iso = 200, ns = null)!!.ns
+        assertEquals(base * 2, manual(iso = 200, ns = null, ev = 1f)!!.ns)
+        assertEquals(base / 2, manual(iso = 200, ns = null, ev = -1f)!!.ns)
+    }
+
+    @Test
+    fun `i valori restano sempre nei limiti del sensore e la luce non cambia finche' c'e' spazio`() {
+        val rnd = Random(3)
+        repeat(20_000) {
+            val autoIso = 50 + rnd.nextInt(3000)
+            val autoNs = 100_000L + (rnd.nextDouble() * 200_000_000L).toLong()
+            val iso = if (rnd.nextBoolean()) 50 + rnd.nextInt(3151) else null
+            val ns = if (iso == null || rnd.nextInt(3) == 0) 100_000L + (rnd.nextDouble() * 4e9).toLong() else null
+            val e = CameraChoices.manualExposure(iso, ns, autoIso, autoNs, 50, 3200, 100_000L, 4_000_000_000L)!!
+            assertTrue(e.iso in 50..3200 && e.ns in 100_000L..4_000_000_000L)
+            val inside = e.iso in 60..3190 && e.ns in 200_000L..3_900_000_000L
+            if (inside && (iso == null || ns == null)) {
+                val before = autoIso.toDouble() * autoNs
+                val after = e.iso.toDouble() * e.ns
+                assertTrue("luce cambiata: $before -> $after", abs(after / before - 1) < 0.02)
+            }
+        }
+    }
+
+    @Test
+    fun `l'attesa di uno scatto copre sempre la posa`() {
+        for (ns in listOf(null, 0L, 33_000_000L, 1_000_000_000L, 4_000_000_000L, 16_000_000_000L)) {
+            assertTrue(CameraChoices.shotTimeoutMs(ns) > 5_000L + (ns ?: 0L) / 1_000_000L)
+        }
+    }
+
+    // ------------------------------------------------------------------ modi supportati
+
+    @Test
+    fun `si chiedono solo modi dichiarati`() {
+        assertEquals(4, CameraChoices.supported(intArrayOf(0, 1, 4), 4, 1))
+        assertEquals("fuoco fisso", 0, CameraChoices.supported(intArrayOf(0), 4, 1, 0))
+        assertNull(CameraChoices.supported(intArrayOf(1), 5))
+        assertNull("elenco assente: non toccare", CameraChoices.supported(null, 1))
+        assertNotNull(CameraChoices.supported(intArrayOf(1, 2), 2))
+    }
+
+    // ------------------------------------------------------------------ luci artificiali
+
+    @Test
+    fun `antisfarfallio secondo il paese in cui si trova il telefono`() {
+        val all = intArrayOf(0, 1, 2, 3)
+        assertEquals("Italia: 50 Hz", 1, CameraChoices.antiFlicker(all, "it"))
+        assertEquals("Stati Uniti: 60 Hz", 2, CameraChoices.antiFlicker(all, "us"))
+        assertEquals("Giappone: rete mista, decide il telefono", 3, CameraChoices.antiFlicker(all, "jp"))
+        assertEquals("tablet senza rete mobile", 3, CameraChoices.antiFlicker(all, ""))
+        assertEquals(3, CameraChoices.antiFlicker(all, null))
+        assertEquals("solo automatico", 3, CameraChoices.antiFlicker(intArrayOf(0, 3), "it"))
+        assertEquals("niente automatico, paese ignoto: come prima", 1, CameraChoices.antiFlicker(intArrayOf(1, 2), null))
+        assertNull(CameraChoices.antiFlicker(null, "it"))
+        assertNull(CameraChoices.antiFlicker(intArrayOf(0), "it"))
+    }
+}

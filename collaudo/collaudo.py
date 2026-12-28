@@ -1,0 +1,1523 @@
+#!/usr/bin/env python3
+"""
+Collaudo di GcamPro su un telefono (emulato o vero) collegato con adb.
+
+Usa l'app dall'esterno, come farebbe una persona: tocca i pulsanti, scatta, registra, ruota, mette in pausa.
+Dopo ogni prova controlla che il processo sia ancora vivo, che il mirino non sia nero e che i file salvati siano
+validi. Non serve un APK speciale: prova lo stesso APK che si installa sul telefono.
+
+  python3 collaudo.py --pkg com.nico.gcampro.prova --apk GcamPro.apk --out risultati [--solo foto,video] [--monkey 3000]
+"""
+import argparse
+import io
+import json
+import os
+import queue
+import re
+import struct
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import xml.etree.ElementTree as ET
+
+import numpy as np
+from PIL import Image
+
+ACTIVITY = "com.nico.pixelprocam.MainActivity"
+
+
+class Fail(Exception):
+    pass
+
+
+class Skip(Exception):
+    pass
+
+
+def run(args, timeout=60, binary=False):
+    p = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
+    return p.stdout if binary else p.stdout.decode("utf-8", "replace")
+
+
+class Row:
+    """Un elemento dello schermo letto da Schermo.java, con gli stessi campi di quello di uiautomator."""
+
+    def __init__(self, line):
+        f = line.split("\t")
+        self.id = f[0].split("/")[-1]
+        self.text, self.desc, self.pkg, self.cls = f[1:5]
+        self.enabled = f[5] == "1"
+        self.l, self.t, self.r, self.b = map(int, f[6:10])
+        self.cx, self.cy = (self.l + self.r) // 2, (self.t + self.b) // 2
+        self.w, self.h = self.r - self.l, self.b - self.t
+
+
+class Node:
+    def __init__(self, e):
+        self.id = e.get("resource-id", "").split("/")[-1]
+        self.text = e.get("text", "")
+        self.desc = e.get("content-desc", "")
+        self.pkg = e.get("package", "")
+        self.cls = e.get("class", "")
+        self.enabled = e.get("enabled") == "true"
+        m = re.match(r"\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]", e.get("bounds", "[0,0][0,0]"))
+        self.l, self.t, self.r, self.b = map(int, m.groups())
+
+    @property
+    def cx(self):
+        return (self.l + self.r) // 2
+
+    @property
+    def cy(self):
+        return (self.t + self.b) // 2
+
+    @property
+    def w(self):
+        return self.r - self.l
+
+    @property
+    def h(self):
+        return self.b - self.t
+
+
+class FastScreen:
+    """Lettura dello schermo in una frazione di secondo, con il piccolo programma Schermo.java che resta nel telefono."""
+
+    def __init__(self, jar):
+        run(["adb", "push", jar, "/data/local/tmp/schermo.jar"])
+        self.proc = None
+
+    def open(self):
+        self.proc = subprocess.Popen(
+            ["adb", "shell", "CLASSPATH=/data/local/tmp/schermo.jar app_process /system/bin Schermo"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.lines = queue.Queue()
+
+        def pump(out, q):
+            for raw in iter(out.readline, b""):
+                q.put(raw.decode("utf-8", "replace").rstrip("\r\n"))
+            q.put(None)
+        threading.Thread(target=pump, args=(self.proc.stdout, self.lines), daemon=True).start()
+
+    def close(self):
+        if self.proc:
+            self.proc.kill()
+            self.proc = None
+
+    def read(self, timeout=20):
+        if self.proc is None or self.proc.poll() is not None:
+            self.open()
+        self.proc.stdin.write(b"d\n")
+        self.proc.stdin.flush()
+        rows, end = [], time.time() + timeout
+        while True:
+            try:
+                line = self.lines.get(timeout=max(0.1, end - time.time()))
+            except queue.Empty:
+                self.close()
+                raise Fail("lettura dello schermo: nessuna risposta")
+            if line is None:
+                self.close()
+                raise Fail("lettura dello schermo: " + " ".join(rows)[-300:])
+            if line == "--fine--":
+                return rows
+            rows.append(line)
+
+
+class Phone:
+    fast = None
+
+    def __init__(self, pkg, out):
+        self.pkg = pkg
+        self.out = out
+        self.shots = 0
+        self.api = int(self.sh("getprop ro.build.version.sdk").strip() or 0)
+
+    # ---------- adb ----------
+    def sh(self, cmd, timeout=60):
+        return run(["adb", "shell", cmd], timeout)
+
+    def pull(self, src, dst):
+        run(["adb", "pull", src, dst], 120)
+        return dst if os.path.exists(dst) else None
+
+    def screen(self):
+        for _ in range(3):
+            raw = run(["adb", "exec-out", "screencap", "-p"], 60, binary=True)
+            i = raw.find(b"\x89PNG")
+            if i >= 0:
+                try:
+                    return Image.open(io.BytesIO(raw[i:])).convert("RGB")
+                except Exception:
+                    pass
+            time.sleep(0.5)
+        raise Fail("schermata non leggibile")
+
+    def snap(self, name):
+        self.shots += 1
+        img = self.screen()
+        img.thumbnail((620, 1400))
+        img.save(os.path.join(self.out, f"{self.shots:03d}_{name}.jpg"), quality=80)
+
+    def dump(self, tries=4):
+        last = ""
+        for _ in range(3 if self.fast else 0):
+            try:
+                rows = [Row(x) for x in self.fast.read() if x.count("\t") == 9]
+                if rows:
+                    return rows
+            except (Fail, OSError) as e:
+                last = str(e)
+            time.sleep(0.4)
+        if self.fast:
+            print("  lettura veloce non riuscita, passo a uiautomator:", last[:300], flush=True)
+            self.fast = None
+        for _ in range(tries):
+            last = self.sh("uiautomator dump /sdcard/ui.xml 2>&1; cat /sdcard/ui.xml", 60)
+            i = last.find("<?xml")
+            if i >= 0 and "ERROR" not in last[:i]:
+                try:
+                    root = ET.fromstring(last[i:last.rfind(">") + 1])
+                    return [Node(e) for e in root.iter("node")]
+                except ET.ParseError:
+                    pass
+            time.sleep(0.6)
+        raise Fail("schermo non leggibile da uiautomator: " + last[:160].replace("\n", " "))
+
+    def find(self, rid, nodes=None):
+        for n in nodes if nodes is not None else self.dump():
+            if n.id == rid and n.w > 2 and n.h > 2:
+                return n
+        return None
+
+    def wait_id(self, rid, sec=8):
+        end = time.time() + sec
+        while time.time() < end:
+            n = self.find(rid)
+            if n:
+                return n
+            time.sleep(0.4)
+        raise Fail(f"'{rid}' non compare sullo schermo")
+
+    def tap_xy(self, x, y):
+        self.sh(f"input tap {int(x)} {int(y)}")
+
+    def tap(self, rid, sec=8, settle=0.8):
+        n = self.wait_id(rid, sec)
+        self.tap_xy(n.cx, n.cy)
+        time.sleep(settle)
+        return n
+
+    def swipe(self, x1, y1, x2, y2, ms):
+        self.sh(f"input swipe {int(x1)} {int(y1)} {int(x2)} {int(y2)} {int(ms)}", 60 + ms // 1000)
+
+    # ---------- app ----------
+    def pid(self):
+        return self.sh(f"pidof {self.pkg}").strip().split(" ")[0]
+
+    def start(self, wait=4.0, extra=""):
+        r = self.sh(f"am start -W -n {self.pkg}/{ACTIVITY} {extra}")
+        time.sleep(wait)
+        return r
+
+    def stop(self):
+        self.sh(f"am force-stop {self.pkg}")
+        time.sleep(0.8)
+
+    def fresh(self, clear=False):
+        """Riparte da capo, con le impostazioni predefinite se [clear]."""
+        self.stop()
+        if clear:
+            self.sh(f"pm clear {self.pkg}")
+            self.grant()
+        self.start()
+        self.vf = None
+
+    def grant(self):
+        for p in ("CAMERA", "RECORD_AUDIO"):
+            self.sh(f"pm grant {self.pkg} android.permission.{p}")
+
+    def focused(self):
+        w = self.sh("dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'")
+        return self.pkg in w
+
+    vf = None
+
+    def viewfinder(self):
+        if self.vf is None:
+            n = self.find("previewView") or self.find("viewfinderCard") or self.find("viewfinderContent")
+            if not n:
+                raise Fail("mirino non presente")
+            self.vf = (n.l, n.t, n.r, n.b)
+        return self.vf
+
+    def vf_stats(self):
+        """Luce media, contrasto e quanto cambia tra due fotogrammi (0 = immagine ferma)."""
+        l, t, r, b = self.viewfinder()
+        mx, my = (r - l) // 5, (b - t) // 5
+        box = (l + mx, t + my, r - mx, b - my)
+        a = np.asarray(self.screen().crop(box).convert("L"), dtype=np.float32)
+        time.sleep(0.35)
+        c = np.asarray(self.screen().crop(box).convert("L"), dtype=np.float32)
+        return float(c.mean()), float(c.std()), float(np.abs(a - c).mean())
+
+    def check_live(self, what, sec=8, moving=False, flat=False):
+        """Il mirino deve mostrare un'immagine entro [sec] secondi. [flat]: a zoom alto può essere una tinta sola."""
+        end = time.time() + sec
+        started = time.time()
+        while True:
+            m, s, d = self.vf_stats()
+            if (s > 4.0 or flat and m > 12.0) and m > 4.0 and (not moving or d > 0.15):
+                return f"{what}: mirino vivo (luce {m:.0f}, contrasto {s:.0f}, movimento {d:.1f}, {time.time() - started:.1f}s)"
+            if time.time() > end:
+                self.snap("mirino_nero")
+                raise Fail(f"{what}: mirino NERO o fermo (luce {m:.1f}, contrasto {s:.1f}, movimento {d:.2f})")
+            time.sleep(0.4)
+
+    # ---------- galleria ----------
+    def media(self, kind="images"):
+        out = self.sh(
+            f"content query --uri content://media/external/{kind}/media "
+            "--projection _id:_display_name:_data:width:height:_size:is_pending:orientation"
+            + (":duration" if kind == "video" else "") + " --sort _id"
+        )
+        rows = {}
+        for line in out.splitlines():
+            m = re.match(r"Row: \d+ (.*)", line)
+            if not m:
+                continue
+            d = dict(re.findall(r"(\w+)=(.*?)(?:, (?=\w+=)|$)", m.group(1)))
+            rows[int(d["_id"])] = d
+        return rows
+
+    def wait_new(self, before, kind="images", count=1, sec=25):
+        end = time.time() + sec
+        new = {}
+        while time.time() < end:
+            new = {k: v for k, v in self.media(kind).items() if k not in before and v.get("is_pending", "0") in ("0", "NULL")}
+            if len(new) >= count:
+                return list(new.values())
+            time.sleep(0.5)
+        return list(new.values())
+
+    def shoot(self, count=1, sec=25, tap=True):
+        before = self.media()
+        if tap:
+            self.tap("btnShutter", settle=0.1)
+        got = self.wait_new(before, "images", count, sec)
+        if len(got) < count:
+            raise Fail(f"foto salvate: {len(got)} su {count} entro {sec}s")
+        return got
+
+    def fetch(self, row, sec=12):
+        """Scarica il file quando ha smesso di cambiare (la versione elaborata sostituisce la prima)."""
+        last = -1
+        end = time.time() + sec
+        while time.time() < end:
+            size = int(self.sh(f"stat -c %s '{row['_data']}'").strip().split("\n")[-1] or 0) if row.get("_data") else 0
+            if size == last and size > 0:
+                break
+            last = size
+            time.sleep(1.2)
+        name = re.sub(r"[^\w.-]", "_", row["_display_name"])
+        dst = os.path.join(self.out, "file_" + name)
+        if not self.pull(row["_data"], dst):
+            raise Fail(f"file non scaricabile: {row['_data']}")
+        return dst
+
+    # ---------- richieste alla fotocamera ----------
+    def camera_state(self):
+        return self.sh("dumpsys media.camera", 60)
+
+    def last_request(self, cam_dump=None):
+        """Valori dell'ultima richiesta arrivata davvero alla fotocamera."""
+        d = cam_dump or self.camera_state()
+        vals = {}
+        i = d.find("Latest request sent")
+        if i < 0:
+            i = d.find("Last request sent")
+        if i < 0:
+            return vals
+        seg = d[i:i + 60000]
+        j = seg.find("Latest captured result")
+        if j < 0:
+            j = seg.find("Last captured result")
+        seg = seg[: j if j > 0 else len(seg)]
+        for m in re.finditer(r"android\.([\w.]+) \([0-9a-f]+\): (\w+)\[(\d+)\]\s*\n\s*\[(.*?)\]", seg, re.S):
+            vals[m.group(1)] = " ".join(m.group(4).split())
+        return vals
+
+    def crashes(self):
+        log = run(["adb", "logcat", "-d", "-v", "time"], 60)
+        out = []
+        lines = log.splitlines()
+        for i, line in enumerate(lines):
+            if "FATAL EXCEPTION" in line or ("ANR in " + self.pkg) in line or ("Fatal signal" in line and self.pkg[:15] in log):
+                block = [x for x in lines[i:i + 45]]
+                txt = "\n".join(block)
+                if self.pkg in txt or "pixelprocam" in txt:
+                    out.append(txt)
+        return out
+
+
+# =====================================================================================================
+#  Prove
+# =====================================================================================================
+TESTS = []
+
+
+def test(name, group):
+    def deco(f):
+        TESTS.append((name, group, f))
+        return f
+    return deco
+
+
+def jpeg_info(path):
+    img = Image.open(path)
+    img.load()
+    g = np.asarray(img.convert("L").resize((400, 300)), dtype=np.float32)
+    ex = img.getexif()
+    sub = ex.get_ifd(0x8769)
+    iso = sub.get(0x8827)
+    exp = sub.get(0x829A)
+    return {
+        "w": img.width, "h": img.height, "luce": round(float(g.mean()), 1), "contrasto": round(float(g.std()), 1),
+        "iso": iso, "tempo": float(exp) if exp else None, "make": ex.get(0x010F), "model": ex.get(0x0110),
+        "orient": ex.get(0x0112), "kb": os.path.getsize(path) // 1024,
+    }
+
+
+def good_photo(p, row, min_mp=0.0, flat=False):
+    path = p.fetch(row)
+    i = jpeg_info(path)
+    if i["contrasto"] < 3 and not (flat and i["luce"] > 12) or i["luce"] < 3:
+        raise Fail(f"foto nera o vuota: {i}")
+    mp = i["w"] * i["h"] / 1e6
+    if mp < min_mp:
+        raise Fail(f"foto più piccola del previsto: {i['w']}x{i['h']} (attesi almeno {min_mp:.1f} MP)")
+    return i
+
+
+def fmt(i):
+    return f"{i['w']}x{i['h']}, {i['kb']} KB, ISO {i['iso']}, tempo {i['tempo']}, orientamento {i['orient']}"
+
+
+def max_jpeg(p, facing="back"):
+    """La più grande foto JPEG dichiarata dalla fotocamera (MP), letta dal sistema."""
+    best = 0.0
+    d = p.camera_state()
+    for block in re.split(r"== Camera HAL device|== Camera device", d):
+        f = re.search(r"android\.lens\.facing \([0-9a-f]+\): byte\[1\]\s*\n\s*\[(\w+)", block)
+        if not f:
+            continue
+        if f.group(1).lower() != facing:
+            continue
+        m = re.search(r"android\.scaler\.availableStreamConfigurations \([0-9a-f]+\): int32\[\d+\](.*?)\n\s{4,}android\.", block, re.S)
+        if not m:
+            continue
+        for row in re.finditer(r"\[(\d+) (\d+) (\d+) (OUTPUT|INPUT)", m.group(1)):
+            fm, w, h, k = int(row.group(1)), int(row.group(2)), int(row.group(3)), row.group(4)
+            if fm == 33 and k == "OUTPUT":
+                best = max(best, w * h / 1e6)
+    return best
+
+
+def open_settings(p):
+    if not p.find("btnCloseSettings"):
+        p.tap("btnCameraSettings", settle=1.2)
+    p.wait_id("settingsScrollView")
+
+
+def close_settings(p):
+    n = p.find("btnCloseSettings")
+    if n:
+        p.tap_xy(n.cx, n.cy)
+        time.sleep(1.0)
+
+
+def setting(p, rid, close=True, must=True):
+    """Tocca un'opzione delle impostazioni, scorrendo finché non è tutta visibile."""
+    open_settings(p)
+    sv = p.wait_id("settingsScrollView")
+    for direction in ("giu", "su"):
+        for _ in range(9):
+            nodes = p.dump()
+            n = p.find(rid, nodes)
+            sv = p.find("settingsScrollView", nodes) or sv
+            if n and n.t >= sv.t and n.b <= sv.b:
+                p.tap_xy(n.cx, n.cy)
+                time.sleep(1.0)
+                if close:
+                    close_settings(p)
+                return True
+            a, b = sv.t + sv.h * 0.78, sv.t + sv.h * 0.30
+            if direction == "su":
+                a, b = b, a
+            before = [(x.id, x.t) for x in nodes]
+            p.swipe(sv.l + sv.w * 0.18, a, sv.l + sv.w * 0.18, b, 500)
+            time.sleep(0.6)
+            if [(x.id, x.t) for x in p.dump()] == before:
+                break
+    if close:
+        close_settings(p)
+    if must:
+        raise Skip(f"opzione '{rid}' non disponibile su questo telefono")
+    return False
+
+
+@test("Primo avvio senza permessi", "avvio")
+def t_first(p):
+    p.stop()
+    p.sh(f"pm clear {p.pkg}")
+    p.start(5)
+    p.snap("primo_avvio")
+    nodes = p.dump()
+    ids = {n.id for n in nodes}
+    if not ("btnGrantPermission" in ids or any("permission" in n.pkg for n in nodes)):
+        raise Fail("nessuna richiesta di permesso visibile")
+    # Risponde alle finestre di sistema come farebbe l'utente
+    for _ in range(5):
+        nodes = p.dump()
+        b = next((n for n in nodes if n.id in (
+            "permission_allow_foreground_only_button", "permission_allow_button", "permission_allow_one_time_button")), None)
+        if not b:
+            g = p.find("btnGrantPermission", nodes)
+            if g and not any("permission" in n.pkg for n in nodes):
+                p.tap_xy(g.cx, g.cy)
+                time.sleep(1.5)
+                continue
+            break
+        p.tap_xy(b.cx, b.cy)
+        time.sleep(1.8)
+    time.sleep(3)
+    p.vf = None
+    p.snap("permessi_dati")
+    return p.check_live("dopo i permessi", 15)
+
+
+@test("Avvio e mirino", "avvio")
+def t_start(p):
+    p.fresh(clear=True)
+    p.stop()
+    r = p.start(0.1)
+    m = re.search(r"TotalTime: (\d+)", r)
+    p.vf = None
+    msg = p.check_live("avvio", 15)
+    p.snap("avvio")
+    return f"schermata pronta in {m.group(1) if m else '?'} ms; {msg}"
+
+
+@test("Foto a 1x: risoluzione e dati", "foto")
+def t_photo(p):
+    p.fresh(clear=True)
+    row = p.shoot()[0]
+    top = max_jpeg(p)
+    i = good_photo(p, row, top * 0.80 if top else 0)
+    if not i["iso"] or not i["tempo"]:
+        raise Fail(f"mancano ISO o tempo nei dati della foto: {i}")
+    return f"{fmt(i)}; massimo dichiarato dalla fotocamera {top:.1f} MP"
+
+
+@test("5 scatti di fila veloci", "foto")
+def t_burst(p):
+    p.fresh()
+    before = p.media()
+    n = p.wait_id("btnShutter")
+    for _ in range(5):
+        p.tap_xy(n.cx, n.cy)
+        time.sleep(0.45)
+    got = p.wait_new(before, count=5, sec=25)
+    if not got:
+        raise Fail("nessuna foto salvata")
+    for r in got:
+        good_photo(p, r)
+    p.check_live("dopo la raffica")
+    return f"{len(got)} foto valide da 5 tocchi in circa 3 secondi"
+
+
+@test("Formato 16:9", "foto")
+def t_169(p):
+    p.fresh()
+    setting(p, "btnRatio169")
+    p.vf = None
+    p.check_live("16:9")
+    i = good_photo(p, p.shoot()[0])
+    setting(p, "btnRatio43")
+    p.vf = None
+    r = max(i["w"], i["h"]) / min(i["w"], i["h"])
+    if not 1.70 < r < 1.85:
+        raise Fail(f"proporzioni sbagliate: {fmt(i)}")
+    return fmt(i)
+
+
+def mode_test(rid, label):
+    def f(p):
+        p.fresh()
+        n = p.find(rid)
+        if not n:
+            raise Skip("modalità non mostrata su questo telefono")
+        p.tap(rid, settle=2.0)
+        p.vf = None
+        live = p.check_live(label, 10)
+        p.snap("modo_" + rid)
+        i = good_photo(p, p.shoot(sec=45)[0])
+        p.check_live(label + " dopo lo scatto")
+        p.tap("btnModePhotoStd", settle=1.5)
+        p.check_live("ritorno a Foto")
+        return f"{fmt(i)}; {live}"
+    return f
+
+
+for _rid, _label in (("btnModeNight", "Notturna"), ("btnModePortrait", "Ritratto"), ("btnModeMacro", "Macro")):
+    test(f"Modalità {_label}", "modi")(mode_test(_rid, _label))
+
+
+@test("Zoom: pulsanti e scatto a ogni passo", "zoom")
+def t_zoom(p):
+    p.fresh()
+    done = []
+    for rid in ("btnLens05x", "btnLens2x", "btnLens5x", "btnLens10x", "btnLens1x"):
+        n = p.find(rid)
+        if not n:
+            continue
+        p.tap_xy(n.cx, n.cy)
+        time.sleep(1.4)
+        p.check_live(rid, flat=True)
+        i = good_photo(p, p.shoot()[0], flat=True)
+        done.append(f"{n.text or rid}: {i['w']}x{i['h']}")
+    if not done:
+        raise Skip("nessun pulsante zoom")
+    return "; ".join(done)
+
+
+@test("Zoom con il dito fino al massimo e ritorno", "zoom")
+def t_zoom_drag(p):
+    p.fresh()
+    n = p.find("btnOneHandZoom")
+    if not n:
+        raise Skip("cursore zoom non mostrato")
+    for dy in (-600, 600, -900, 900):
+        p.swipe(n.cx, n.cy, n.cx, max(60, n.cy + dy) if dy < 0 else n.cy + dy, 900)
+        time.sleep(0.8)
+        p.check_live(f"trascinamento {dy}", flat=True)
+    p.swipe(n.cx, n.cy, n.cx, 80, 1500)
+    time.sleep(1.5)
+    p.snap("zoom_massimo")
+    i = good_photo(p, p.shoot(sec=30)[0], flat=True)
+    p.check_live("zoom massimo", flat=True)
+    return fmt(i)
+
+
+@test("Fotocamera frontale: foto e ritorno", "cambio")
+def t_front(p):
+    p.fresh()
+    p.tap("btnSwitchCamera", settle=2.0)
+    p.vf = None
+    p.check_live("frontale", 10)
+    p.snap("frontale")
+    row = p.shoot()[0]
+    top = max_jpeg(p, "front")
+    i = good_photo(p, row, top * 0.80 if top else 0)
+    p.tap("btnSwitchCamera", settle=2.0)
+    p.vf = None
+    p.check_live("posteriore", 10)
+    j = good_photo(p, p.shoot()[0])
+    return f"frontale {fmt(i)}, massimo {top:.1f} MP; posteriore {j['w']}x{j['h']}"
+
+
+@test("Cambio fotocamera ripetuto 12 volte", "cambio")
+def t_switch_many(p):
+    p.fresh()
+    n = p.wait_id("btnSwitchCamera")
+    for k in range(12):
+        p.tap_xy(n.cx, n.cy)
+        time.sleep(0.35 if k % 3 else 1.4)
+    time.sleep(2.0)
+    p.vf = None
+    p.check_live("dopo 12 cambi", 12)
+    i = good_photo(p, p.shoot()[0])
+    return fmt(i)
+
+
+@test("Selezione di ogni lente dalle impostazioni", "cambio")
+def t_sensors(p):
+    p.fresh()
+    done = []
+    for rid in ("btnSensorUw", "btnSensorMain", "btnSensorTele", "btnSensorMacro"):
+        try:
+            setting(p, rid)
+        except Skip:
+            continue
+        time.sleep(1.5)
+        p.vf = None
+        p.check_live(rid, 12)
+        i = good_photo(p, p.shoot()[0])
+        done.append(f"{rid[9:]} {i['w']}x{i['h']}")
+    try:
+        setting(p, "btnSensorAuto")
+    except Skip:
+        pass
+    if not done:
+        raise Skip("il telefono ha una sola lente")
+    p.vf = None
+    p.check_live("Auto", 12)
+    return "; ".join(done)
+
+
+def dock(p, item):
+    """Apre il pannello con i controlli manuali e sceglie [item]."""
+    nodes = p.dump()
+    if not p.find("stylesDockScroll", nodes):
+        if not p.find("stylesSubDockScroll", nodes):
+            p.tap("btnStylesToggle", settle=1.2)
+        # Il pannello si apre sugli Stili: "Indietro" porta ai controlli manuali
+        n = p.find("dockSubBack")
+        if n:
+            p.tap_xy(n.cx, n.cy)
+            time.sleep(0.9)
+    for _ in range(6):
+        nodes = p.dump()
+        n = p.find(item, nodes)
+        sc = p.find("stylesDockScroll", nodes)
+        if n and sc and n.l >= sc.l - 2 and n.r <= sc.r + 2:
+            p.tap_xy(n.cx, n.cy)
+            time.sleep(0.9)
+            return
+        if not sc:
+            raise Skip("controlli manuali non mostrati")
+        p.swipe(sc.l + sc.w * 0.85, sc.cy, sc.l + sc.w * 0.25, sc.cy, 350)
+        time.sleep(0.6)
+    raise Skip(f"{item} non trovato")
+
+
+def slide(p, frac):
+    s = p.wait_id("dockParamSeekBar")
+    x = s.l + s.w * (0.06 + 0.88 * frac)
+    p.swipe(s.l + s.w * 0.5, s.cy, x, s.cy, 400)
+    time.sleep(1.4)
+    v = p.find("btnPixelFloatValue")
+    if not v:
+        p.snap("cursore_sparito")
+        raise Fail("trascinando il cursore dal centro il pannello si chiude: i tocchi vanno a qualcos'altro")
+    return v.text
+
+
+@test("PRO: ISO e tempo manuali arrivano al sensore", "pro")
+def t_pro_exposure(p):
+    p.fresh(clear=True)
+    dock(p, "dockItemIso")
+    iso_txt = slide(p, 0.55)
+    dock(p, "dockItemShutter")
+    sh_txt = slide(p, 0.45)
+    time.sleep(1.0)
+    p.snap("pro_iso_tempo")
+    r = p.last_request()
+    iso_req = r.get("sensor.sensitivity", "?")
+    exp_req = r.get("sensor.exposureTime", "?")
+    ae = r.get("control.aeMode", "?")
+    p.check_live("mirino con ISO e tempo manuali")
+    row = p.shoot()[0]
+    i = good_photo(p, row)
+    want = re.search(r"\d+", iso_txt)
+    msg = f"impostati {iso_txt} e {sh_txt}; richiesta: aeMode={ae}, ISO={iso_req}, tempo={exp_req}; foto {fmt(i)}"
+    if r and ae not in ("OFF", "?"):
+        raise Fail("l'esposizione automatica è rimasta attiva: " + msg)
+    if want and i["iso"] and abs(int(want.group()) - i["iso"]) > max(60, 0.12 * int(want.group())):
+        raise Fail("la foto non usa l'ISO scelto: " + msg)
+    return msg
+
+
+@test("PRO: ripristino degli automatismi", "pro")
+def t_pro_reset(p):
+    dock(p, "dockItemReset")
+    time.sleep(1.5)
+    r = p.last_request()
+    ae = r.get("control.aeMode", "?")
+    af = r.get("control.afMode", "?")
+    awb = r.get("control.awbMode", "?")
+    if r and ae == "OFF":
+        raise Fail(f"esposizione ancora manuale dopo il ripristino (aeMode={ae})")
+    i = good_photo(p, p.shoot()[0])
+    return f"aeMode={ae}, afMode={af}, awbMode={awb}; foto {fmt(i)}"
+
+
+@test("PRO: fuoco, bianco ed esposizione", "pro")
+def t_pro_others(p):
+    p.fresh(clear=True)
+    out = []
+    dock(p, "dockItemExposure")
+    out.append("luce " + slide(p, 0.85))
+    r = p.last_request()
+    out.append("aeExposureCompensation=" + r.get("control.aeExposureCompensation", "?"))
+    dock(p, "dockItemWb")
+    n = p.find("btnDockWb3")
+    if n:
+        p.tap_xy(n.cx, n.cy)
+        time.sleep(1.2)
+        out.append("awbMode=" + p.last_request().get("control.awbMode", "?"))
+    dock(p, "dockItemFocus")
+    out.append("fuoco " + slide(p, 0.6))
+    r = p.last_request()
+    out.append("afMode=" + r.get("control.afMode", "?") + ", distanza=" + r.get("lens.focusDistance", "?"))
+    p.check_live("controlli manuali")
+    good_photo(p, p.shoot()[0])
+    dock(p, "dockItemReset")
+    return "; ".join(out)
+
+
+@test("Flash acceso, anche con bianco e ISO manuali", "pro")
+def t_flash(p):
+    p.fresh(clear=True)
+    setting(p, "btnSettingsFlashOn")
+    t = time.time()
+    good_photo(p, p.shoot(sec=30)[0])
+    auto_s = time.time() - t
+    ae_auto = p.last_request().get("control.aeMode", "?")
+    dock(p, "dockItemWb")
+    n = p.find("btnDockWb1")
+    if n:
+        p.tap_xy(n.cx, n.cy)
+        time.sleep(1.2)
+    ae_wb = p.last_request().get("control.aeMode", "?")
+    dock(p, "dockItemIso")
+    slide(p, 0.5)
+    before = p.media()
+    t = time.time()
+    p.tap("btnShutter", settle=0.1)
+    got = p.wait_new(before, sec=30)
+    manual_s = time.time() - t
+    if not got:
+        raise Fail("con flash e ISO manuale la foto non arriva")
+    dock(p, "dockItemReset")
+    msg = f"aeMode con flash={ae_auto}, con flash e bianco manuale={ae_wb}; foto con flash {auto_s:.1f}s, con flash e ISO manuale {manual_s:.1f}s"
+    if ae_auto != ae_wb and "FLASH" in ae_auto:
+        raise Fail("il bianco manuale spegne il flash: " + msg)
+    if manual_s > auto_s + 3.0:
+        raise Fail("con ISO manuale lo scatto col flash aspetta a vuoto: " + msg)
+    return msg
+
+
+def check_dng(path):
+    b = open(path, "rb").read()
+    if b[:2] not in (b"II", b"MM"):
+        raise Fail("il DNG non è un file TIFF")
+    e = "<" if b[:2] == b"II" else ">"
+    off = struct.unpack_from(e + "I", b, 4)[0]
+    tags = {}
+
+    def ifd(o, depth=0):
+        n = struct.unpack_from(e + "H", b, o)[0]
+        for k in range(n):
+            t, ty, c, v = struct.unpack_from(e + "HHII", b, o + 2 + 12 * k)
+            if ty == 3 and c == 1:
+                v = struct.unpack_from(e + "H", b, o + 2 + 12 * k + 8)[0]
+            tags.setdefault(t, []).append((ty, c, v))
+            if t == 330 and depth < 2:
+                offs = [v] if c == 1 else list(struct.unpack_from(e + f"{c}I", b, v))
+                for q in offs:
+                    ifd(q, depth + 1)
+    ifd(off)
+    if 50706 not in tags:
+        raise Fail("manca il marcatore DNG")
+    dims = [(w[2], h[2]) for w, h in zip(tags.get(256, []), tags.get(257, []))]
+    cfa = 33421 in tags or 33422 in tags
+    return f"{max(dims) if dims else '?'}, CFA={'sì' if cfa else 'no'}, matrice colore={'sì' if 50721 in tags else 'no'}, {len(b) // 1024} KB"
+
+
+@test("RAW: DNG valido insieme al JPEG", "raw")
+def t_raw(p):
+    p.fresh(clear=True)
+    setting(p, "btnSettingsRawOn")
+    before = p.media()
+    p.tap("btnShutter", settle=0.1)
+    got = p.wait_new(before, count=2, sec=40)
+    names = [r["_display_name"] for r in got]
+    dng = next((r for r in got if r["_display_name"].lower().endswith(".dng")), None)
+    jpg = next((r for r in got if r["_display_name"].lower().endswith((".jpg", ".jpeg"))), None)
+    p.vf = None
+    p.check_live("dopo il RAW", 12)
+    if not jpg and not dng:
+        raise Fail("nessun file salvato")
+    out = []
+    if jpg:
+        out.append("JPEG " + fmt(good_photo(p, jpg)))
+    raw_ok = "RAW" in p.camera_state()
+    if not dng:
+        raise Skip(f"questa fotocamera non offre il RAW (salvato: {names})") if not raw_ok else Fail(f"DNG mancante: {names}")
+    out.append("DNG " + check_dng(p.fetch(dng)))
+    # Subito un secondo scatto: la fotocamera deve essere tornata libera
+    before = p.media()
+    p.tap("btnShutter", settle=0.1)
+    if len(p.wait_new(before, count=2, sec=40)) < 1:
+        raise Fail("il secondo scatto RAW non funziona")
+    setting(p, "btnSettingsRawOff")
+    return "; ".join(out)
+
+
+@test("50 MP: risposta corretta anche senza sensore adatto", "raw")
+def t_50(p):
+    p.fresh(clear=True)
+    setting(p, "btnRes50Mp")
+    p.vf = None
+    p.check_live("50 MP")
+    i = good_photo(p, p.shoot(sec=45)[0])
+    p.check_live("dopo lo scatto a 50 MP", 12)
+    setting(p, "btnRes12Mp", must=False)
+    return fmt(i)
+
+
+def probe_video(path):
+    r = run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-count_frames", "-of", "json", path], 180)
+    try:
+        j = json.loads(r)
+    except ValueError:
+        raise Fail("video illeggibile: " + r[:200])
+    v = next((s for s in j["streams"] if s["codec_type"] == "video"), None)
+    a = next((s for s in j["streams"] if s["codec_type"] == "audio"), None)
+    if not v:
+        raise Fail("il file non contiene immagini")
+    dur = float(j["format"].get("duration", 0))
+    n = int(v.get("nb_read_frames", 0) or 0)
+    rot = v.get("side_data_list", [{}])[0].get("rotation", 0) if v.get("side_data_list") else 0
+    return {"w": v["width"], "h": v["height"], "codec": v["codec_name"], "fps": n / dur if dur else 0, "durata": dur,
+            "audio": a["codec_name"] if a else None, "rot": rot, "mb": os.path.getsize(path) / 1e6}
+
+
+def vfmt(v):
+    return f"{v['w']}x{v['h']} {v['codec']}, {v['fps']:.1f} fps reali, {v['durata']:.1f}s, audio {v['audio']}, {v['mb']:.1f} MB"
+
+
+def video_frame_ok(p, path):
+    f = path + ".png"
+    run(["ffmpeg", "-v", "error", "-y", "-ss", "1", "-i", path, "-frames:v", "1", f], 60)
+    if not os.path.exists(f):
+        raise Fail("nessun fotogramma leggibile nel video")
+    g = np.asarray(Image.open(f).convert("L"), dtype=np.float32)
+    os.remove(f)
+    if g.std() < 3:
+        raise Fail(f"il video è nero (luce {g.mean():.0f}, contrasto {g.std():.1f})")
+
+
+def record(p, sec=5, during=None):
+    before = p.media("video")
+    n = p.wait_id("btnShutter")
+    p.tap_xy(n.cx, n.cy)
+    t = time.time()
+    if during:
+        during()
+    time.sleep(max(0.0, sec - (time.time() - t)))
+    p.tap_xy(n.cx, n.cy)
+    got = p.wait_new(before, "video", sec=25)
+    if not got:
+        raise Fail("il video non è stato salvato")
+    path = p.fetch(got[0])
+    v = probe_video(path)
+    video_frame_ok(p, path)
+    if v["durata"] < sec * 0.5:
+        raise Fail(f"video troppo corto: {vfmt(v)}")
+    return v
+
+
+def to_video(p):
+    p.tap("btnPrimaryVideo", settle=2.2)
+    p.vf = None
+    p.check_live("modalità Video", 12)
+
+
+def to_photo(p):
+    p.tap("btnPrimaryPhoto", settle=2.2)
+    p.vf = None
+    p.check_live("ritorno a Foto", 12)
+
+
+@test("Video con le impostazioni iniziali", "video")
+def t_video(p):
+    p.fresh(clear=True)
+    to_video(p)
+    p.snap("video")
+    v = record(p)
+    p.check_live("dopo il video")
+    to_photo(p)
+    good_photo(p, p.shoot()[0])
+    if not v["audio"]:
+        raise Fail("video senza audio: " + vfmt(v))
+    return vfmt(v)
+
+
+def video_combo(res, fps, codec=None):
+    def f(p):
+        p.fresh(clear=True)
+        to_video(p)
+        setting(p, res)
+        setting(p, fps)
+        if codec:
+            setting(p, codec)
+        time.sleep(1.2)
+        p.vf = None
+        p.check_live("mirino video", 12)
+        rng = p.last_request().get("control.aeTargetFpsRange", "?")
+        v = record(p)
+        return vfmt(v) + f"; fps chiesti al sensore: {rng}"
+    return f
+
+
+for _name, _res, _fps, _codec in (
+    ("Video 1080p 30", "btnSettingsVidFhd", "btnSettingsFps30", None),
+    ("Video 1080p 60", "btnSettingsVidFhd", "btnSettingsFps60", None),
+    ("Video 1080p 24", "btnSettingsVidFhd", "btnSettingsFps24", None),
+    ("Video 4K 60 (o il massimo possibile)", "btnSettingsVid4k", "btnSettingsFps60", None),
+    ("Video 8K (o il massimo possibile)", "btnSettingsVid8k", "btnSettingsFps30", None),
+    ("Video H.265", "btnSettingsVidFhd", "btnSettingsFps30", "btnSettingsCodecHevc"),
+):
+    test(_name, "video")(video_combo(_res, _fps, _codec))
+
+
+@test("Video con la frontale e notturno", "video")
+def t_video_front(p):
+    p.fresh(clear=True)
+    to_video(p)
+    p.tap("btnSwitchCamera", settle=2.2)
+    p.vf = None
+    p.check_live("video frontale", 12)
+    a = record(p, 4)
+    p.tap("btnSwitchCamera", settle=2.2)
+    p.vf = None
+    n = p.find("btnVideoNight")
+    out = "frontale " + vfmt(a)
+    if n:
+        p.tap_xy(n.cx, n.cy)
+        time.sleep(2)
+        p.check_live("video notturno", 12)
+        out += "; notturno " + vfmt(record(p, 4))
+    return out
+
+
+@test("Video rapido tenendo premuto lo scatto", "video")
+def t_quick(p):
+    p.fresh(clear=True)
+    before = p.media("video")
+    n = p.wait_id("btnShutter")
+    p.swipe(n.cx, n.cy, n.cx + 1, n.cy, 4500)
+    got = p.wait_new(before, "video", sec=25)
+    if not got:
+        raise Fail("il video rapido non è stato salvato")
+    path = p.fetch(got[0])
+    v = probe_video(path)
+    video_frame_ok(p, path)
+    time.sleep(1.5)
+    p.vf = None
+    p.check_live("dopo il video rapido", 12)
+    good_photo(p, p.shoot()[0])
+    return vfmt(v)
+
+
+@test("Uscita dall'app durante un video", "ciclo")
+def t_video_home(p):
+    p.fresh(clear=True)
+    to_video(p)
+    before = p.media("video")
+    p.tap("btnShutter", settle=3.0)
+    p.sh("input keyevent HOME")
+    got = p.wait_new(before, "video", sec=25)
+    if not got:
+        raise Fail("il video interrotto è andato perso")
+    v = probe_video(p.fetch(got[0]))
+    p.start(3)
+    p.vf = None
+    p.check_live("rientro dopo il video interrotto", 12)
+    record(p, 3)
+    return "video interrotto salvato: " + vfmt(v)
+
+
+@test("Autoscatto, poi di nuovo foto e video rapido", "foto")
+def t_timer(p):
+    p.fresh(clear=True)
+    setting(p, "btnSettingsTimer3")
+    i = good_photo(p, p.shoot(sec=30)[0])
+    setting(p, "btnSettingsTimer0")
+    good_photo(p, p.shoot()[0])
+    before = p.media("video")
+    n = p.wait_id("btnShutter")
+    p.swipe(n.cx, n.cy, n.cx + 1, n.cy, 3500)
+    if not p.wait_new(before, "video", sec=15):
+        raise Fail("dopo un autoscatto il video rapido non parte più")
+    return fmt(i)
+
+
+@test("Uscita dall'app durante l'autoscatto", "ciclo")
+def t_timer_home(p):
+    p.fresh(clear=True)
+    setting(p, "btnSettingsTimer3")
+    p.tap("btnShutter", settle=1.0)
+    p.sh("input keyevent HOME")
+    time.sleep(2)
+    p.start(3)
+    p.snap("rientro_autoscatto")
+    p.vf = None
+    p.check_live("rientro", 12)
+    setting(p, "btnSettingsTimer0")
+    i = good_photo(p, p.shoot(sec=20)[0])
+    return "lo scatto funziona ancora: " + fmt(i)
+
+
+@test("Rotazione dello schermo e foto in orizzontale", "ciclo")
+def t_rotate(p):
+    p.fresh(clear=True)
+    turned = {}
+    try:
+        p.sh("settings put system accelerometer_rotation 0")
+        out = []
+        for rot in (1, 3, 0):
+            p.sh(f"settings put system user_rotation {rot}")
+            time.sleep(3)
+            p.vf = None
+            p.check_live(f"rotazione {rot}", 12)
+            p.snap(f"rotazione_{rot}")
+            i = good_photo(p, p.shoot()[0])
+            out.append(f"rot {rot}: {i['w']}x{i['h']} orientamento {i['orient']}")
+            turned[rot] = i["orient"]
+        if turned[1] == turned[3]:
+            raise Fail("girando il telefono di 180° la foto resta capovolta: " + "; ".join(out))
+        return "; ".join(out)
+    finally:
+        p.sh("settings put system user_rotation 0")
+        time.sleep(2)
+        p.vf = None
+
+
+@test("Uscita e rientro ripetuti 8 volte", "ciclo")
+def t_bg(p):
+    p.fresh()
+    for k in range(8):
+        p.sh("input keyevent HOME")
+        time.sleep(0.4 if k % 2 else 2.0)
+        p.start(0.6 if k % 2 else 2.0)
+    time.sleep(1.5)
+    p.vf = None
+    msg = p.check_live("dopo 8 rientri", 12)
+    good_photo(p, p.shoot()[0])
+    return msg
+
+
+@test("Blocco e sblocco dello schermo", "ciclo")
+def t_lock(p):
+    p.fresh()
+    for _ in range(3):
+        p.sh("input keyevent SLEEP")
+        time.sleep(2)
+        p.sh("input keyevent WAKEUP; wm dismiss-keyguard")
+        time.sleep(2.5)
+    p.vf = None
+    msg = p.check_live("dopo 3 sblocchi", 12)
+    good_photo(p, p.shoot()[0])
+    return msg
+
+
+@test("Uscita subito dopo lo scatto: la foto non si perde", "ciclo")
+def t_shot_home(p):
+    p.fresh()
+    before = p.media()
+    p.tap("btnShutter", settle=0.25)
+    p.sh("input keyevent HOME")
+    got = p.wait_new(before, sec=25)
+    p.start(3)
+    p.vf = None
+    p.check_live("rientro", 12)
+    good_photo(p, p.shoot()[0])
+    if not got:
+        raise Fail("la foto scattata prima di uscire è andata persa")
+    return "salvata: " + fmt(good_photo(p, got[0]))
+
+
+@test("Un'altra app usa la fotocamera, poi si torna", "ciclo")
+def t_other(p):
+    p.fresh()
+    out = p.sh("cmd package query-activities --brief -a android.media.action.STILL_IMAGE_CAMERA")
+    other = [x.strip() for x in out.splitlines() if "/" in x and p.pkg not in x and "nico" not in x]
+    if not other:
+        raise Skip("nessun'altra app fotocamera installata")
+    p.sh(f"am start -W -n {other[0]}")
+    time.sleep(6)
+    p.start(3)
+    p.vf = None
+    msg = p.check_live("dopo " + other[0].split("/")[0], 15)
+    good_photo(p, p.shoot()[0])
+    p.sh(f"am force-stop {other[0].split('/')[0]}")
+    return msg
+
+
+@test("Tema scuro, caratteri grandi: schermata ricreata", "ciclo")
+def t_recreate(p):
+    p.fresh()
+    try:
+        p.sh("cmd uimode night yes")
+        time.sleep(3)
+        p.vf = None
+        p.check_live("tema scuro", 15)
+        p.sh("settings put system font_scale 1.3")
+        time.sleep(4)
+        p.vf = None
+        p.snap("caratteri_grandi")
+        p.check_live("caratteri grandi", 15)
+        good_photo(p, p.shoot()[0])
+    finally:
+        p.sh("settings put system font_scale 1.0; cmd uimode night no")
+        time.sleep(3)
+        p.vf = None
+    return p.check_live("ritorno alle impostazioni di prima", 15)
+
+
+@test("Chiusura forzata dal sistema e riapertura dai recenti", "ciclo")
+def t_kill(p):
+    p.fresh()
+    p.sh("input keyevent HOME")
+    time.sleep(1.5)
+    p.sh(f"am kill {p.pkg}")
+    time.sleep(1)
+    p.start(4)
+    p.vf = None
+    msg = p.check_live("riapertura", 15)
+    good_photo(p, p.shoot()[0])
+    return msg
+
+
+@test("Richiesta di foto e video da un'altra app", "ciclo")
+def t_external(p):
+    p.stop()
+    p.sh(f"am start -W -a android.media.action.IMAGE_CAPTURE -n {p.pkg}/{ACTIVITY}")
+    time.sleep(4)
+    p.vf = None
+    p.check_live("foto richiesta da fuori", 12)
+    n = p.wait_id("btnShutter")
+    p.tap_xy(n.cx, n.cy)
+    time.sleep(6)
+    done = not p.focused()
+    p.stop()
+    p.sh(f"am start -W -a android.media.action.VIDEO_CAPTURE -n {p.pkg}/{ACTIVITY}")
+    time.sleep(5)
+    p.vf = None
+    p.check_live("video richiesto da fuori", 12)
+    p.stop()
+    if not done:
+        raise Fail("dopo la foto l'app non restituisce il risultato a chi l'ha chiesta")
+    return "foto restituita, video avviato"
+
+
+@test("Due schermate: foto chiesta da un'altra app sopra GcamPro aperta", "ciclo")
+def t_two_screens(p):
+    """WhatsApp apre GcamPro per una foto mentre GcamPro è già aperta: al ritorno il mirino deve esserci ancora."""
+    p.fresh()
+    p.check_live("prima schermata")
+    p.sh(f"am start -W -a android.media.action.IMAGE_CAPTURE -n {p.pkg}/{ACTIVITY}")
+    time.sleep(4)
+    p.vf = None
+    p.check_live("seconda schermata", 12)
+    n = p.wait_id("btnShutter")
+    p.tap_xy(n.cx, n.cy)
+    time.sleep(7)
+    if not p.focused():
+        p.start(2)
+    p.vf = None
+    msg = p.check_live("ritorno alla prima schermata", 12)
+    good_photo(p, p.shoot()[0])
+    return msg
+
+
+@test("Permesso negato, poi concesso dalle Impostazioni", "avvio")
+def t_denied(p):
+    p.stop()
+    p.sh(f"pm clear {p.pkg}")
+    p.start(3)
+
+    def refuse():
+        for _ in range(4):
+            nodes = p.dump()
+            b = next((n for n in nodes if n.id in (
+                "permission_deny_button", "permission_deny_and_dont_ask_again_button")), None)
+            if b:
+                p.tap_xy(b.cx, b.cy)
+                time.sleep(1.5)
+                return True
+            time.sleep(0.6)
+        return False
+    refuse()
+    p.tap("btnGrantPermission", settle=1.5)
+    refuse()
+    p.tap("btnGrantPermission", settle=2.5)
+    opened = "ettings" in p.sh("dumpsys activity activities | grep -E 'ResumedActivity' | head -2")
+    p.snap("dopo_due_rifiuti")
+    p.sh(f"pm grant {p.pkg} android.permission.CAMERA")
+    p.start(3)
+    p.vf = None
+    msg = p.check_live("dopo aver concesso il permesso", 12)
+    if not opened:
+        raise Fail("dopo due rifiuti il pulsante non porta alle Impostazioni")
+    return msg
+
+
+@test("Video: stop e nuovo avvio in rapida successione", "video")
+def t_video_fast(p):
+    p.fresh(clear=True)
+    to_video(p)
+    before = p.media("video")
+    n = p.wait_id("btnShutter")
+    for k in range(5):
+        p.tap_xy(n.cx, n.cy)
+        time.sleep(1.6 if k % 2 == 0 else 0.12)
+    time.sleep(3)
+    # Comunque sia finita la sequenza, ora si deve poter fermare tutto e registrare di nuovo
+    if p.find("tvRecTimer"):
+        p.tap_xy(n.cx, n.cy)
+        time.sleep(3)
+    if p.find("tvRecTimer"):
+        raise Fail("la registrazione non si ferma più")
+    got = p.wait_new(before, "video", sec=10)
+    v = record(p, 3)
+    return f"{len(got)} video dalla sequenza rapida, poi {vfmt(v)}"
+
+
+@test("Passaggio Foto/Video ripetuto 10 volte", "cambio")
+def t_modes_many(p):
+    p.fresh()
+    a = p.wait_id("btnPrimaryPhoto")
+    b = p.wait_id("btnPrimaryVideo")
+    for k in range(10):
+        t = b if k % 2 == 0 else a
+        p.tap_xy(t.cx, t.cy)
+        time.sleep(0.5 if k % 3 else 1.8)
+    p.tap_xy(a.cx, a.cy)
+    time.sleep(2.5)
+    p.vf = None
+    msg = p.check_live("dopo 10 passaggi", 12)
+    good_photo(p, p.shoot()[0])
+    return msg
+
+
+@test("Interruttori: fusione, zoom fluido, Ultra HDR, qualità, stili", "opzioni")
+def t_toggles(p):
+    p.fresh(clear=True)
+    out = []
+    for rid in ("btnSettingsBurstOff", "btnSettingsZoomSyncOff", "btnSettingsUhdrOff", "btnSettingsQualityStd",
+                "btnSettingsUhdrOn", "btnSettingsZoomSyncOn", "btnSettingsBurstOn", "btnSettingsQualityMax",
+                "btnSettingsShadowBoostOn", "btnSettingsColorHarmonyLock", "btnSettingsAfTouch", "btnSettingsOisOff"):
+        try:
+            setting(p, rid)
+        except Skip:
+            out.append(rid[11:] + " assente")
+            continue
+        p.vf = None
+        p.check_live(rid, 12)
+        i = good_photo(p, p.shoot(sec=30)[0])
+        out.append(f"{rid[11:]} {i['w']}x{i['h']}")
+    return "; ".join(out)
+
+
+@test("Gesto Indietro: chiude i pannelli, non l'app", "opzioni")
+def t_back(p):
+    p.fresh()
+    for opener, panel in (("btnCameraSettings", "settingsScrollView"), ("btnStylesToggle", "stylesSubDockScroll")):
+        p.tap(opener, settle=1.3)
+        p.wait_id(panel, 4)
+        p.sh("input keyevent BACK")
+        time.sleep(1.2)
+        if not p.focused():
+            p.start(2)
+            raise Fail(f"con {panel} aperto il gesto Indietro chiude l'app")
+        if p.find(panel):
+            raise Fail(f"{panel} resta aperto dopo il gesto Indietro")
+    p.vf = None
+    p.check_live("dopo i pannelli")
+    p.sh("input keyevent BACK")
+    time.sleep(1.5)
+    left = not p.focused()
+    p.start(2)
+    if not left:
+        raise Fail("senza pannelli aperti il gesto Indietro non esce più dall'app")
+    return "Impostazioni e Stili si chiudono, poi si esce dall'app"
+
+
+@test("Tocco per mettere a fuoco e blocco", "opzioni")
+def t_focus(p):
+    p.fresh(clear=True)
+    l, t, r, b = p.viewfinder()
+    p.tap_xy(l + (r - l) * 0.3, t + (b - t) * 0.4)
+    time.sleep(1.5)
+    af = p.last_request().get("control.afMode", "?")
+    p.swipe(l + (r - l) * 0.6, t + (b - t) * 0.5, l + (r - l) * 0.6, t + (b - t) * 0.5, 1200)
+    time.sleep(1.5)
+    p.check_live("dopo il fuoco")
+    good_photo(p, p.shoot()[0])
+    return f"afMode dopo il tocco: {af}"
+
+
+@test("Condivisione della diagnostica", "opzioni")
+def t_diag(p):
+    p.fresh()
+    p.shoot()
+    setting(p, "btnSettingsExportDiag", close=False)
+    time.sleep(3)
+    p.snap("condividi_diagnostica")
+    top = p.sh("dumpsys activity activities | grep -E 'ResumedActivity' | head -2")
+    p.sh("input keyevent BACK")
+    time.sleep(1)
+    p.sh("input keyevent BACK")
+    return top.strip()[:160]
+
+
+def mem(p):
+    d = p.sh(f"dumpsys meminfo {p.pkg}")
+    tot = re.search(r"TOTAL(?: PSS)?:?\s+(\d+)", d)
+    java = re.search(r"Java Heap:\s+(\d+)", d)
+    nat = re.search(r"Native Heap:\s+(\d+)", d)
+    act = re.search(r"Activities:\s+(\d+)", d)
+    return {"tot": int(tot.group(1)) // 1024 if tot else 0, "java": int(java.group(1)) // 1024 if java else 0,
+            "nat": int(nat.group(1)) // 1024 if nat else 0, "act": int(act.group(1)) if act else -1}
+
+
+@test("Memoria: 25 foto, 20 cambi, 10 rientri", "memoria")
+def t_mem(p):
+    p.fresh(clear=True)
+    p.shoot()
+    time.sleep(4)
+    a = mem(p)
+    n = p.wait_id("btnShutter")
+    for _ in range(25):
+        p.tap_xy(n.cx, n.cy)
+        time.sleep(1.3)
+    time.sleep(6)
+    b = mem(p)
+    s = p.wait_id("btnSwitchCamera")
+    for _ in range(20):
+        p.tap_xy(s.cx, s.cy)
+        time.sleep(1.1)
+    for _ in range(10):
+        p.sh("input keyevent HOME")
+        time.sleep(0.7)
+        p.start(1.0)
+    p.sh(f"am send-trim-memory {p.pkg} RUNNING_CRITICAL")
+    time.sleep(6)
+    c = mem(p)
+    p.vf = None
+    p.check_live("alla fine", 12)
+    msg = f"inizio {a['tot']} MB, dopo 25 foto {b['tot']} MB, dopo cambi e rientri {c['tot']} MB (Java {a['java']}>{c['java']}, nativa {a['nat']}>{c['nat']}, schermate vive {c['act']})"
+    if c["act"] > 1:
+        raise Fail("schermate non rilasciate: " + msg)
+    if c["tot"] > a["tot"] + 260:
+        raise Fail("la memoria cresce troppo: " + msg)
+    return msg
+
+
+@test("Tocchi casuali", "monkey")
+def t_monkey(p):
+    p.fresh(clear=True)
+    out = []
+    if p.fast:
+        p.fast.close()
+    for seed in range(1, 1 + max(1, p.monkey // 1500)):
+        r = p.sh(f"monkey -p {p.pkg} -s {seed} --throttle 90 --pct-syskeys 0 --pct-appswitch 2 --pct-anyevent 2 -v 1500", 600)
+        fin = "Monkey finished" in r
+        bad = re.search(r"// (CRASH|NOT RESPONDING).*", r)
+        out.append(f"serie {seed}: {'1500 tocchi, nessun blocco' if fin and not bad else 'INTERROTTA ' + (bad.group(0) if bad else '')}")
+        if bad or not fin:
+            i = r.find("// CRASH")
+            open(os.path.join(p.out, f"monkey_{seed}.txt"), "w").write(r[max(0, i - 500):i + 6000] if i >= 0 else r[-6000:])
+            raise Fail("; ".join(out))
+        # Il monkey può aver cambiato impostazioni di sistema o lasciato l'app
+        p.sh("settings put system user_rotation 0; cmd statusbar collapse")
+        p.fresh()
+        p.check_live("dopo i tocchi casuali", 15)
+    good_photo(p, p.shoot(sec=30)[0])
+    return "; ".join(out)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--pkg", required=True)
+    ap.add_argument("--apk")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--solo", default="")
+    ap.add_argument("--salta", default="")
+    ap.add_argument("--monkey", type=int, default=0)
+    ap.add_argument("--titolo", default="")
+    ap.add_argument("--max-min", type=float, default=45)
+    ap.add_argument("--schermo", help="schermo.jar per leggere lo schermo in fretta (vedi Schermo.java)")
+    a = ap.parse_args()
+    os.makedirs(a.out, exist_ok=True)
+    p = Phone(a.pkg, a.out)
+    p.monkey = a.monkey
+    if a.schermo and os.path.exists(a.schermo):
+        p.fast = FastScreen(a.schermo)
+    if a.apk:
+        p.sh(f"pm uninstall {a.pkg}")
+        print(run(["adb", "install", "-r", a.apk], 300).strip()[-200:], flush=True)
+    p.sh("svc power stayon true; settings put system screen_off_timeout 1800000")
+    # Le guide del sistema a schermo intero coprono i pulsanti
+    p.sh("settings put secure immersive_mode_confirmations confirmed")
+    ver = re.search(r"versionName=(\S+)", p.sh(f"dumpsys package {a.pkg}"))
+    print(f"### {a.titolo} Android API {p.api}, {p.sh('getprop ro.product.manufacturer').strip()} "
+          f"{p.sh('getprop ro.product.model').strip()}, app {ver.group(1) if ver else '?'}", flush=True)
+    open(os.path.join(a.out, "fotocamere.txt"), "w").write(p.camera_state())
+
+    only = [x for x in a.solo.split(",") if x]
+    skip = [x for x in a.salta.split(",") if x]
+    results = []
+    t0 = time.time()
+    run(["adb", "logcat", "-c"])
+    for name, group, fn in TESTS:
+        if (only and group not in only) or group in skip or (group == "monkey" and a.monkey <= 0):
+            continue
+        if time.time() - t0 > a.max_min * 60:
+            results.append({"prova": name, "gruppo": group, "esito": "NON ESEGUITA", "nota": "tempo scaduto"})
+            continue
+        t = time.time()
+        try:
+            note = fn(p) or ""
+            state = "OK"
+        except Skip as e:
+            note, state = str(e), "SALTATA"
+        except Fail as e:
+            note, state = str(e), "FALLITA"
+        except subprocess.TimeoutExpired as e:
+            note, state = f"adb non risponde: {e.cmd[-1][:80]}", "FALLITA"
+        except Exception as e:  # errore del collaudo, non per forza dell'app
+            note, state = f"{type(e).__name__}: {e} | {traceback.format_exc().splitlines()[-3].strip()}", "ERRORE"
+        cr = []
+        try:
+            cr = p.crashes()
+        except Exception:
+            pass
+        if cr:
+            state = "CRASH"
+            for k, c in enumerate(cr):
+                with open(os.path.join(a.out, f"crash_{len(results):02d}_{k}.txt"), "w") as fh:
+                    fh.write(c)
+            first = [x for x in cr[0].splitlines() if "Exception" in x or "Error" in x or "ANR" in x or "signal" in x]
+            note += " || CRASH: " + (first[1] if len(first) > 1 else first[0] if first else cr[0][:200])[:260]
+        if state in ("FALLITA", "CRASH", "ERRORE"):
+            try:
+                p.snap("KO_" + re.sub(r"\W+", "_", name)[:40])
+            except Exception:
+                pass
+            with open(os.path.join(a.out, f"log_{len(results):02d}.txt"), "w") as fh:
+                fh.write(run(["adb", "logcat", "-d", "-v", "time", "-t", "2500"], 60))
+        run(["adb", "logcat", "-c"])
+        results.append({"prova": name, "gruppo": group, "esito": state, "nota": note, "sec": round(time.time() - t, 1)})
+        print(f"[{state:8s}] {name} ({time.time() - t:.0f}s) {note}", flush=True)
+    json.dump(results, open(os.path.join(a.out, "risultati.json"), "w"), ensure_ascii=False, indent=1)
+    n = {k: sum(r["esito"] == k for r in results) for k in ("OK", "FALLITA", "CRASH", "ERRORE", "SALTATA", "NON ESEGUITA")}
+    print("### TOTALE", n, f"in {(time.time() - t0) / 60:.1f} min", flush=True)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a") as fh:
+            fh.write(f"### {a.titolo or a.pkg} (API {p.api})\n\n| Prova | Esito | Nota |\n|---|---|---|\n")
+            for r in results:
+                fh.write(f"| {r['prova']} | {r['esito']} | {r['nota'].replace('|', '/')[:300]} |\n")
+            fh.write("\n")
+    return 1 if n["FALLITA"] or n["CRASH"] or n["ERRORE"] else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
