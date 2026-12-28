@@ -699,7 +699,10 @@ def slide(p, frac):
     p.swipe(s.l + s.w * 0.5, s.cy, x, s.cy, 400)
     time.sleep(1.4)
     v = p.find("btnPixelFloatValue")
-    return v.text if v else "?"
+    if not v:
+        p.snap("cursore_sparito")
+        raise Fail("trascinando il cursore dal centro il pannello si chiude: i tocchi vanno a qualcos'altro")
+    return v.text
 
 
 @test("PRO: ISO e tempo manuali arrivano al sensore", "pro")
@@ -1063,6 +1066,7 @@ def t_timer_home(p):
 @test("Rotazione dello schermo e foto in orizzontale", "ciclo")
 def t_rotate(p):
     p.fresh(clear=True)
+    turned = {}
     try:
         p.sh("settings put system accelerometer_rotation 0")
         out = []
@@ -1074,6 +1078,9 @@ def t_rotate(p):
             p.snap(f"rotazione_{rot}")
             i = good_photo(p, p.shoot()[0])
             out.append(f"rot {rot}: {i['w']}x{i['h']} orientamento {i['orient']}")
+            turned[rot] = i["orient"]
+        if turned[1] == turned[3]:
+            raise Fail("girando il telefono di 180° la foto resta capovolta: " + "; ".join(out))
         return "; ".join(out)
     finally:
         p.sh("settings put system user_rotation 0")
@@ -1311,7 +1318,7 @@ def t_toggles(p):
 @test("Gesto Indietro: chiude i pannelli, non l'app", "opzioni")
 def t_back(p):
     p.fresh()
-    for opener, panel in (("btnCameraSettings", "settingsScrollView"), ("btnStylesToggle", "stylesDockScroll")):
+    for opener, panel in (("btnCameraSettings", "settingsScrollView"), ("btnStylesToggle", "stylesSubDockScroll")):
         p.tap(opener, settle=1.3)
         p.wait_id(panel, 4)
         p.sh("input keyevent BACK")

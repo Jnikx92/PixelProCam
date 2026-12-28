@@ -42,6 +42,7 @@ import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
 import android.hardware.camera2.params.RggbChannelVector
+import android.hardware.display.DisplayManager
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
@@ -981,7 +982,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun askCameraPermission() {
         if (cameraPermissionRefused && !shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)) {
             try {
-                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+                startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
                 return
             } catch (_: Exception) {
             }
@@ -1010,6 +1014,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
         onBackPressedDispatcher.addCallback(this, closePanelOnBack)
+        (getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager)?.registerDisplayListener(displayFlipListener, mainHandler)
         haptics = HapticHelper(this)
         rawCaptureHelper = RawCaptureHelper(this)
 
@@ -1514,6 +1519,25 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun getActiveOrientationPhotoAspectRatio(): PhotoAspectRatio {
         return if (isLandscapeUi) landscapePhotoAspectRatio else portraitPhotoAspectRatio
+    }
+
+    /**
+     * Girando il telefono da un lato orizzontale all'altro (180°) Android non chiama onConfigurationChanged: foto e
+     * mirino oltre 15x resterebbero capovolti.
+     */
+    private val displayFlipListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        override fun onDisplayChanged(displayId: Int) {
+            val rotation = getCurrentDisplayRotation()
+            if ((rotation - lastDisplayRotation + 4) % 4 != 2) return
+            lastDisplayRotation = rotation
+            currentTargetRotation = rotation
+            activePreview?.setTargetRotation(rotation)
+            imageCapture?.setTargetRotation(rotation)
+            videoCapture?.setTargetRotation(rotation)
+            if (isDualStreamZoomActive) dualStreamController?.updateDisplayRotation(rotation)
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -2910,6 +2934,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     override fun onDestroy() {
+        (getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager)?.unregisterDisplayListener(displayFlipListener)
         resetAddMeSession(showFeedback = false)
         clearZoomMapReference()
         exitDualStreamZoomImmediate(rebindCameraX = false)
@@ -10229,7 +10254,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun updatePortraitBokehControlsUi() {
         val show = !isVideoMode && !isMagicCaptureMode && currentPhotoMode == PhotoMode.PORTRAIT && !isZoomWheelVisible
         binding.portraitBokehControls.animate().cancel()
-        binding.portraitBokehControls.visibility = if (show) View.VISIBLE else View.GONE
+        binding.portraitBokehControls.visibility = when {
+            !show -> View.GONE
+            zoomHiddenByPanel -> View.INVISIBLE
+            else -> View.VISIBLE
+        }
         if (!show) return
         binding.portraitBokehControls.alpha = 1f
         setPillStyle(binding.btnPortraitBlurAuto, portraitBlurLevel == PortraitBokehEngine.BlurLevel.AUTO)
@@ -10245,7 +10274,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         // In Passo 2 nasconde il gruppo zoom integrato per mantenere identica la focale tra i due scatti
         val lockLensInStep2 = active && addMeStep == 2
-        binding.zoomIntegratedGroup.visibility = if (lockLensInStep2) View.GONE else View.VISIBLE
+        binding.zoomIntegratedGroup.visibility = zoomGroupVisibility(lensLocked = lockLensInStep2)
         if (!lockLensInStep2) {
             binding.lensCapsule.visibility = if (isZoomWheelVisible) View.INVISIBLE else View.VISIBLE
         }
@@ -12873,6 +12902,15 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         )
     }
 
+    /** Vero mentre Impostazioni o un cursore prendono il posto dei pulsanti zoom. */
+    private var zoomHiddenByPanel = false
+
+    private fun zoomGroupVisibility(lensLocked: Boolean): Int = when {
+        lensLocked -> View.GONE
+        zoomHiddenByPanel -> View.INVISIBLE
+        else -> View.VISIBLE
+    }
+
     private fun syncModalPanelChrome() {
         val showBackdropScrim = isSettingsPanelVisible
 
@@ -12906,12 +12944,22 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val hideZoomForPanel = isSettingsPanelVisible || floatingControlVisible
         val chromeAlpha = if (hideZoomForPanel) 0f else 1f
         val chromeShiftY = if (hideZoomForPanel) dp(8).toFloat() else 0f
+        // Trasparenti non basta: i pulsanti zoom riceverebbero i tocchi destinati al cursore che prende il loro posto
+        zoomHiddenByPanel = hideZoomForPanel
         binding.zoomIntegratedGroup.animate().cancel()
+        if (!hideZoomForPanel && binding.zoomIntegratedGroup.visibility == View.INVISIBLE) {
+            binding.zoomIntegratedGroup.visibility = View.VISIBLE
+        }
         binding.zoomIntegratedGroup.animate()
             .alpha(chromeAlpha)
             .translationY(chromeShiftY)
             .setDuration(if (hideZoomForPanel) 160L else 240L)
             .setInterpolator(iosInterpolator)
+            .withEndAction {
+                if (zoomHiddenByPanel && binding.zoomIntegratedGroup.visibility == View.VISIBLE) {
+                    binding.zoomIntegratedGroup.visibility = View.INVISIBLE
+                }
+            }
             .start()
         binding.zoomIntegratedGroup.isEnabled = !hideZoomForPanel
 
@@ -12937,13 +12985,19 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 .start()
         }
 
-        if (binding.portraitBokehControls.visibility == View.VISIBLE) {
+        if (binding.portraitBokehControls.visibility != View.GONE) {
             binding.portraitBokehControls.animate().cancel()
+            if (!hideZoomForPanel) binding.portraitBokehControls.visibility = View.VISIBLE
             binding.portraitBokehControls.animate()
                 .alpha(chromeAlpha)
                 .translationY(chromeShiftY)
                 .setDuration(if (hideZoomForPanel) 160L else 240L)
                 .setInterpolator(iosInterpolator)
+                .withEndAction {
+                    if (zoomHiddenByPanel && binding.portraitBokehControls.visibility == View.VISIBLE) {
+                        binding.portraitBokehControls.visibility = View.INVISIBLE
+                    }
+                }
                 .start()
         }
     }
@@ -16235,7 +16289,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun updateLensButtonsUi() {
         val lockLensInAddMe = !isVideoMode && currentPhotoMode == PhotoMode.ADD_ME && addMeStep == 2
-        binding.zoomIntegratedGroup.visibility = if (lockLensInAddMe) View.GONE else View.VISIBLE
+        binding.zoomIntegratedGroup.visibility = zoomGroupVisibility(lensLocked = lockLensInAddMe)
         if (!lockLensInAddMe) {
             binding.lensCapsule.visibility = if (isZoomWheelVisible) View.INVISIBLE else View.VISIBLE
         }

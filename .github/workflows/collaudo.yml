@@ -72,7 +72,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { nome: a34-attuale, api: 34, apk: apk/attuale.apk, titolo: "6.10 su Android 14", opzioni: "" }
+          - { nome: a34-attuale, api: 34, apk: apk/attuale.apk, titolo: "6.10 su Android 14", opzioni: "--solo avvio,zoom,pro,ciclo,opzioni,memoria,monkey --monkey 4500" }
+          - { nome: a34-608, api: 34, apk: apk608/v608.apk, titolo: "6.08 su Android 14", opzioni: "--solo foto,modi,zoom,cambio,pro,raw,video,ciclo" }
+          - { nome: a37-attuale, api: '37.2', apk: apk/attuale.apk, titolo: "6.10 su Android 17", opzioni: "" }
+          - { nome: a29-attuale, api: 29, apk: apk/attuale.apk, titolo: "6.10 su Android 10", opzioni: "--solo avvio,foto,modi,zoom,cambio,pro,raw,video,ciclo" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
