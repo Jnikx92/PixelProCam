@@ -97,6 +97,7 @@ import androidx.camera.core.MirrorMode
 import androidx.camera.core.Preview
 import androidx.camera.core.UseCaseGroup
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionFilter
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.extensions.ExtensionMode
@@ -650,6 +651,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     @Volatile private var lastAfState: Int = CaptureResult.CONTROL_AF_STATE_INACTIVE
     @Volatile private var lastAeState: Int = CaptureResult.CONTROL_AE_STATE_INACTIVE
     @Volatile private var lastTelemetryMs: Long = 0L
+    // Android 16: il telefono dice da solo se per questa scena conviene la notturna (0 = non lo sa)
+    @Volatile private var nightIndicator: Int = 0
+    private var nearLimitSinceMs: Long = 0L
+    private var lastMacroHintMs: Long = 0L
+    private var macroHintUntilMs: Long = 0L
     @Volatile private var isDualStreamZoomActive: Boolean = false
     @Volatile private var dualStreamUnsupportedOnDevice: Boolean = false
     private var isDualStreamVideoRecording: Boolean = false
@@ -4181,6 +4187,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         isZoomSyncActive = false
         mainHandler.removeCallbacks(zoomSyncWatchdogRunnable)
+        nightIndicator = 0
 
         val baseSelector = getBaseCameraSelector()
         activeExtensionMode = resolveExtensionForCurrentPhotoMode()
@@ -4255,12 +4262,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 .build()
         } else if (useHighResPhoto && !useFastLiveStreamFor50Mp) {
             ResolutionSelector.Builder()
+                .setResolutionFilter(fullSizePhotosOnly)
                 .setAspectRatioStrategy(photoAspectStrategy)
                 .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
                 .setAllowedResolutionMode(ResolutionSelector.PREFER_CAPTURE_RATE_OVER_HIGHER_RESOLUTION)
                 .build()
         } else {
             ResolutionSelector.Builder()
+                .setResolutionFilter(fullSizePhotosOnly)
                 .setAspectRatioStrategy(photoAspectStrategy)
                 .setResolutionStrategy(
                     ResolutionStrategy(
@@ -4875,6 +4884,15 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     /**
+     * CameraX, quando si chiede un mirino a 60 fps, può scegliere una foto più piccola che regga quella velocità.
+     * Qui restano solo le dimensioni vicine a quella richiesta: il primo elemento è già il preferito.
+     */
+    private val fullSizePhotosOnly = ResolutionFilter { sizes, _ ->
+        val wanted = sizes.firstOrNull()?.let { it.width.toLong() * it.height } ?: 0L
+        sizes.filter { it.width.toLong() * it.height * 100 >= wanted * 85 }
+    }
+
+    /**
      * Richiesta della sola foto (il mirino non cambia).
      *
      * Con CAPTURE_MODE_MAXIMIZE_QUALITY CameraX rifà fuoco e pre-esposizione prima di ogni scatto e aspetta fino a un
@@ -4921,6 +4939,31 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 setStillCaptureCallback(ContextCompat.getMainExecutor(this@MainActivity), stillResultCallback)
             }
         } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * Il soggetto è più vicino di quanto la lente principale riesca a mettere a fuoco: propone la Macro.
+     * Se il telefono è già passato da solo all'ultra-grandangolo non dice niente.
+     */
+    private fun watchNearLimit(result: TotalCaptureResult) {
+        val distance = result.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: return
+        val slot = result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)?.let { physicalIdToSlot[it] }
+        val atLimit = !isFrontCamera && !isVideoMode && !isMagicCaptureMode && currentPhotoMode == PhotoMode.STANDARD &&
+            desiredZoomRatio in 0.98f..2.6f && selectedRearSensor == RearSensorSlot.AUTO && manualFocusDist == null &&
+            slot != RearSensorSlot.ULTRAWIDE && minFocusDistance > 2f && distance >= minFocusDistance * 0.97f
+        val now = SystemClock.elapsedRealtime()
+        if (!atLimit) {
+            nearLimitSinceMs = 0L
+            return
+        }
+        if (nearLimitSinceMs == 0L) nearLimitSinceMs = now
+        if (now - nearLimitSinceMs < 900L || now - lastMacroHintMs < 30_000L) return
+        lastMacroHintMs = now
+        mainHandler.post {
+            if (isCapturing || isFinishing || currentPhotoMode != PhotoMode.STANDARD || isVideoMode) return@post
+            macroHintUntilMs = SystemClock.elapsedRealtime() + 3_600L
+            showModeBanner("Troppo vicino per questa lente • tocca qui per la Macro", durationMs = 3_600L)
         }
     }
 
@@ -7661,6 +7704,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             result.get(CaptureResult.CONTROL_AF_STATE)?.let { lastAfState = it }
             result.get(CaptureResult.CONTROL_AE_STATE)?.let { lastAeState = it }
             lastTelemetryMs = SystemClock.elapsedRealtime()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+                nightIndicator = result.get(CaptureResult.EXTENSION_NIGHT_MODE_INDICATOR) ?: 0
+            }
+            watchNearLimit(result)
             val iso = result.get(CaptureResult.SENSOR_SENSITIVITY)
             val exp = result.get(CaptureResult.SENSOR_EXPOSURE_TIME)
             val focalMm = result.get(CaptureResult.LENS_FOCAL_LENGTH)
@@ -8701,6 +8748,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         binding.btnModePortrait.setOnClickListener { selectPhotoMode(PhotoMode.PORTRAIT, it) }
         binding.btnModePhotoStd.setOnClickListener { selectPhotoMode(PhotoMode.STANDARD, it) }
         binding.btnModeMacro.setOnClickListener { selectPhotoMode(PhotoMode.MACRO, it) }
+        binding.tvModeBanner.setOnClickListener {
+            if (SystemClock.elapsedRealtime() < macroHintUntilMs) {
+                macroHintUntilMs = 0L
+                selectPhotoMode(PhotoMode.MACRO, binding.btnModeMacro)
+            }
+        }
         binding.addMeOverlay.visibility = View.GONE
         binding.addMeControls.visibility = View.GONE
 
@@ -9750,8 +9803,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         if (flashMode != FlashMode.OFF) return false
         // Con l'estensione AUTO attiva è già il telefono a passare alla notturna
         if (activeExtensionMode != ExtensionMode.NONE) return false
-        val darkness = lowLightFluidityEngine.getLowLightBlend()
-        if (darkness < (if (isFrontCamera) 0.86f else 0.78f)) return false
+        if (!isVeryDark()) return false
         val ext = extensionsManager ?: return false
         val base = getBaseCameraSelector()
         if (isBoundDirectlyToPhysicalSensor) return false
@@ -9760,6 +9812,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         } catch (_: Exception) {
             false
         }
+    }
+
+    /** Buio da notturna: decide il telefono se sa farlo (Android 16), altrimenti la stima da ISO e tempo di posa. */
+    private fun isVeryDark(): Boolean = when (nightIndicator) {
+        CameraMetadata.EXTENSION_NIGHT_MODE_INDICATOR_ON -> true
+        CameraMetadata.EXTENSION_NIGHT_MODE_INDICATOR_OFF -> false
+        else -> lowLightFluidityEngine.getLowLightBlend() >= (if (isFrontCamera) 0.86f else 0.78f)
     }
 
     private fun captureWithAutoNightSight() {
@@ -10489,7 +10548,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val mainSensor = !isFrontCamera && zoom >= 1f && (!hasPhysicalTelephoto() || zoom < tele * 0.98f)
         val grain = if (manualIso != null) manualIso!!.toFloat() else lastAutoIso * (if (mainSensor) 1f else 1.7f)
         val nightAllowed = nightSightQuickMode != NightSightQuickMode.OFF
-        val veryDark = nightAllowed && lowLightFluidityEngine.getLowLightBlend() >= 0.78f
+        val veryDark = nightAllowed && isVeryDark()
         return when {
             veryDark -> BurstPlan(5, 2_600L, 0.40f, 1f, sharpen, "buio")
             nightAllowed && grain >= 1000f -> BurstPlan(4, 1_900L, 0f, 0.8f, sharpen, "poca luce")
@@ -15050,6 +15109,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             },
             "Ultima esposizione" to String.format(Locale.US, "ISO %d, %.1f ms", lastAutoIso, lastAutoExposureNs / 1_000_000.0),
             "Buio stimato (0-1)" to String.format(Locale.US, "%.2f", lowLightFluidityEngine.getLowLightBlend()),
+            "Indicatore notte del telefono" to when (nightIndicator) {
+                CameraMetadata.EXTENSION_NIGHT_MODE_INDICATOR_ON -> "sì"
+                CameraMetadata.EXTENSION_NIGHT_MODE_INDICATOR_OFF -> "no"
+                else -> "non disponibile"
+            },
             "Fusione multi-scatto" to (if (burstFusionEnabled) "attiva" else "spenta"),
             "Memoria app" to "${Runtime.getRuntime().maxMemory() / 1_048_576} MB"
         ) + shotLog.lines().mapIndexed { i, line -> "Scatto ${i + 1}" to line }
