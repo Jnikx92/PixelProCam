@@ -2854,14 +2854,19 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     /**
-     * True se il mirino di questa schermata non è più agganciato. Succede quando un'altra app (es. WhatsApp) apre
-     * GcamPro per una foto, perché la fotocamera è una sola per tutte le schermate, o uscendo mentre si era oltre 15x.
+     * True se al rientro la fotocamera va riagganciata. Succede quando un'altra app (es. WhatsApp) apre GcamPro per una
+     * foto, perché la fotocamera è una sola per tutte le schermate, uscendo mentre si era oltre 15x, oppure durante un
+     * video rapido: quella sessione non ha lo scatto e l'otturatore resterebbe muto.
      */
     private fun viewfinderWasTaken(): Boolean {
         val provider = cameraProvider ?: return false
         if (isDualStreamZoomActive || dualStreamController?.isOpening == true || directCaptureRunning) return false
         val preview = activePreview ?: return true
-        return !provider.isBound(preview)
+        val shutterMissing = when {
+            isVideoMode || isMagicCaptureMode -> videoCapture == null
+            else -> imageCapture == null
+        }
+        return shutterMissing || !provider.isBound(preview)
     }
 
     override fun onPause() {
@@ -5060,7 +5065,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 if (streaming && drawn) return
                 val state = bound.cameraInfo.cameraState.value
                 val problem = cameraProblem(state)
-                val waited = SystemClock.elapsedRealtime() - since
+                val now = SystemClock.elapsedRealtime()
+                // Una registrazione o uno scatto in corso non si interrompono mai per riagganciare la fotocamera
+                val busy = activeRecording != null || openRecordings > 0 || isCapturing || activeCountdown != null
+                // Se il sensore manda fotogrammi la sessione è viva: forse è solo lento il disegno, e si aspetta di più
+                val patience = if (now - lastTelemetryMs < 2_000L) 10_000L else 5_000L
                 when {
                     problem != null -> {
                         shotLog.event("mirino fermo: ${state?.type} errore ${state?.error?.code}")
@@ -5068,7 +5077,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         showModeBanner(problem, durationMs = 4_000L)
                         mainHandler.postDelayed(this, 4_000L)
                     }
-                    waited < 5_000L && state?.error?.code != CameraState.ERROR_STREAM_CONFIG -> mainHandler.postDelayed(this, 500L)
+                    busy -> mainHandler.postDelayed(this, 1_000L)
+                    now - since < patience && state?.error?.code != CameraState.ERROR_STREAM_CONFIG ->
+                        mainHandler.postDelayed(this, 500L)
                     !simpleSession -> {
                         shotLog.event("mirino senza immagini (${state?.type}, effetto video disegna=$drawn): sessione semplice")
                         bindSimpleSession()
@@ -12143,7 +12154,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     } else if (sessionQuick && event.error == VideoRecordEvent.Finalize.ERROR_NO_VALID_DATA) {
                         showStatus("Tieni premuto più a lungo per registrare un video rapido")
                     } else {
-                        showStatus("Registrazione interrotta (${event.error})")
+                        showStatus(
+                            if (event.error == VideoRecordEvent.Finalize.ERROR_NO_VALID_DATA) "Video troppo breve • niente da salvare"
+                            else "Registrazione interrotta (${event.error})"
+                        )
                     }
                     if (wasQuickRebind && !isVideoMode && !isMagicCaptureMode && !isDestroyed) {
                         showCrispHandoffSnapshot(binding.previewView.bitmap)

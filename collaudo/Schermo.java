@@ -22,7 +22,10 @@ public class Schermo {
 
     private static final PrintStream OUT = new PrintStream(new FileOutputStream(FileDescriptor.out), false);
 
+    @SuppressWarnings("deprecation")
     public static void main(String[] args) throws Exception {
+        // Da Android 16 l'accesso allo schermo pretende un thread principale con la sua coda, che qui nessuno crea
+        Looper.prepareMainLooper();
         HandlerThread thread = new HandlerThread("schermo");
         thread.start();
         Object connection = Class.forName("android.app.UiAutomationConnection").getDeclaredConstructor().newInstance();
