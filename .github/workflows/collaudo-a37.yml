@@ -1,0 +1,25 @@
+name: Android 17, video interrotto (provvisorio)
+on:
+  push:
+    branches: [ 'prove/a37*' ]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  a37:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: gh run download 52343223063 -n apk-collaudo -D apk && ls -l apk
+      - run: bash collaudo/emulatore.sh 37.2
+      - run: |
+          for k in 1 2 3; do
+            python3 collaudo/collaudo.py --titolo "Android 17, giro $k" --pkg com.nico.gcampro.prova --apk apk/prova.apk \
+              --schermo "$RUNNER_TEMP/schermo.jar" --out ris/giro$k --nome "durante un video" || true
+          done
+      - if: always()
+        run: |
+          rm -f ris/*/file_*.mp4; tar czf ris-a37v.tgz ris; gh release upload prove-collaudo ris-a37v.tgz --clobber
