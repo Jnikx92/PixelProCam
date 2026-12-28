@@ -1120,6 +1120,96 @@ def t_external(p):
     return "foto restituita, video avviato"
 
 
+@test("Due schermate: foto chiesta da un'altra app sopra GcamPro aperta", "ciclo")
+def t_two_screens(p):
+    """WhatsApp apre GcamPro per una foto mentre GcamPro è già aperta: al ritorno il mirino deve esserci ancora."""
+    p.fresh()
+    p.check_live("prima schermata")
+    p.sh(f"am start -W -a android.media.action.IMAGE_CAPTURE -n {p.pkg}/{ACTIVITY}")
+    time.sleep(4)
+    p.vf = None
+    p.check_live("seconda schermata", 12)
+    n = p.wait_id("btnShutter")
+    p.tap_xy(n.cx, n.cy)
+    time.sleep(7)
+    if not p.focused():
+        p.start(2)
+    p.vf = None
+    msg = p.check_live("ritorno alla prima schermata", 12)
+    good_photo(p, p.shoot()[0])
+    return msg
+
+
+@test("Permesso negato, poi concesso dalle Impostazioni", "avvio")
+def t_denied(p):
+    p.stop()
+    p.sh(f"pm clear {p.pkg}")
+    p.start(3)
+
+    def refuse():
+        for _ in range(4):
+            nodes = p.dump()
+            b = next((n for n in nodes if n.id in (
+                "permission_deny_button", "permission_deny_and_dont_ask_again_button")), None)
+            if b:
+                p.tap_xy(b.cx, b.cy)
+                time.sleep(1.5)
+                return True
+            time.sleep(0.6)
+        return False
+    refuse()
+    p.tap("btnGrantPermission", settle=1.5)
+    refuse()
+    p.tap("btnGrantPermission", settle=2.5)
+    opened = "ettings" in p.sh("dumpsys activity activities | grep -E 'ResumedActivity' | head -2")
+    p.snap("dopo_due_rifiuti")
+    p.sh(f"pm grant {p.pkg} android.permission.CAMERA")
+    p.start(3)
+    p.vf = None
+    msg = p.check_live("dopo aver concesso il permesso", 12)
+    if not opened:
+        raise Fail("dopo due rifiuti il pulsante non porta alle Impostazioni")
+    return msg
+
+
+@test("Video: stop e nuovo avvio in rapida successione", "video")
+def t_video_fast(p):
+    p.fresh(clear=True)
+    to_video(p)
+    before = p.media("video")
+    n = p.wait_id("btnShutter")
+    for k in range(5):
+        p.tap_xy(n.cx, n.cy)
+        time.sleep(1.6 if k % 2 == 0 else 0.12)
+    time.sleep(3)
+    # Comunque sia finita la sequenza, ora si deve poter fermare tutto e registrare di nuovo
+    if p.find("tvRecTimer"):
+        p.tap_xy(n.cx, n.cy)
+        time.sleep(3)
+    if p.find("tvRecTimer"):
+        raise Fail("la registrazione non si ferma più")
+    got = p.wait_new(before, "video", sec=10)
+    v = record(p, 3)
+    return f"{len(got)} video dalla sequenza rapida, poi {vfmt(v)}"
+
+
+@test("Passaggio Foto/Video ripetuto 10 volte", "cambio")
+def t_modes_many(p):
+    p.fresh()
+    a = p.wait_id("btnPrimaryPhoto")
+    b = p.wait_id("btnPrimaryVideo")
+    for k in range(10):
+        t = b if k % 2 == 0 else a
+        p.tap_xy(t.cx, t.cy)
+        time.sleep(0.5 if k % 3 else 1.8)
+    p.tap_xy(a.cx, a.cy)
+    time.sleep(2.5)
+    p.vf = None
+    msg = p.check_live("dopo 10 passaggi", 12)
+    good_photo(p, p.shoot()[0])
+    return msg
+
+
 @test("Interruttori: fusione, zoom fluido, Ultra HDR, qualità, stili", "opzioni")
 def t_toggles(p):
     p.fresh(clear=True)

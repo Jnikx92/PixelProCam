@@ -148,7 +148,7 @@ import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalCamera2Interop::class)
+@androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
 class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private lateinit var binding: ActivityMainBinding
@@ -959,17 +959,40 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
-            binding.permissionOverlay.visibility = View.GONE
-            initCameraX()
+            onCameraPermissionGranted()
         } else {
             binding.permissionOverlay.visibility = View.VISIBLE
+            cameraPermissionRefused = true
         }
     }
+
+    private var cameraPermissionRefused = false
+
+    private fun onCameraPermissionGranted() {
+        if (binding.permissionOverlay.visibility != View.VISIBLE && cameraProvider != null) return
+        binding.permissionOverlay.visibility = View.GONE
+        initCameraX()
+    }
+
+    /** Dopo due rifiuti Android non mostra più la domanda: il pulsante apre la pagina dell'app nelle Impostazioni. */
+    private fun askCameraPermission() {
+        if (cameraPermissionRefused && !shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)) {
+            try {
+                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+                return
+            } catch (_: Exception) {
+            }
+        }
+        requestCameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+    }
+
+    private var audioPermissionAsked = false
 
     private val requestAudioPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { _ ->
-        startVideoRecordingInternal()
+        // Con o senza audio si riparte dalla strada normale, che sa anche se si è oltre 15x
+        if (activeRecording == null && !isDualStreamVideoRecording) toggleVideoRecording()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -2769,6 +2792,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     override fun onResume() {
         super.onResume()
+        // Permesso concesso dalle Impostazioni: Android non avvisa, lo si scopre solo rientrando
+        if (binding.permissionOverlay.visibility == View.VISIBLE &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        ) {
+            onCameraPermissionGranted()
+        }
         orientationListener?.enable()
         val liveLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         if (liveLandscape != isLandscapeUi) {
@@ -8028,7 +8057,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         binding.btnGrantPermission.setOnClickListener {
             haptics.click(it)
             pulseTapAnimation(it)
-            requestCameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            askCameraPermission()
         }
 
         binding.settingsPanelInclude.btnRes12Mp.setOnClickListener {
@@ -11286,6 +11315,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         return portraitResult
     }
 
+    /** Registrazioni avviate e non ancora chiuse: CameraX ne accetta una alla volta e altrimenti genera un errore. */
+    private var openRecordings = 0
+
     private fun toggleVideoRecording() {
         if (isDualStreamVideoRecording) {
             dualStreamController?.stopVideoRecording()
@@ -11298,7 +11330,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             return
         }
 
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+        if (openRecordings > 0) {
+            showStatus("Salvo il video precedente • un attimo")
+            return
+        }
+        if (!audioPermissionAsked &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+        ) {
+            audioPermissionAsked = true
             requestAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
             return
         }
@@ -11774,18 +11813,28 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun startQuickVideoRecordingInternal() {
-        val vCapture = videoCapture
-        if (vCapture == null) {
-            isQuickVideoRecording = false
-            isQuickVideoLocked = false
-            isQuickVideoRebindSession = false
-            binding.tvRecTimer.visibility = View.GONE
-            hideQuickVideoLockPill(animate = true)
-            restoreQuickVideoUiChrome()
-            showStatus("Video rapido non disponibile su questa configurazione")
+        if (videoCapture == null || openRecordings > 0) {
+            abortQuickVideo("Video rapido non disponibile in questo momento")
             return
         }
         startVideoRecordingInternal(isQuickVideo = true)
+    }
+
+    private fun abortQuickVideo(message: String) {
+        val wasRebound = isQuickVideoRebindSession
+        isQuickVideoRecording = false
+        isQuickVideoLocked = false
+        isQuickVideoRebindSession = false
+        quickVideoPendingStopOnStart = false
+        binding.tvRecTimer.visibility = View.GONE
+        hideQuickVideoLockPill(animate = true)
+        restoreQuickVideoUiChrome()
+        showStatus(message)
+        // La sessione del video rapido non ha lo scatto: senza riaggancio l'otturatore resterebbe muto
+        if (wasRebound && !isVideoMode && !isMagicCaptureMode) {
+            bindCameraUseCases(animateTransition = false, alreadyCapturedTransition = true)
+        }
+        hideCrispHandoffSnapshot()
     }
 
     private fun stopQuickVideoRecording() {
@@ -11837,12 +11886,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             MediaStore.Video.Media.EXTERNAL_CONTENT_URI
         ).setContentValues(contentValues).build()
 
-        var pending = vCapture.output.prepareRecording(this, outputOptions)
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            pending = pending.withAudioEnabled()
-        }
-
-        activeRecording = pending.start(ContextCompat.getMainExecutor(this)) { event ->
+        var recording: Recording? = null
+        val onEvent = Consumer<VideoRecordEvent> { event ->
             when (event) {
                 is VideoRecordEvent.Start -> {
                     if (!sessionQuick) {
@@ -11923,7 +11968,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     }
                 }
                 is VideoRecordEvent.Finalize -> {
-                    activeRecording = null
+                    openRecordings = (openRecordings - 1).coerceAtLeast(0)
+                    if (activeRecording === recording) activeRecording = null
                     val wasQuickRebind = sessionQuick && isQuickVideoRebindSession
                     if (sessionQuick) {
                         isQuickVideoRecording = false
@@ -11951,7 +11997,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     )
                     updateMagicCaptureUi()
 
-                    if (!event.hasError()) {
+                    // Spazio finito o fotocamera spenta a metà: quello che è stato girato fin lì è un filmato valido
+                    val usable = !event.hasError() || (event.recordingStats.numBytesRecorded > 0L && event.error in listOf(
+                        VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE, VideoRecordEvent.Finalize.ERROR_INSUFFICIENT_STORAGE,
+                        VideoRecordEvent.Finalize.ERROR_FILE_SIZE_LIMIT_REACHED, VideoRecordEvent.Finalize.ERROR_DURATION_LIMIT_REACHED
+                    ))
+                    if (event.hasError()) shotLog.event("video chiuso con errore ${event.error}")
+                    if (usable) {
                         val savedUri = event.outputResults.outputUri
                         if (externalCaptureAction == MediaStore.ACTION_VIDEO_CAPTURE) {
                             deliverExternalCaptureResult(savedUri)
@@ -12027,13 +12079,25 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     } else {
                         showStatus("Registrazione interrotta (${event.error})")
                     }
-                    if (wasQuickRebind && !isVideoMode && !isMagicCaptureMode) {
+                    if (wasQuickRebind && !isVideoMode && !isMagicCaptureMode && !isDestroyed) {
                         showCrispHandoffSnapshot(binding.previewView.bitmap)
                         bindCameraUseCases(animateTransition = false, alreadyCapturedTransition = true)
                         mainHandler.postDelayed({ hideCrispHandoffSnapshot() }, 180L)
                     }
                 }
             }
+        }
+        try {
+            var pending = vCapture.output.prepareRecording(this, outputOptions)
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                pending = pending.withAudioEnabled()
+            }
+            recording = pending.start(ContextCompat.getMainExecutor(this), onEvent)
+            activeRecording = recording
+            openRecordings++
+        } catch (e: Exception) {
+            shotLog.event("video non avviato: ${e.javaClass.simpleName} ${e.message.orEmpty().take(80)}")
+            if (sessionQuick) abortQuickVideo("Video rapido non riuscito • riprova") else showStatus("Video non avviato • riprova")
         }
     }
 

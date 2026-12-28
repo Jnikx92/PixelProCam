@@ -85,7 +85,10 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
           sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm; ls -l /dev/kvm; nproc; free -g | head -2
           (sudo apt-get install -y -qq ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)) >/dev/null 2>&1; ffprobe -version | head -1
-          pip install --quiet numpy pillow
+          pip install --quiet numpy pillow --break-system-packages || pip install --quiet numpy pillow
+          # Android 17 pesa molto: si libera spazio dagli strumenti che qui non servono
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/powershell /usr/local/lib/android/sdk/ndk /usr/share/swift /opt/hostedtoolcache/CodeQL
+          df -h / | tail -1
       - name: Avvia il telefono emulato
         run: |
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"

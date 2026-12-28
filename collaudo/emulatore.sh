@@ -12,7 +12,7 @@ yes | "$BIN/sdkmanager" --licenses >/dev/null 2>&1 || true
 echo no | "$BIN/avdmanager" create avd --force -n tel -k "$IMG" -d "$PROFILE" >/dev/null
 INI="$ANDROID_AVD_HOME/tel.avd/config.ini"
 {
-  echo "hw.ramSize=3584"; echo "hw.cpu.ncore=$(nproc)"; echo "disk.dataPartition.size=6G"
+  echo "hw.ramSize=3584"; echo "hw.cpu.ncore=$(nproc)"; echo "disk.dataPartition.size=4G"
   echo "hw.camera.back=$CAM"; echo "hw.camera.front=emulated"; echo "hw.keyboard=yes"; echo "vm.heapSize=512"
 } >> "$INI"
 nohup "$ANDROID_HOME/emulator/emulator" -avd tel -no-window -no-snapshot -no-boot-anim -gpu swiftshader_indirect \
