@@ -27,6 +27,9 @@ interface ZoomFollower {
 interface ZoomPainter {
     fun setUp()
 
+    /** Fa girare una volta a vuoto un programma dello zoom, [step] 0 o 1: il primo uso è lento. */
+    fun warm(step: Int, compositor: ZoomCompositor, camera: Int)
+
     /** Il fotogramma della fotocamera, intero e senza passaggi in corso. */
     fun paintCamera(camera: Int, width: Int, height: Int, matrix: FloatArray)
 
@@ -48,6 +51,8 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
 
     companion object {
         private const val EGL_RECORDABLE_ANDROID = 0x3142
+        private const val WARM_DELAY_MS = 500L
+        private const val WARM_NEXT_MS = 200L
     }
 
     class Input internal constructor(
@@ -90,6 +95,9 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
     /** False se manca la memoria video per seguire lo zoom: le immagini si mostrano come arrivano. */
     @Volatile var canFollow = true
         private set
+    /** True quando tutti i programmi grafici sono già stati usati almeno una volta. */
+    @Volatile var isWarm = false
+        private set
     val lensChanges: Int get() = compositor.lensChanges
     val lensAligned: Int get() = compositor.lensAligned
     val lensMemory: LensMemory get() = compositor.memory
@@ -105,7 +113,7 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
     private var eglConfig: EGLConfig? = null
     private var dummySurface: EGLSurface = EGL14.EGL_NO_SURFACE
     private val compositor = ZoomCompositor(model, alignWorker, onAligned = { finish ->
-        glHandler.post {
+        if (!isReleased) glHandler.post {
             finish.run()
             if (!isLoopRunning) tick(System.nanoTime(), force = false)
         }
@@ -164,6 +172,31 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
     }
 
     private val overdue = Runnable { if (!isLoopRunning) tick(System.nanoTime(), force = false) }
+
+    // Poco dopo l'apertura, un programma alla volta: così ogni pausa è più corta di un fotogramma o due
+    private var warmStep = 0
+    private val warmPrograms: Runnable = object : Runnable {
+        override fun run() {
+            val input = activeInput
+            if (isWarm || isReleased || input == null || !canFollow) return
+            if (isLoopRunning || !compositor.hasPicture) {
+                glHandler.postDelayed(this, WARM_DELAY_MS)
+                return
+            }
+            try {
+                makeDummyCurrent()
+                when (warmStep) {
+                    0 -> compositor.warmThumbnail()
+                    1 -> compositor.warmDrawing()
+                    else -> painter?.warm(warmStep - 2, compositor, input.textureId)
+                }
+                makeDummyCurrent()
+            } catch (_: Throwable) {
+            }
+            warmStep++
+            if (warmStep < (if (painter == null) 2 else 4)) glHandler.postDelayed(this, WARM_NEXT_MS) else isWarm = true
+        }
+    }
 
     // Fuori dalla modalità Foto i fotogrammi in memoria video (circa 47 MB) non servono
     private val trimMemory = Runnable {
@@ -244,6 +277,10 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
             val input = Input(textureId, texture, Surface(texture), w, h)
             texture.setOnFrameAvailableListener({ onCameraFrame(input) }, glHandler)
             activeInput = input
+            if (!isWarm) {
+                glHandler.removeCallbacks(warmPrograms)
+                glHandler.postDelayed(warmPrograms, WARM_DELAY_MS)
+            }
             input
         } catch (_: Throwable) {
             null

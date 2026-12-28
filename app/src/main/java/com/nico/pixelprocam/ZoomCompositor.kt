@@ -372,6 +372,33 @@ class ZoomCompositor(
         Thread(job, "GcamPro-Lenti-prova").apply { priority = Thread.MIN_PRIORITY }.start()
     }
 
+    /** True dopo la prima immagine: da qui in poi si possono provare i programmi con [warm]. */
+    val hasPicture: Boolean get() = look.slot != null
+
+    /**
+     * Fa girare una volta, su immagini che non si vedono, i programmi che servono solo durante uno zoom: la scheda grafica
+     * li prepara al primo uso, e lo farebbe proprio al primo cambio di lente.
+     */
+    fun warmThumbnail() {
+        val slot = look.slot ?: return
+        val a = aligner ?: return
+        thumbnail(slot, 1f, a.windowW, a.windowH)
+    }
+
+    fun warmDrawing() {
+        plain?.let { warm(it, 0) }
+    }
+
+    /** Lo stesso per un programma altrui. [camera] > 0 = legge dalla texture della fotocamera. */
+    fun warm(pass: Pass, camera: Int) {
+        if (look.slot == null) return
+        val target = oldPictures[1 - oldIndex] ?: return
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, target.fbo)
+        GLES20.glViewport(0, 0, 64, 64)
+        bind(pass, IDENTITY, look, camera)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+    }
+
     /** Copia nella memoria video il fotogramma appena agganciato alla texture della fotocamera. */
     fun store(cameraTexture: Int, matrix: FloatArray, ts: Long, nowNs: Long) {
         val slot = freeSlot() ?: return
