@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
     paths:
       - 'PixelProCam*.zip'
+      - 'app/**'
+      - '*.gradle.kts'
+      - 'gradle.properties'
       - '.github/workflows/build-aab.yml'
   workflow_dispatch:
     inputs:

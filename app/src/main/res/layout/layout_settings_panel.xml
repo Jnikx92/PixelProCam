@@ -1,0 +1,1692 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/bg_unified_panel"
+    android:clipChildren="true"
+    android:clipToPadding="true"
+    android:elevation="16dp"
+    android:orientation="vertical"
+    android:paddingHorizontal="12dp"
+    android:paddingTop="6dp"
+    android:paddingBottom="10dp"
+    android:visibility="gone">
+
+    <!-- Maniglia superiore cliccabile per chiudere (identica al pannello Stili) -->
+    <FrameLayout
+        android:id="@+id/btnSettingsHandle"
+        android:layout_width="match_parent"
+        android:layout_height="18dp"
+        android:clickable="true"
+        android:focusable="true">
+
+        <View
+            android:layout_width="38dp"
+            android:layout_height="4dp"
+            android:layout_gravity="center"
+            android:background="@drawable/bg_dock_handle" />
+    </FrameLayout>
+
+    <!-- Intestazione Impostazioni -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
+        android:layout_marginBottom="10dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Impostazioni fotocamera"
+                android:textColor="@color/white"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Controlli rapidi • Foto • Lenti • Video"
+                android:textColor="@color/text_secondary"
+                android:textSize="10.5sp" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/btnCloseSettings"
+            android:layout_width="wrap_content"
+            android:layout_height="28dp"
+            android:background="@drawable/bg_pill_active"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:paddingHorizontal="13dp"
+            android:text="Fine"
+            android:textColor="@color/ink_dark"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <!-- Area scorrevole vincolata con 0dp + weight=1: MAI più strabordamento o angoli tagliati! -->
+    <ScrollView
+        android:id="@+id/settingsScrollView"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:clipToPadding="false"
+        android:fadeScrollbars="true"
+        android:fadingEdgeLength="16dp"
+        android:overScrollMode="ifContentScrolls"
+        android:paddingBottom="10dp"
+        android:requiresFadingEdge="vertical"
+        android:scrollbars="vertical">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:layout_marginTop="2dp"
+                android:layout_marginBottom="6dp"
+                android:letterSpacing="0.09"
+                android:text="SCATTO RAPIDO"
+                android:textColor="#9AA9BE"
+                android:textSize="10.5sp"
+                android:textStyle="bold" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_settings_section_card"
+                android:orientation="vertical"
+                android:paddingHorizontal="12dp"
+                android:paddingVertical="6dp">
+
+    <!-- Flash (No / Auto / Sì / Torcia) -->
+                <LinearLayout
+                    android:id="@+id/rowSettingsFlash"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingVertical="7dp">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginEnd="6dp"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Flash"
+                            android:textColor="@color/white"
+                            android:textSize="12.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvSettingsFlashSub"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Disattivato"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="10sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="36dp"
+                        android:background="@drawable/bg_mode_switch_track"
+                        android:gravity="center"
+                        android:orientation="horizontal"
+                        android:padding="2.5dp">
+
+                        <TextView
+                            android:id="@+id/btnSettingsFlashOff"
+                            android:layout_width="34dp"
+                            android:layout_height="match_parent"
+                            android:background="@drawable/bg_pill_active"
+                            android:gravity="center"
+                            android:text="No"
+                            android:textColor="@color/ink_dark"
+                            android:textSize="9.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnSettingsFlashAuto"
+                            android:layout_width="40dp"
+                            android:layout_height="match_parent"
+                            android:gravity="center"
+                            android:text="Auto"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="9.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnSettingsFlashOn"
+                            android:layout_width="32dp"
+                            android:layout_height="match_parent"
+                            android:gravity="center"
+                            android:text="Sì"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="9.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnSettingsFlashTorch"
+                            android:layout_width="46dp"
+                            android:layout_height="match_parent"
+                            android:gravity="center"
+                            android:text="Torcia"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="9.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginVertical="2dp"
+                    android:background="#18FFFFFF" />
+
+    <!-- Timer autoscatto (No / 3s / 10s) -->
+                <LinearLayout
+                    android:id="@+id/rowSettingsTimer"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingVertical="7dp">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginEnd="8dp"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Timer"
+                            android:textColor="@color/white"
+                            android:textSize="12.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvSettingsTimerSub"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Disattivato"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="10sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="36dp"
+                        android:background="@drawable/bg_mode_switch_track"
+                        android:gravity="center"
+                        android:orientation="horizontal"
+                        android:padding="2.5dp">
+
+                        <TextView
+                            android:id="@+id/btnSettingsTimer0"
+                            android:layout_width="42dp"
+                            android:layout_height="match_parent"
+                            android:background="@drawable/bg_pill_active"
+                            android:gravity="center"
+                            android:text="No"
+                            android:textColor="@color/ink_dark"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnSettingsTimer3"
+                            android:layout_width="42dp"
+                            android:layout_height="match_parent"
+                            android:gravity="center"
+                            android:text="3s"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnSettingsTimer10"
+                            android:layout_width="44dp"
+                            android:layout_height="match_parent"
+                            android:gravity="center"
+                            android:text="10s"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginVertical="2dp"
+                    android:background="#18FFFFFF" />
+
+    <!-- Griglia e livella (No / Livella / Griglia+) -->
+                <LinearLayout
+                    android:id="@+id/rowSettingsGrid"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingVertical="7dp">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginEnd="6dp"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Griglia e livella"
+                            android:textColor="@color/white"
+                            android:textSize="12.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvSettingsGridSub"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Disattivata"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="10sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="36dp"
+                        android:background="@drawable/bg_mode_switch_track"
+                        android:gravity="center"
+                        android:orientation="horizontal"
+                        android:padding="2.5dp">
+
+                        <TextView
+                            android:id="@+id/btnSettingsGridOff"
+                            android:layout_width="36dp"
+                            android:layout_height="match_parent"
+                            android:background="@drawable/bg_pill_active"
+                            android:gravity="center"
+                            android:text="No"
+                            android:textColor="@color/ink_dark"
+                            android:textSize="9.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnSettingsGridLevel"
+                            android:layout_width="48dp"
+                            android:layout_height="match_parent"
+                            android:gravity="center"
+                            android:text="Livella"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="9.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnSettingsGridAll"
+                            android:layout_width="54dp"
+                            android:layout_height="match_parent"
+                            android:gravity="center"
+                            android:text="Griglia+"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="9.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </LinearLayout>
+
+            </LinearLayout>
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:layout_marginTop="12dp"
+                android:layout_marginBottom="6dp"
+                android:letterSpacing="0.09"
+                android:text="FOTOGRAFIA E HDR"
+                android:textColor="#9AA9BE"
+                android:textSize="10.5sp"
+                android:textStyle="bold" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_settings_section_card"
+                android:orientation="vertical"
+                android:paddingHorizontal="12dp"
+                android:paddingVertical="6dp">
+
+    <!-- Risoluzione Foto: Switch rapido 12 MP / 50 MP in cima alle Impostazioni -->
+                <LinearLayout
+                    android:id="@+id/rowSettingsResolution"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingVertical="7dp">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginEnd="8dp"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Risoluzione foto"
+                            android:textColor="@color/white"
+                            android:textSize="12.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvSettingsResSub"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="12 MP • Scatto rapido"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="10sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="38dp"
+                        android:background="@drawable/bg_mode_switch_track"
+                        android:gravity="center"
+                        android:orientation="horizontal"
+                        android:padding="2.5dp">
+
+                        <TextView
+                            android:id="@+id/btnRes12Mp"
+                            android:layout_width="60dp"
+                            android:layout_height="match_parent"
+                            android:background="@drawable/bg_pill_active"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:includeFontPadding="false"
+                            android:text="12 MP"
+                            android:textColor="@color/ink_dark"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnRes50Mp"
+                            android:layout_width="60dp"
+                            android:layout_height="match_parent"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:includeFontPadding="false"
+                            android:text="50 MP"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <View
+                    android:id="@+id/dividerSettings50MpLowLight"
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginVertical="2dp"
+                    android:background="#18FFFFFF"
+                    android:visibility="gone" />
+
+    <!-- Comportamento 50 MP al buio: Auto (12 MP HDR+ multi-frame di notte) oppure Sempre 50 MP HI RES -->
+                <LinearLayout
+                    android:id="@+id/rowSettings50MpLowLight"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingVertical="7dp"
+                    android:visibility="gone">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginEnd="8dp"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="50 MP al buio"
+                            android:textColor="@color/white"
+                            android:textSize="12.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvSettings50MpLowLightSub"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Sempre 50 MP HI RES anche di notte"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="10sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="38dp"
+                        android:background="@drawable/bg_mode_switch_track"
+                        android:gravity="center"
+                        android:orientation="horizontal"
+                        android:padding="2.5dp">
+
+                        <TextView
+                            android:id="@+id/btn50MpLowLightAuto"
+                            android:layout_width="60dp"
+                            android:layout_height="match_parent"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:includeFontPadding="false"
+                            android:text="Auto"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btn50MpLowLightForce"
+                            android:layout_width="60dp"
+                            android:layout_height="match_parent"
+                            android:background="@drawable/bg_pill_active"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:includeFontPadding="false"
+                            android:text="50 MP"
+                            android:textColor="@color/ink_dark"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginVertical="2dp"
+                    android:background="#18FFFFFF" />
+
+    <!-- Proporzioni Foto: 4:3 / 16:9 (Video sempre fisso 16:9) -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingVertical="7dp">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginEnd="8dp"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Proporzioni foto"
+                            android:textColor="@color/white"
+                            android:textSize="12.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvSettingsRatioSub"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Foto 4:3 • Video 16:9 fisso"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="10sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="36dp"
+                        android:background="@drawable/bg_mode_switch_track"
+                        android:gravity="center"
+                        android:orientation="horizontal"
+                        android:padding="2.5dp">
+
+                        <TextView
+                            android:id="@+id/btnRatio43"
+                            android:layout_width="58dp"
+                            android:layout_height="match_parent"
+                            android:background="@drawable/bg_pill_active"
+                            android:gravity="center"
+                            android:text="4:3"
+                            android:textColor="@color/ink_dark"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnRatio169"
+                            android:layout_width="58dp"
+                            android:layout_height="match_parent"
+                            android:gravity="center"
+                            android:text="16:9"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginVertical="2dp"
+                    android:background="#18FFFFFF" />
+
+    <!-- Ultra HDR 10-bit -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingVertical="7dp">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginEnd="8dp"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Ultra HDR (10-bit)"
+                            android:textColor="@color/white"
+                            android:textSize="12.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvSettingsUhdrSub"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Disattivato"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="10sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="36dp"
+                        android:background="@drawable/bg_mode_switch_track"
+                        android:gravity="center"
+                        android:orientation="horizontal"
+                        android:padding="2.5dp">
+
+                        <TextView
+                            android:id="@+id/btnSettingsUhdrOff"
+                            android:layout_width="58dp"
+                            android:layout_height="match_parent"
+                            android:background="@drawable/bg_pill_active"
+                            android:gravity="center"
+                            android:text="No"
+                            android:textColor="@color/ink_dark"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnSettingsUhdrOn"
+                            android:layout_width="58dp"
+                            android:layout_height="match_parent"
+                            android:gravity="center"
+                            android:text="Sì"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginVertical="2dp"
+                    android:background="#18FFFFFF" />
+
+    <!-- Recupero Ombre & Micro-Contrasto stile Pixel (opzionale) -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingVertical="7dp">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginEnd="8dp"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Recupero Ombre HDR+"
+                            android:textColor="@color/white"
+                            android:textSize="12.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvSettingsShadowBoostSub"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Disattivato • Scatto ISP puro"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="10sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="36dp"
+                        android:background="@drawable/bg_mode_switch_track"
+                        android:gravity="center"
+                        android:orientation="horizontal"
+                        android:padding="2.5dp">
+
+                        <TextView
+                            android:id="@+id/btnSettingsShadowBoostOff"
+                            android:layout_width="58dp"
+                            android:layout_height="match_parent"
+                            android:background="@drawable/bg_pill_active"
+                            android:gravity="center"
+                            android:text="No"
+                            android:textColor="@color/ink_dark"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnSettingsShadowBoostOn"
+                            android:layout_width="58dp"
+                            android:layout_height="match_parent"
+                            android:gravity="center"
+                            android:text="Sì"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginVertical="2dp"
+                    android:background="#18FFFFFF" />
+
+    <!-- Formato Foto: Solo JPEG / RAW + JPEG (DNG) -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingVertical="7dp">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginEnd="8dp"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="RAW / JPEG"
+                            android:textColor="@color/white"
+                            android:textSize="12.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvSettingsRawSub"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Solo JPEG • Salvataggio istantaneo"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="10sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="36dp"
+                        android:background="@drawable/bg_mode_switch_track"
+                        android:gravity="center"
+                        android:orientation="horizontal"
+                        android:padding="2.5dp">
+
+                        <TextView
+                            android:id="@+id/btnSettingsRawOff"
+                            android:layout_width="56dp"
+                            android:layout_height="match_parent"
+                            android:background="@drawable/bg_pill_active"
+                            android:gravity="center"
+                            android:text="JPEG"
+                            android:textColor="@color/ink_dark"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnSettingsRawOn"
+                            android:layout_width="68dp"
+                            android:layout_height="match_parent"
+                            android:gravity="center"
+                            android:text="RAW+JPG"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="9.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </LinearLayout>
+
+            </LinearLayout>
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:layout_marginTop="12dp"
+                android:layout_marginBottom="6dp"
+                android:letterSpacing="0.09"
+                android:text="OTTIMIZZAZIONE E LENTI"
+                android:textColor="#9AA9BE"
+                android:textSize="10.5sp"
+                android:textStyle="bold" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_settings_section_card"
+                android:orientation="vertical"
+                android:paddingHorizontal="12dp"
+                android:paddingVertical="6dp">
+
+    <!-- Selezione Sensore Pixel -->
+                <LinearLayout
+                    android:id="@+id/rowSettingsSensor"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingVertical="7dp">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginEnd="6dp"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Sensore attivo"
+                            android:textColor="@color/white"
+                            android:textSize="12.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvSettingsSensorSub"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Auto • Tutti e 3 i sensori"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="10sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="36dp"
+                        android:background="@drawable/bg_mode_switch_track"
+                        android:gravity="center"
+                        android:orientation="horizontal"
+                        android:padding="2.5dp">
+
+                        <TextView
+                            android:id="@+id/btnSensorAuto"
+                            android:layout_width="40dp"
+                            android:layout_height="match_parent"
+                            android:background="@drawable/bg_pill_active"
+                            android:gravity="center"
+                            android:text="Auto"
+                            android:textColor="@color/ink_dark"
+                            android:textSize="9.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnSensorUw"
+                            android:layout_width="36dp"
+                            android:layout_height="match_parent"
+                            android:gravity="center"
+                            android:text=".5x"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="9.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnSensorMain"
+                            android:layout_width="36dp"
+                            android:layout_height="match_parent"
+                            android:gravity="center"
+                            android:text="1x"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="9.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnSensorTele"
+                            android:layout_width="36dp"
+                            android:layout_height="match_parent"
+                            android:gravity="center"
+                            android:text="5x"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="9.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnSensorMacro"
+                            android:layout_width="34dp"
+                            android:layout_height="match_parent"
+                            android:gravity="center"
+                            android:text="Mac"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="9sp"
+                            android:textStyle="bold"
+                            android:visibility="gone" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <View
+                    android:id="@+id/dividerSettingsSensor"
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginVertical="2dp"
+                    android:background="#18FFFFFF" />
+
+    <!-- Messa a fuoco automatica (Continua / Al tocco) -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingVertical="7dp">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginEnd="8dp"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Messa a fuoco automatica"
+                            android:textColor="@color/white"
+                            android:textSize="12.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvSettingsAfSub"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Continua • Sempre attiva"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="10sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="36dp"
+                        android:background="@drawable/bg_mode_switch_track"
+                        android:gravity="center"
+                        android:orientation="horizontal"
+                        android:padding="2.5dp">
+
+                        <TextView
+                            android:id="@+id/btnSettingsAfCont"
+                            android:layout_width="60dp"
+                            android:layout_height="match_parent"
+                            android:background="@drawable/bg_pill_active"
+                            android:gravity="center"
+                            android:text="Continua"
+                            android:textColor="@color/ink_dark"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnSettingsAfTouch"
+                            android:layout_width="56dp"
+                            android:layout_height="match_parent"
+                            android:gravity="center"
+                            android:text="Al tocco"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginVertical="2dp"
+                    android:background="#18FFFFFF" />
+
+    <!-- Colore uniforme tra tutte le lenti (No / Auto / Blocco WB in video) -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingVertical="7dp">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginEnd="6dp"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Colore uniforme lenti"
+                            android:textColor="@color/white"
+                            android:textSize="12.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvSettingsColorHarmonySub"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Auto • Uniforma UW / 1x / 5x / Front + ponte WB"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="10sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="36dp"
+                        android:background="@drawable/bg_mode_switch_track"
+                        android:gravity="center"
+                        android:orientation="horizontal"
+                        android:padding="2.5dp">
+
+                        <TextView
+                            android:id="@+id/btnSettingsColorHarmonyOff"
+                            android:layout_width="34dp"
+                            android:layout_height="match_parent"
+                            android:gravity="center"
+                            android:text="No"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="9.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnSettingsColorHarmonyAuto"
+                            android:layout_width="42dp"
+                            android:layout_height="match_parent"
+                            android:background="@drawable/bg_pill_active"
+                            android:gravity="center"
+                            android:text="Auto"
+                            android:textColor="@color/ink_dark"
+                            android:textSize="9.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnSettingsColorHarmonyLock"
+                            android:layout_width="64dp"
+                            android:layout_height="match_parent"
+                            android:gravity="center"
+                            android:text="Blocco WB"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="9.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginVertical="2dp"
+                    android:background="#18FFFFFF" />
+
+    <!-- Stabilizzazione Ottica (OIS) -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingVertical="7dp">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginEnd="8dp"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Stabilizzazione ottica"
+                            android:textColor="@color/white"
+                            android:textSize="12.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvSettingsOisSub"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="OIS + EIS attiva"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="10sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="36dp"
+                        android:background="@drawable/bg_mode_switch_track"
+                        android:gravity="center"
+                        android:orientation="horizontal"
+                        android:padding="2.5dp">
+
+                        <TextView
+                            android:id="@+id/btnSettingsOisOff"
+                            android:layout_width="58dp"
+                            android:layout_height="match_parent"
+                            android:gravity="center"
+                            android:text="No"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnSettingsOisOn"
+                            android:layout_width="58dp"
+                            android:layout_height="match_parent"
+                            android:background="@drawable/bg_pill_active"
+                            android:gravity="center"
+                            android:text="Sì"
+                            android:textColor="@color/ink_dark"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </LinearLayout>
+
+            </LinearLayout>
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:layout_marginTop="12dp"
+                android:layout_marginBottom="6dp"
+                android:letterSpacing="0.09"
+                android:text="VIDEO"
+                android:textColor="#9AA9BE"
+                android:textSize="10.5sp"
+                android:textStyle="bold" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_settings_section_card"
+                android:orientation="vertical"
+                android:paddingHorizontal="12dp"
+                android:paddingVertical="6dp">
+
+    <!-- Risoluzione Video: 1080p / 4K / 8K (16:9 fisso) -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingVertical="7dp">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginEnd="8dp"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Risoluzione video"
+                            android:textColor="@color/white"
+                            android:textSize="12.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvSettingsVideoSub"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="4K Ultra HD • 16:9 fisso • 60 fps"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="10sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="36dp"
+                        android:background="@drawable/bg_mode_switch_track"
+                        android:gravity="center"
+                        android:orientation="horizontal"
+                        android:padding="2.5dp">
+
+                        <TextView
+                            android:id="@+id/btnSettingsVidFhd"
+                            android:layout_width="46dp"
+                            android:layout_height="match_parent"
+                            android:gravity="center"
+                            android:text="1080p"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnSettingsVid4k"
+                            android:layout_width="42dp"
+                            android:layout_height="match_parent"
+                            android:background="@drawable/bg_pill_active"
+                            android:gravity="center"
+                            android:text="4K"
+                            android:textColor="@color/ink_dark"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnSettingsVid8k"
+                            android:layout_width="42dp"
+                            android:layout_height="match_parent"
+                            android:gravity="center"
+                            android:text="8K"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginVertical="2dp"
+                    android:background="#18FFFFFF" />
+
+    <!-- Fotogrammi al secondo (FPS): 24 / 30 / 60 -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingVertical="7dp">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginEnd="8dp"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Fotogrammi (FPS)"
+                            android:textColor="@color/white"
+                            android:textSize="12.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvSettingsFpsSub"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="60 fps • Massima fluidità"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="10sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="36dp"
+                        android:background="@drawable/bg_mode_switch_track"
+                        android:gravity="center"
+                        android:orientation="horizontal"
+                        android:padding="2.5dp">
+
+                        <TextView
+                            android:id="@+id/btnSettingsFps24"
+                            android:layout_width="44dp"
+                            android:layout_height="match_parent"
+                            android:gravity="center"
+                            android:text="24"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnSettingsFps30"
+                            android:layout_width="44dp"
+                            android:layout_height="match_parent"
+                            android:gravity="center"
+                            android:text="30"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnSettingsFps60"
+                            android:layout_width="44dp"
+                            android:layout_height="match_parent"
+                            android:background="@drawable/bg_pill_active"
+                            android:gravity="center"
+                            android:text="60"
+                            android:textColor="@color/ink_dark"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginVertical="2dp"
+                    android:background="#18FFFFFF" />
+
+    <!-- Codec video: H.264 / H.265 (HEVC 10-bit HDR) -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingVertical="7dp">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginEnd="8dp"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Codec video"
+                            android:textColor="@color/white"
+                            android:textSize="12.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvSettingsCodecSub"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="H.264 • Massima compatibilità"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="10sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="36dp"
+                        android:background="@drawable/bg_mode_switch_track"
+                        android:gravity="center"
+                        android:orientation="horizontal"
+                        android:padding="2.5dp">
+
+                        <TextView
+                            android:id="@+id/btnSettingsCodecH264"
+                            android:layout_width="58dp"
+                            android:layout_height="match_parent"
+                            android:background="@drawable/bg_pill_active"
+                            android:gravity="center"
+                            android:text="H.264"
+                            android:textColor="@color/ink_dark"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnSettingsCodecHevc"
+                            android:layout_width="58dp"
+                            android:layout_height="match_parent"
+                            android:gravity="center"
+                            android:text="H.265"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginVertical="2dp"
+                    android:background="#18FFFFFF" />
+
+    <!-- Qualità Massima Foto e Video (Cinema ISP HQ + JPEG 100 + Video Bitrate fino a 80-100 Mbps) -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingVertical="7dp">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginEnd="8dp"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Qualità foto e video"
+                            android:textColor="@color/white"
+                            android:textSize="12.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvSettingsMaxQualitySub"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="ISP HQ • JPEG 100 • Video fino a 80-100 Mbps"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="10sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="36dp"
+                        android:background="@drawable/bg_mode_switch_track"
+                        android:gravity="center"
+                        android:orientation="horizontal"
+                        android:padding="2.5dp">
+
+                        <TextView
+                            android:id="@+id/btnSettingsQualityStd"
+                            android:layout_width="58dp"
+                            android:layout_height="match_parent"
+                            android:gravity="center"
+                            android:text="Std"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnSettingsQualityMax"
+                            android:layout_width="64dp"
+                            android:layout_height="match_parent"
+                            android:background="@drawable/bg_pill_active"
+                            android:gravity="center"
+                            android:text="Massima"
+                            android:textColor="@color/ink_dark"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </LinearLayout>
+
+            </LinearLayout>
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:layout_marginTop="12dp"
+                android:layout_marginBottom="6dp"
+                android:letterSpacing="0.09"
+                android:text="COMANDI E INTERFACCIA"
+                android:textColor="#9AA9BE"
+                android:textSize="10.5sp"
+                android:textStyle="bold" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_settings_section_card"
+                android:orientation="vertical"
+                android:paddingHorizontal="12dp"
+                android:paddingVertical="6dp">
+
+    <!-- Tasto Zoom a una mano a scomparsa (pollice destro) -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingVertical="7dp">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginEnd="8dp"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Pulsante Zoom+"
+                            android:textColor="@color/white"
+                            android:textSize="12.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvSettingsOneHandSub"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Tra scatto e cambio camera"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="10sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="36dp"
+                        android:background="@drawable/bg_mode_switch_track"
+                        android:gravity="center"
+                        android:orientation="horizontal"
+                        android:padding="2.5dp">
+
+                        <TextView
+                            android:id="@+id/btnSettingsOneHandOff"
+                            android:layout_width="58dp"
+                            android:layout_height="match_parent"
+                            android:gravity="center"
+                            android:text="No"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnSettingsOneHandOn"
+                            android:layout_width="58dp"
+                            android:layout_height="match_parent"
+                            android:background="@drawable/bg_pill_active"
+                            android:gravity="center"
+                            android:text="Sì"
+                            android:textColor="@color/ink_dark"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginVertical="2dp"
+                    android:background="#18FFFFFF" />
+
+    <!-- Feedback Aptico -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingVertical="7dp">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginEnd="8dp"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Feedback aptico"
+                            android:textColor="@color/white"
+                            android:textSize="12.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvSettingsHapticSub"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Attivo su tasti e zoom"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="10sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="36dp"
+                        android:background="@drawable/bg_mode_switch_track"
+                        android:gravity="center"
+                        android:orientation="horizontal"
+                        android:padding="2.5dp">
+
+                        <TextView
+                            android:id="@+id/btnSettingsHapticOff"
+                            android:layout_width="58dp"
+                            android:layout_height="match_parent"
+                            android:gravity="center"
+                            android:text="No"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnSettingsHapticOn"
+                            android:layout_width="58dp"
+                            android:layout_height="match_parent"
+                            android:background="@drawable/bg_pill_active"
+                            android:gravity="center"
+                            android:text="Sì"
+                            android:textColor="@color/ink_dark"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginVertical="2dp"
+                    android:background="#18FFFFFF" />
+
+    <!-- Azione Tasti Volume: Scatto / Zoom / Volume -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingVertical="7dp">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginEnd="8dp"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Tasti volume"
+                            android:textColor="@color/white"
+                            android:textSize="12.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvSettingsVolSub"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Premi Volume + o - per scattare / registrare"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="10sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="36dp"
+                        android:background="@drawable/bg_mode_switch_track"
+                        android:gravity="center"
+                        android:orientation="horizontal"
+                        android:padding="2.5dp">
+
+                        <TextView
+                            android:id="@+id/btnSettingsVolShutter"
+                            android:layout_width="46dp"
+                            android:layout_height="match_parent"
+                            android:background="@drawable/bg_pill_active"
+                            android:gravity="center"
+                            android:text="Scatto"
+                            android:textColor="@color/ink_dark"
+                            android:textSize="9.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnSettingsVolZoom"
+                            android:layout_width="42dp"
+                            android:layout_height="match_parent"
+                            android:gravity="center"
+                            android:text="Zoom"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="9.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnSettingsVolSystem"
+                            android:layout_width="48dp"
+                            android:layout_height="match_parent"
+                            android:gravity="center"
+                            android:text="Volume"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="9.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </LinearLayout>
+
+            </LinearLayout>
+
+        </LinearLayout>
+    </ScrollView>
+</LinearLayout>

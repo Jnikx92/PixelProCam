@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">GcamPro</string>
+    <string name="permission_camera_needed">Serve il permesso Fotocamera per usare GcamPro.</string>
+    <string name="grant_permission">Concedi permesso</string>
+</resources>
