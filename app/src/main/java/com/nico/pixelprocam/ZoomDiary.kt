@@ -25,6 +25,8 @@ class ZoomDiary {
     private var trip: Trip? = null
     private var prevLog = Double.NaN
     private var prevNs = 0L
+    private var troubles = 0
+    private var lastTrouble = ""
 
     /** Una nuova immagine sullo schermo: [askedNs] = momento dell'ultimo tocco sullo zoom. */
     @Synchronized
@@ -59,8 +61,17 @@ class ZoomDiary {
         (trip ?: past.lastOrNull())?.let { if (it.lenses.size < 4) it.lenses.add(text) }
     }
 
+    /** Un errore imprevisto del disegno: il mirino è ripartito da solo, ma va raccontato. */
     @Synchronized
-    fun lines(): List<String> = (past + listOfNotNull(trip)).map { t ->
+    fun trouble(text: String) {
+        troubles++
+        lastTrouble = text.take(160)
+    }
+
+    @Synchronized
+    fun lines(): List<String> = trips() + (if (troubles > 0) listOf("errori del disegno: $troubles, ultimo $lastTrouble") else emptyList())
+
+    private fun trips(): List<String> = (past + listOfNotNull(trip)).map { t ->
         String.format(
             Locale.US, "%.1fx → %.1fx: parte dopo %s, dura %.0f ms, passo %.2f, fermata %.0f ms, sgranato %.1fx%s",
             exp(t.from), exp(t.to), if (t.delayMs < 0) "?" else "%.0f ms".format(Locale.US, t.delayMs),

@@ -495,8 +495,20 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
                     }
                 }
                 makeDummyCurrent()
-            } catch (_: Throwable) {
+            } catch (e: Throwable) {
+                recover(e)
             }
+        }
+    }
+
+    /** Un errore imprevisto non deve fermare il mirino: si riparte dal prossimo fotogramma, senza passaggi in corso. */
+    private fun recover(error: Throwable) {
+        diary.trouble("${error.javaClass.simpleName} ${error.message.orEmpty()}")
+        try {
+            makeDummyCurrent()
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            compositor.restart()
+        } catch (_: Throwable) {
         }
     }
 
@@ -514,7 +526,8 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
                 }
             }
             makeDummyCurrent()
-        } catch (_: Throwable) {
+        } catch (e: Throwable) {
+            recover(e)
         }
     }
 
