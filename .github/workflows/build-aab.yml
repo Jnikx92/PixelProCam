@@ -298,3 +298,12 @@ jobs:
           name: SALVA-CHIAVE-FIRMA
           path: ${{ runner.temp }}/chiave_backup/
           retention-days: 7
+
+      # Per ultimo: se il controllo non può girare, l'AAB è comunque già pronto da scaricare
+      - name: Controlla l'AAB (identità, versione, firma, pagine da 16 KB)
+        if: hashFiles('collaudo/controlla_aab.py') != ''
+        run: |
+          set -o pipefail
+          BT="$RUNNER_TEMP/bundletool.jar"
+          curl -fsSL --retry 3 -o "$BT" https://github.com/google/bundletool/releases/download/1.18.1/bundletool-all-1.18.1.jar
+          python3 collaudo/controlla_aab.py "$PROJECT_DIR/app/build/outputs/bundle/release/app-release.aab" --bundletool "$BT" | tee -a "$GITHUB_STEP_SUMMARY"

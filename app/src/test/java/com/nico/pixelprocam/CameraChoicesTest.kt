@@ -181,4 +181,20 @@ class CameraChoicesTest {
         assertNull("elenco assente: non toccare", CameraChoices.supported(null, 1))
         assertNotNull(CameraChoices.supported(intArrayOf(1, 2), 2))
     }
+
+    // ------------------------------------------------------------------ luci artificiali
+
+    @Test
+    fun `antisfarfallio secondo il paese in cui si trova il telefono`() {
+        val all = intArrayOf(0, 1, 2, 3)
+        assertEquals("Italia: 50 Hz", 1, CameraChoices.antiFlicker(all, "it"))
+        assertEquals("Stati Uniti: 60 Hz", 2, CameraChoices.antiFlicker(all, "us"))
+        assertEquals("Giappone: rete mista, decide il telefono", 3, CameraChoices.antiFlicker(all, "jp"))
+        assertEquals("tablet senza rete mobile", 3, CameraChoices.antiFlicker(all, ""))
+        assertEquals(3, CameraChoices.antiFlicker(all, null))
+        assertEquals("solo automatico", 3, CameraChoices.antiFlicker(intArrayOf(0, 3), "it"))
+        assertEquals("niente automatico, paese ignoto: come prima", 1, CameraChoices.antiFlicker(intArrayOf(1, 2), null))
+        assertNull(CameraChoices.antiFlicker(null, "it"))
+        assertNull(CameraChoices.antiFlicker(intArrayOf(0), "it"))
+    }
 }

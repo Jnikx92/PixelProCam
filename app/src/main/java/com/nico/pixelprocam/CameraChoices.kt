@@ -1,5 +1,6 @@
 package com.nico.pixelprocam
 
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -110,6 +111,32 @@ object CameraChoices {
 
     /** Quanto aspettare al massimo uno scatto singolo: la posa, più il tempo di lettura ed elaborazione. */
     fun shotTimeoutMs(exposureNs: Long?): Long = 6_000L + 2L * ((exposureNs ?: 0L) / 1_000_000L)
+
+    // ---------------------------------------------------------------------------------------------- luci artificiali
+
+    private const val FLICKER_50HZ = 1
+    private const val FLICKER_60HZ = 2
+    private const val FLICKER_AUTO = 3
+
+    /** Paesi con la rete elettrica a 60 Hz. In Giappone è mista, quindi decide il telefono. */
+    private val GRID_60HZ = setOf(
+        "US", "CA", "MX", "GT", "BZ", "HN", "SV", "NI", "CR", "PA", "CU", "DO", "HT", "PR", "VI", "BS", "KY", "TT", "AW",
+        "CO", "VE", "EC", "PE", "BR", "GY", "SR", "KR", "TW", "PH", "SA", "GU", "AS", "MP", "FM", "MH", "PW", "LR"
+    )
+
+    /**
+     * Modo antisfarfallio adatto alle luci del paese in cui si trova il telefono (codice della rete mobile, es. "it").
+     * Con quello sbagliato nei video al chiuso scorrono bande scure. Paese sconosciuto = automatico.
+     */
+    fun antiFlicker(available: IntArray?, networkCountry: String?): Int? {
+        val country = networkCountry.orEmpty().uppercase(Locale.ROOT)
+        val wanted = when {
+            country.length != 2 || country == "JP" -> FLICKER_AUTO
+            country in GRID_60HZ -> FLICKER_60HZ
+            else -> FLICKER_50HZ
+        }
+        return supported(available, wanted, FLICKER_AUTO, FLICKER_50HZ)
+    }
 
     /** [wanted] se la fotocamera lo dichiara, altrimenti il primo dei ripieghi che c'è. Null = non toccare niente. */
     fun supported(available: IntArray?, vararg wanted: Int): Int? =

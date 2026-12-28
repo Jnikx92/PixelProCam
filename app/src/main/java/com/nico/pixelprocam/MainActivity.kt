@@ -79,6 +79,7 @@ import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.camera2.interop.Camera2CameraControl
@@ -532,8 +533,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var supportsHqEdge: Boolean = false
     private var supportsFastEdge: Boolean = false
     private var supportsEdgeOff: Boolean = false
-    private var supportsAutoAntibanding: Boolean = false
-    private var supports50HzAntibanding: Boolean = false
+    private var antiFlickerMode: Int? = null
     private var supportsAwbLock: Boolean = false
     private var opticalStabilizationEnabled: Boolean = true
 
@@ -1007,6 +1007,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        onBackPressedDispatcher.addCallback(this, closePanelOnBack)
         haptics = HapticHelper(this)
         rawCaptureHelper = RawCaptureHelper(this)
 
@@ -5326,11 +5327,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             supportsFastEdge = edgeModes.contains(CameraMetadata.EDGE_MODE_FAST)
             supportsEdgeOff = edgeModes.contains(CameraMetadata.EDGE_MODE_OFF)
 
-            val antiBandModes = physChars?.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_ANTIBANDING_MODES)
-                ?: c2Info.getCameraCharacteristic(CameraCharacteristics.CONTROL_AE_AVAILABLE_ANTIBANDING_MODES)
-                ?: IntArray(0)
-            supportsAutoAntibanding = antiBandModes.contains(CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_AUTO)
-            supports50HzAntibanding = antiBandModes.contains(CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_50HZ)
+            antiFlickerMode = CameraFacts.antiFlicker(
+                this,
+                physChars?.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_ANTIBANDING_MODES)
+                    ?: c2Info.getCameraCharacteristic(CameraCharacteristics.CONTROL_AE_AVAILABLE_ANTIBANDING_MODES)
+            )
 
             supportsAwbLock = (physChars?.get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE)
                 ?: c2Info.getCameraCharacteristic(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE)) == true
@@ -6547,7 +6548,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
                 override fun onDualStreamUnavailable(reason: String) {
                     mainHandler.removeCallbacks(dualStreamOpenWatchdogRunnable)
-                    dualStreamUnsupportedOnDevice = true
+                    shotLog.event("oltre 15x non disponibile: $reason")
+                    // Se un'altra app si è presa la fotocamera non è un limite del telefono: la volta dopo si riprova
+                    if (reason != DualStreamZoomController.DISCONNECTED) dualStreamUnsupportedOnDevice = true
                     exitDualStreamZoomImmediate(rebindCameraX = true)
                 }
 
@@ -12124,6 +12127,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             val resultIntent = Intent().apply {
                 data = targetUri ?: savedUri
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                if (targetUri == null && externalCaptureAction == MediaStore.ACTION_IMAGE_CAPTURE) {
+                    // Chi non indica un file si aspetta, per contratto Android, una miniatura dentro la risposta
+                    try {
+                        putExtra("data", contentResolver.loadThumbnail(savedUri, Size(256, 256), null))
+                    } catch (_: Exception) {
+                    }
+                }
             }
             runOnUiThread {
                 setResult(Activity.RESULT_OK, resultIntent)
@@ -12926,9 +12936,25 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
+    /** Gesto Indietro: con un pannello aperto chiude il pannello, non l'app. */
+    private val closePanelOnBack = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            when {
+                isSettingsPanelVisible -> setSettingsPanelVisible(false)
+                isStylesPanelVisible -> setStylesPanelVisible(false)
+                isMagicPanelVisible -> setMagicPanelVisible(false)
+            }
+        }
+    }
+
+    private fun syncBackGesture() {
+        closePanelOnBack.isEnabled = isSettingsPanelVisible || isStylesPanelVisible || isMagicPanelVisible
+    }
+
     private fun setStylesPanelVisible(visible: Boolean) {
         if (isStylesPanelVisible == visible) return
         isStylesPanelVisible = visible
+        syncBackGesture()
         updateStylesToggleButtonUi()
 
         // Micro-animazione icona secchiello sincronizzata a 340ms con la rotazione dell'ingranaggio Impostazioni
@@ -14111,6 +14137,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun setMagicPanelVisible(visible: Boolean) {
         if (isMagicPanelVisible == visible) return
         isMagicPanelVisible = visible
+        syncBackGesture()
         if (visible) {
             if (isShareDockVisible) setQuickShareDockVisible(false)
             if (isZoomWheelVisible) setZoomWheelVisible(false)
@@ -14448,6 +14475,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun setSettingsPanelVisible(visible: Boolean) {
         if (isSettingsPanelVisible == visible) return
         isSettingsPanelVisible = visible
+        syncBackGesture()
         updateOneHandZoomVisibility()
 
         binding.btnCameraSettings.setBackgroundResource(
@@ -14745,18 +14773,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             builder.setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, photoFps)
         }
 
-        // Anti-flicker 50 Hz (rete EU) con fallback Auto: evita bande e pompaggi AE sotto luci LED domestiche
-        if (supports50HzAntibanding) {
-            builder.setCaptureRequestOption(
-                CaptureRequest.CONTROL_AE_ANTIBANDING_MODE,
-                CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_50HZ
-            )
-        } else if (supportsAutoAntibanding) {
-            builder.setCaptureRequestOption(
-                CaptureRequest.CONTROL_AE_ANTIBANDING_MODE,
-                CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_AUTO
-            )
-        }
+        // Antisfarfallio secondo la rete elettrica del paese (50 Hz in Italia): evita le bande scure sotto le luci di casa
+        antiFlickerMode?.let { builder.setCaptureRequestOption(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, it) }
 
         // Pipeline ISP separata tra Video e Foto:
         // - In Video / Magic Capture / Video Rapido: FAST + EDGE_MODE_OFF al buio (zero lag, zero effetto acquerello).

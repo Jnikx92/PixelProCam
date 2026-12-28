@@ -180,9 +180,7 @@ class RawCaptureHelper(private val context: Context) {
      * gruppo risponde "in uso" finché quel secondo non è passato.
      */
     @SuppressLint("MissingPermission")
-    private fun openCameraPatiently(
-        camManager: CameraManager, cameraId: String, executor: Executor
-    ): Pair<CameraDevice?, String?> {
+    private fun openCameraPatiently(camManager: CameraManager, cameraId: String): Pair<CameraDevice?, String?> {
         var lastError: String? = null
         for (attempt in 0 until 13) {
             if (attempt > 0) {
@@ -192,10 +190,14 @@ class RawCaptureHelper(private val context: Context) {
             val device = AtomicReference<CameraDevice?>(null)
             val message = AtomicReference<String?>(null)
             val code = AtomicReference<Int?>(null)
+            val givenUp = AtomicBoolean(false)
             try {
-                camManager.openCamera(cameraId, executor, object : CameraDevice.StateCallback() {
+                // Sul thread principale, che esiste sempre: quello dello scatto potrebbe essere già finito
+                camManager.openCamera(cameraId, context.mainExecutor, object : CameraDevice.StateCallback() {
                     override fun onOpened(camera: CameraDevice) {
                         device.set(camera)
+                        // Arrivata quando nessuno la aspettava più: va chiusa, o resterebbe occupata anche per il mirino
+                        if (givenUp.get()) device.getAndSet(null)?.close()
                         latch.countDown()
                     }
 
@@ -216,7 +218,11 @@ class RawCaptureHelper(private val context: Context) {
                 lastError = e.message
                 continue
             }
-            if (!latch.await(4, TimeUnit.SECONDS)) return null to "Timeout apertura sensore"
+            if (!latch.await(4, TimeUnit.SECONDS)) {
+                givenUp.set(true)
+                device.getAndSet(null)?.close()
+                return null to "Timeout apertura sensore"
+            }
             device.get()?.let { return it to null }
             lastError = message.get()
             if (code.get() != CameraDevice.StateCallback.ERROR_CAMERA_IN_USE &&
@@ -278,7 +284,7 @@ class RawCaptureHelper(private val context: Context) {
         var pendingUri: Uri? = null
 
         try {
-            val (openedDevice, lastOpenError) = openCameraPatiently(camManager, config.cameraId, handlerExecutor)
+            val (openedDevice, lastOpenError) = openCameraPatiently(camManager, config.cameraId)
             cameraDevice = openedDevice
             val safeCameraDevice = cameraDevice
                 ?: return CaptureOutcome(false, errorMessage = lastOpenError ?: "Impossibile aprire sensore 50 MP")
@@ -718,7 +724,7 @@ class RawCaptureHelper(private val context: Context) {
 
         try {
             // 1. Apri il sensore Camera2
-            val (openedDevice, openError) = openCameraPatiently(camManager, config.cameraId, handlerExecutor)
+            val (openedDevice, openError) = openCameraPatiently(camManager, config.cameraId)
             cameraDevice = openedDevice
                 ?: return CaptureOutcome(false, errorMessage = openError ?: "Impossibile aprire sensore RAW")
 
@@ -1057,12 +1063,8 @@ class RawCaptureHelper(private val context: Context) {
         if (distModes.contains(CameraMetadata.DISTORTION_CORRECTION_MODE_HIGH_QUALITY)) {
             builder.set(CaptureRequest.DISTORTION_CORRECTION_MODE, CameraMetadata.DISTORTION_CORRECTION_MODE_HIGH_QUALITY)
         }
-        val abBand = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_ANTIBANDING_MODES) ?: IntArray(0)
-        if (abBand.contains(CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_50HZ)) {
-            builder.set(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_50HZ)
-        } else if (abBand.contains(CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_AUTO)) {
-            builder.set(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_AUTO)
-        }
+        CameraFacts.antiFlicker(context, chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_ANTIBANDING_MODES))
+            ?.let { builder.set(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, it) }
 
         val oisModes = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION) ?: IntArray(0)
         if (config.opticalStabilizationEnabled && oisModes.contains(CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON)) {

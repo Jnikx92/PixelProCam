@@ -1,8 +1,10 @@
 package com.nico.pixelprocam
 
+import android.content.Context
 import android.graphics.ImageFormat
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCharacteristics
+import android.telephony.TelephonyManager
 import android.util.Range
 import android.util.Size
 import androidx.annotation.OptIn
@@ -103,6 +105,16 @@ class CameraFacts private constructor(info: CameraInfo) {
 
     companion object {
         private val known = HashMap<String, CameraFacts>()
+
+        /** Modo antisfarfallio per questa fotocamera nel paese in cui si trova il telefono. Null = non toccare niente. */
+        fun antiFlicker(context: Context, modes: IntArray?): Int? {
+            val country = try {
+                (context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager)?.networkCountryIso
+            } catch (_: Exception) {
+                null
+            }
+            return CameraChoices.antiFlicker(modes, country)
+        }
 
         fun of(info: CameraInfo): CameraFacts? = try {
             val id = Camera2CameraInfo.from(info).cameraId

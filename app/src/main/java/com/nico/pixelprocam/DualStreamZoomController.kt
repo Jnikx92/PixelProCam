@@ -155,8 +155,7 @@ class DualStreamZoomController(
 
     private var supportsPhysicalZoomKey: Boolean = false
     private var supportsPhysicalCropKey: Boolean = false
-    private var supports50HzAntibanding: Boolean = false
-    private var supportsAutoAntibanding: Boolean = false
+    private var antiFlickerMode: Int? = null
     private var supportsFastNr: Boolean = false
     private var supportsHqNr: Boolean = false
     private var supportsFastEdge: Boolean = false
@@ -196,6 +195,9 @@ class DualStreamZoomController(
     }
 
     companion object {
+        /** Motivo passeggero: la fotocamera è stata presa da un'altra app o dal blocco dello schermo. */
+        const val DISCONNECTED = "Fotocamera disconnessa"
+
         /**
          * Controllo rapido prima di provare ad aprire il dual-stream:
          * richiede LOGICAL_MULTI_CAMERA con almeno 2 physicalCameraIds esposti (es. Pixel 8/9/10/11 Pro/XL).
@@ -323,9 +325,9 @@ class DualStreamZoomController(
             physKeys.any { it == CaptureRequest.CONTROL_ZOOM_RATIO }
         supportsPhysicalCropKey = physKeys.any { it == CaptureRequest.SCALER_CROP_REGION }
 
-        val abModes = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_ANTIBANDING_MODES) ?: IntArray(0)
-        supports50HzAntibanding = abModes.contains(CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_50HZ)
-        supportsAutoAntibanding = abModes.contains(CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_AUTO)
+        antiFlickerMode = CameraFacts.antiFlicker(
+            context, chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_ANTIBANDING_MODES)
+        )
 
         val nrModes = chars.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES) ?: IntArray(0)
         supportsFastNr = nrModes.contains(CameraMetadata.NOISE_REDUCTION_MODE_FAST)
@@ -502,7 +504,7 @@ class DualStreamZoomController(
                             openingDone()
                             try { camera.close() } catch (_: Exception) {}
                             if (cameraDevice === camera) cameraDevice = null
-                            failStart(gen, "Fotocamera disconnessa")
+                            failStart(gen, DISCONNECTED)
                         }
 
                         override fun onError(camera: CameraDevice, error: Int) {
@@ -831,12 +833,7 @@ class DualStreamZoomController(
             builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, ctrl.targetFpsRange)
         }
 
-        // Antibanding 50Hz / Auto
-        if (supports50HzAntibanding) {
-            builder.set(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_50HZ)
-        } else if (supportsAutoAntibanding) {
-            builder.set(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_AUTO)
-        }
+        antiFlickerMode?.let { builder.set(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, it) }
 
         // Bilanciamento bianco + blocco AWB, solo con i modi che questa fotocamera dichiara
         CameraChoices.supported(
@@ -1191,8 +1188,11 @@ class DualStreamZoomController(
                 val resolver = context.contentResolver
                 val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, cv)
                     ?: throw IllegalStateException("Impossibile creare file MP4")
+                // Annotati subito: se la preparazione fallisce, cleanupMediaRecorder toglie il file vuoto e libera tutto
+                recordingUri = uri
                 val pfd = resolver.openFileDescriptor(uri, "rw")
                     ?: throw IllegalStateException("Impossibile aprire file descriptor MP4")
+                recordingPfd = pfd
 
                 val rec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     MediaRecorder(context)
@@ -1200,6 +1200,7 @@ class DualStreamZoomController(
                     @Suppress("DEPRECATION")
                     MediaRecorder()
                 }
+                mediaRecorder = rec
                 if (withAudio) {
                     rec.setAudioSource(MediaRecorder.AudioSource.CAMCORDER)
                 }
@@ -1221,9 +1222,6 @@ class DualStreamZoomController(
                 rec.setOrientationHint(orientationHintDeg)
                 rec.prepare()
 
-                recordingUri = uri
-                recordingPfd = pfd
-                mediaRecorder = rec
                 recorderSurface = rec.surface
 
                 configureDualSessionForCurrentCandidate(gen, includeRecorderSurface = true)

@@ -1229,6 +1229,30 @@ def t_toggles(p):
     return "; ".join(out)
 
 
+@test("Gesto Indietro: chiude i pannelli, non l'app", "opzioni")
+def t_back(p):
+    p.fresh()
+    for opener, panel in (("btnCameraSettings", "settingsScrollView"), ("btnStylesToggle", "stylesDockScroll")):
+        p.tap(opener, settle=1.3)
+        p.wait_id(panel, 4)
+        p.sh("input keyevent BACK")
+        time.sleep(1.2)
+        if not p.focused():
+            p.start(2)
+            raise Fail(f"con {panel} aperto il gesto Indietro chiude l'app")
+        if p.find(panel):
+            raise Fail(f"{panel} resta aperto dopo il gesto Indietro")
+    p.vf = None
+    p.check_live("dopo i pannelli")
+    p.sh("input keyevent BACK")
+    time.sleep(1.5)
+    left = not p.focused()
+    p.start(2)
+    if not left:
+        raise Fail("senza pannelli aperti il gesto Indietro non esce più dall'app")
+    return "Impostazioni e Stili si chiudono, poi si esce dall'app"
+
+
 @test("Tocco per mettere a fuoco e blocco", "opzioni")
 def t_focus(p):
     p.fresh(clear=True)
