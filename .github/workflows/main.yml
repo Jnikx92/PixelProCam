@@ -45,11 +45,13 @@ jobs:
         with:
           gradle-version: '8.13'
 
-      - name: Compila APK
+      - name: Test automatici e APK
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
-          gradle "assemble${BUILD_KIND^}" --no-daemon --console=plain
+          TASKS="assemble${BUILD_KIND^}"
+          [ "$BUILD_KIND" = prova ] && TASKS="testProvaUnitTest $TASKS"
+          gradle $TASKS --no-daemon --console=plain
           mkdir -p "$RUNNER_TEMP/apk"
           cp app/build/outputs/apk/$BUILD_KIND/*.apk "$RUNNER_TEMP/apk/GcamPro-$APP_VER_NAME-$BUILD_KIND.apk"
           ls -la "$RUNNER_TEMP/apk"

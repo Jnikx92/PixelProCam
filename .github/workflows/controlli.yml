@@ -3,7 +3,6 @@ name: Test e controlli
 on:
   push:
     branches: [ 'prove/correzioni*' ]
-  pull_request:
   workflow_dispatch:
 
 concurrency:

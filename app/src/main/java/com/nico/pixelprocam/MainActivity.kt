@@ -967,11 +967,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private var cameraPermissionRefused = false
+    private var cameraStartRequested = false
 
+    /** Può arrivare due volte (risposta alla domanda e rientro nell'app): la fotocamera si avvia una volta sola. */
     private fun onCameraPermissionGranted() {
-        if (binding.permissionOverlay.visibility != View.VISIBLE && cameraProvider != null) return
         binding.permissionOverlay.visibility = View.GONE
-        initCameraX()
+        if (!cameraStartRequested) initCameraX()
     }
 
     /** Dopo due rifiuti Android non mostra più la domanda: il pulsante apre la pagina dell'app nelle Impostazioni. */
@@ -2813,6 +2814,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
         if (cameraProvider != null && (needsRebindOnResume || viewfinderWasTaken())) {
             bindCameraUseCases(animateTransition = false)
+        } else {
+            // Al rientro un'altra app potrebbe tenersi ancora la fotocamera: si controlla anche qui
+            camera?.let { watchViewfinder(it) }
         }
         needsRebindOnResume = false
         if (currentLensTextRotationDeg != 0f && lensNumbersRotationAnimator?.isRunning != true) {
@@ -3265,6 +3269,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun initCameraX() {
+        cameraStartRequested = true
         if (zoomSyncEnabled && zoomSyncProcessor == null) {
             zoomSyncProcessor = ZoomSyncPreviewProcessor().also { it.warmUp() }
         }
@@ -4391,8 +4396,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             .setTargetRotation(getCurrentDisplayRotation())
 
         val isNightVideoActive = isVideoMode && currentVideoSubMode == VideoSubMode.NIGHT
-        val allowedVideoFps = if ((isNightVideoActive || !currentCameraSupports60Fps()) && videoFps > 30) 30 else videoFps
-        val effectiveVideoFps = videoTargetSize().let { (w, h) -> facts?.videoFps(allowedVideoFps, w, h) ?: allowedVideoFps }
+        val effectiveVideoFps = if (!isVideoPipeline) videoFps else {
+            val allowed = if ((isNightVideoActive || !currentCameraSupports60Fps()) && videoFps > 30) 30 else videoFps
+            videoTargetSize().let { (w, h) -> facts?.videoFps(allowed, w, h) ?: allowed }
+        }
         lowLightFluidityEngine.resetVideoDropGuard()
         val lowLightBindTuning = lowLightFluidityEngine.resolveTuning(
             slot = getCurrentActiveLensColorSlot(),
@@ -4425,8 +4432,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         // Chiedere una stabilizzazione che la fotocamera non ha può far fallire la sessione. Dove manca non va
         // nemmeno detto "no": CameraX spegnerebbe anche quella del video.
-        val stabilizeVideo = facts?.videoStabilization == true && !simpleSession
-        val stabilizePreview = facts?.previewStabilization == true && !simpleSession
+        val stabilizeVideo = isVideoPipeline && !simpleSession && facts?.videoStabilization == true
+        val stabilizePreview = isVideoPipeline && !simpleSession && facts?.previewStabilization == true
         if (isVideoPipeline) {
             if (stabilizePreview) {
                 previewBuilder.setPreviewStabilizationEnabled(!isMagicCaptureMode || magicProStableEnabled)
@@ -5013,7 +5020,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         showModeBanner(problem, durationMs = 4_000L)
                         mainHandler.postDelayed(this, 4_000L)
                     }
-                    waited < 5_000L -> mainHandler.postDelayed(this, 500L)
+                    waited < 5_000L && state?.error?.code != CameraState.ERROR_STREAM_CONFIG -> mainHandler.postDelayed(this, 500L)
                     !simpleSession -> {
                         shotLog.event("mirino senza immagini (${state?.type}, effetto video disegna=$drawn): sessione semplice")
                         simpleSession = true

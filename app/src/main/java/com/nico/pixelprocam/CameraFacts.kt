@@ -15,6 +15,7 @@ import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.Quality
 import androidx.camera.video.Recorder
+import androidx.camera.video.VideoCapabilities
 
 /**
  * Ciò che una fotocamera dichiara di saper fare, letto PRIMA di agganciarla.
@@ -49,24 +50,21 @@ class CameraFacts private constructor(info: CameraInfo) {
         false
     }
 
-    val videoStabilization: Boolean = try {
-        Recorder.getVideoCapabilities(info).isStabilizationSupported
-    } catch (_: Exception) {
-        false
+    // I dati video si leggono solo se servono: la prima volta CameraX interroga i codificatori e può volerci un po'
+    private val video: VideoCapabilities? by lazy {
+        try {
+            Recorder.getVideoCapabilities(info)
+        } catch (_: Exception) {
+            null
+        }
     }
+
+    val videoStabilization: Boolean get() = video?.isStabilizationSupported == true
 
     /** True se la fotocamera e il codificatore registrano davvero in 4K. */
-    val records4k: Boolean = try {
-        Recorder.getVideoCapabilities(info).getSupportedQualities(DynamicRange.SDR).contains(Quality.UHD)
-    } catch (_: Exception) {
-        false
-    }
+    val records4k: Boolean by lazy { video?.getSupportedQualities(DynamicRange.SDR)?.contains(Quality.UHD) == true }
 
-    val hlg10Video: Boolean = try {
-        Recorder.getVideoCapabilities(info).supportedDynamicRanges.contains(DynamicRange.HLG_10_BIT)
-    } catch (_: Exception) {
-        false
-    }
+    val hlg10Video: Boolean by lazy { video?.supportedDynamicRanges?.contains(DynamicRange.HLG_10_BIT) == true }
 
     /** Tempo minimo tra due fotogrammi a questa risoluzione, 0 se il telefono non lo dichiara o non la offre. */
     fun minFrameNs(width: Int, height: Int): Long = try {
