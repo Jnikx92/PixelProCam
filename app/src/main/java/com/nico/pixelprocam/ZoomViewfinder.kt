@@ -419,10 +419,13 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
             try {
                 makeDummyCurrent()
                 latchOne(input)
+                // Durante uno zoom il tempo è quello dello schermo: un fotogramma che arriva a metà tra due aggiornamenti
+                // non deve far avanzare la corsa, o sul mirino i passi diventerebbero disuguali
                 val now = System.nanoTime()
+                val clock = if (isLoopRunning && now - vsyncNs in 0L..60_000_000L) vsyncNs else now
                 val moving = canFollow && compositor.ready && run {
-                    compositor.prepare(now)
-                    note(now)
+                    compositor.prepare(clock)
+                    note(clock)
                     compositor.known && (compositor.animating || !model.isIdle(now))
                 }
                 val direct = !moving || compositor.prepareRecording(input.ts)

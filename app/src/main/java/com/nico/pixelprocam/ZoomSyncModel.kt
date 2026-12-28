@@ -35,7 +35,9 @@ class ZoomSyncModel {
         private const val LATE_RESULTS_NS = 12_000_000.0
         private const val LENS_STEADY = 4
         private const val HISTORY = 48
+        private const val NEW_LENS_MARGIN = 0.33
         private const val RECORD_MARGIN_NS = 10_000_000.0
+        private const val RECORD_AHEAD_NS = 20_000_000L
 
         // I campioni UI vengono riletti con ~1 vsync di ritardo: elimina il tremolio tra thread UI e thread GL
         private const val RESAMPLE_DELAY_NS = 8_500_000L
@@ -77,6 +79,10 @@ class ZoomSyncModel {
         /** Punto di arrivo del movimento in corso, e secondi che mancano (0 = fermo). */
         var targetLog = 0.0
         var remainingS = 0.0
+        /** True se si sta andando a un punto preciso (tocco su un pulsante); false con il dito, che può cambiare idea. */
+        var toTarget = false
+        /** Velocità dello zoom mostrato, in ln al secondo. */
+        var velocity = 0.0
         /** False finché non sono arrivati i dati della fotocamera: il fotogramma va mostrato così com'è. */
         var known = false
     }
@@ -320,8 +326,9 @@ class ZoomSyncModel {
      * fotogrammi disponibili in memoria video, in qualsiasi ordine.
      */
     fun plan(nowNs: Long, ts: LongArray, arrivedNs: LongArray, count: Int, out: Plan): Plan = synchronized(lock) {
+        // Il tempo non torna mai indietro, anche se chi chiama alterna l'ora esatta e quella dell'ultimo aggiornamento
         val dt = if (lastVsyncNs == 0L) 0.0 else ((nowNs - lastVsyncNs) / 1e9).coerceIn(0.0, 0.050)
-        lastVsyncNs = nowNs
+        lastVsyncNs = max(lastVsyncNs, nowNs)
         if (slotLog.size < count) slotLog = DoubleArray(count)
 
         val patience = if (resultDelayNs > LATE_RESULTS_NS && ramp == null && nowNs - lastWantChangeNs > STEADY_NS) 0L else RESULT_WAIT_NS
@@ -363,10 +370,11 @@ class ZoomSyncModel {
         }
         if (pick < 0) return@synchronized neutral(out, last, ts)
 
-        val h = shownCount % HISTORY
-        shownTs[h] = nowNs
-        shownPast[h] = shown
-        shownCount++
+        if (shownCount == 0 || nowNs > shownTs[(shownCount - 1) % HISTORY]) {
+            shownTs[shownCount % HISTORY] = nowNs
+            shownCount++
+        }
+        shownPast[(shownCount - 1) % HISTORY] = shown
 
         lastShownTs = ts[pick]
         lastScaleLog = max(0.0, shown - slotLog[pick])
@@ -376,6 +384,8 @@ class ZoomSyncModel {
         val r = ramp
         out.targetLog = r?.to ?: if (abs(residual) > 0.02) lastWant - biasLog else shown
         out.remainingS = if (r != null) max(0.02, r.seconds - rampClock) else if (abs(residual) > 0.02) 0.20 else 0.0
+        out.toTarget = r != null
+        out.velocity = shownVelocity
         out.known = true
         out
     }
@@ -388,7 +398,15 @@ class ZoomSyncModel {
         if (shownCount == 0) return@synchronized Double.NaN
         val t = ts + (pipelineNs - RECORD_MARGIN_NS).toLong()
         val last = (shownCount - 1) % HISTORY
-        if (t >= shownTs[last]) return@synchronized shownPast[last]
+        if (t >= shownTs[last]) {
+            // Tra un aggiornamento dello schermo e il successivo lo zoom prosegue alla velocità che ha
+            val p = (shownCount - 2) % HISTORY
+            if (shownCount < 2 || shownTs[last] - shownTs[p] > 40_000_000L) return@synchronized shownPast[last]
+            val f = min(t - shownTs[last], RECORD_AHEAD_NS).toDouble() / (shownTs[last] - shownTs[p])
+            val next = shownPast[last] + (shownPast[last] - shownPast[p]) * f
+            val end = ramp?.to ?: return@synchronized next
+            return@synchronized next.coerceIn(min(shownPast[last], end), max(shownPast[last], end))
+        }
         for (k in shownCount - 1 downTo max(0, shownCount - HISTORY) + 1) {
             val i = k % HISTORY
             val p = (k - 1) % HISTORY
@@ -430,8 +448,11 @@ class ZoomSyncModel {
         val velocity = ((wantLog[a] - wantLog[b]) / span).coerceIn(-9.0, 9.0)
         if (velocity >= -0.05) return@synchronized desired
         val leadS = max(latencyNs, frameIntervalNs * 2.4).coerceIn(MIN_LATENCY_NS, MAX_LATENCY_NS) / 1e9 * 1.15
-        val lead = max(velocity * leadS, -0.85)
-        (desired * exp(lead)).toFloat()
+        var ask = ln(desired.toDouble()) + max(velocity * leadS, -0.85)
+        // Appena si passa alla lente più larga conviene che inquadri un po' di più del necessario: con quel margine lo
+        // spostamento tra le due lenti può rientrare piano, invece che tutto in un colpo
+        for (start in lensStarts) if (ask < start && ask > start - NEW_LENS_MARGIN) ask = start - NEW_LENS_MARGIN
+        exp(ask).toFloat()
     }
 
     private fun pushWant(v: Double, timeNs: Long) {
@@ -573,6 +594,8 @@ class ZoomSyncModel {
         out.frameLog = out.shownLog
         out.targetLog = out.shownLog
         out.remainingS = 0.0
+        out.toTarget = false
+        out.velocity = 0.0
         out.known = false
         return out
     }

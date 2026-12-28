@@ -28,7 +28,7 @@ Comprende la 6.10 e la 6.11, uscite lo stesso giorno. Versione di sola revisione
 
 ### Controlli automatici
 
-- A ogni APK: 42 test sulle regole di fps, risoluzione, esposizione, fusione, EXIF e zoom fluido con i ritardi misurati sul Pixel (`app/src/test`).
+- A ogni APK: 43 test sulle regole di fps, risoluzione, esposizione, fusione, EXIF e zoom fluido con i ritardi misurati sul Pixel (`app/src/test`).
 - A ogni AAB: identità, versione, firma e librerie a 16 KB (`collaudo/controlla_aab.py`).
 - A richiesta, da Actions → "Collaudo su telefoni emulati": 49 prove dall'esterno (`collaudo/collaudo.py`) e 14 dall'interno per RAW, massima risoluzione, zoom oltre 15× e mirino con una fotocamera finta (`app/src/androidTest`).
 
