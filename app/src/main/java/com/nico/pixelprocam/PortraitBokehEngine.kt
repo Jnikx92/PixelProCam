@@ -32,7 +32,8 @@ import kotlin.math.sqrt
  *    sul piano nitido prima di applicare il bokeh (mai più soggetto principale sfocato!).
  * 3. Taratura ottica realistica per focale (1x grandangolo morbido e graduale su pavimento/sfondo,
  *    2x 50mm bilanciato, 5x teleobiettivo compresso con supporto oggetti traforati via Defocus Ottico).
- * 4. Bokeh DSLR 48-tap IGN in luce lineare con guardia occlusione 3D e compositing riga per riga (zero OOM).
+ * 4. Bokeh DSLR 48-tap IGN in luce lineare con guardia occlusione 3D e compositing a fasce su più core.
+ * 5. Contorno del soggetto a piena risoluzione (MatteRefiner): capelli e bordi non passano più dalla maschera piccola.
  */
 class PortraitBokehEngine {
 
@@ -236,6 +237,7 @@ class PortraitBokehEngine {
         val smallBmp = Bitmap.createScaledBitmap(bitmap, mw, mh, true)
 
         val depthResult: PortraitDepthMapEngine.DepthMapResult
+        val subjectMask: FloatArray
         val subjectType: SubjectType
         val subjectCoverage: Float
         val effectiveRadiusFrac: Float
@@ -421,6 +423,8 @@ class PortraitBokehEngine {
                 }
             }
 
+            subjectMask = rawSubjectMask
+
             // 3. Genera la Mappa di Profondità 3D Continua Z(x, y) calibrata sulla focale (1x / 2x / 5x)
             depthResult = PortraitDepthMapEngine.buildContinuous3DDepthMap(
                 rawSubjectMask = rawSubjectMask,
@@ -467,7 +471,17 @@ class PortraitBokehEngine {
             }
         }
 
-        // 4. Rendering Bokeh ottico circolare 48-tap IGN in LUCE LINEARE guidato dalla mappa 3D Z(x, y)
+        // 4. Contorno a piena risoluzione: solo quando è la rete a riconoscere il soggetto. Le maschere ricavate dalla
+        //    sfocatura ottica non hanno un bordo preciso da inseguire e restano come sono.
+        val source = BurstFusion.PixelSource { top, rows, out -> bitmap.getPixels(out, 0, fullW, 0, top, fullW, rows) }
+        val matte = if (subjectType == SubjectType.PERSON || subjectType == SubjectType.NEURAL_OBJECT) {
+            MatteRefiner.build(fullW, fullH, source, subjectMask, mw, mh)
+        } else {
+            null
+        }
+        val layers = splitDepthLayers(depthResult, matte, mw, mh, isPerson = subjectType == SubjectType.PERSON)
+
+        // 5. Sfondo sfocato in LUCE LINEARE (disco a 48 campioni) guidato dalla mappa 3D Z(x, y)
         val blurScale = min(1f, 840f / max(fullW, fullH).toFloat())
         val bw = (fullW * blurScale).roundToInt().coerceIn(96, fullW)
         val bh = (fullH * blurScale).roundToInt().coerceIn(96, fullH)
@@ -478,6 +492,7 @@ class PortraitBokehEngine {
         }
 
         val bgBlurredPixels: IntArray
+        val nearBackground: IntArray?
         try {
             val blurPixels = IntArray(bw * bh)
             blurSrcBmp.getPixels(blurPixels, 0, bw, 0, 0, bw, bh)
@@ -485,195 +500,42 @@ class PortraitBokehEngine {
                 pixels = blurPixels,
                 bw = bw,
                 bh = bh,
-                depthMap = depthResult.depthMap,
-                occluderMask = depthResult.occluderMask,
+                depthMap = layers.background,
+                occluderMask = layers.occluder,
                 mw = mw,
                 mh = mh,
                 radiusFraction = effectiveRadiusFrac,
                 bloomBoost = effectiveBloom
             )
+            nearBackground = matte?.let { localBackground(blurPixels, it.alphaMap(bw, bh), bgBlurredPixels, bw, bh) }
         } finally {
             if (blurSrcBmp !== bitmap && !blurSrcBmp.isRecycled) {
                 blurSrcBmp.recycle()
             }
         }
 
-        // 5. Compositing continuo a piena risoluzione con buffer scorrevole 3 righe (solo ~48 KB RAM, zero OOM!):
-        //    applica una micro-nitidezza selettiva (Unsharp Mask anti-rumore) SOLO sul soggetto nitido (Z <= 0.12)
-        //    per esaltare singoli capelli, orecchini e trama dei tessuti senza mai toccare lo sfondo sfocato.
-        val depthMap = depthResult.depthMap
-        var prevRow = IntArray(fullW)
-        var currRow = IntArray(fullW)
-        var nextRow = IntArray(fullW)
-        val outRow = IntArray(fullW)
-        val mapMaskX = FloatArray(fullW)
-        val mapBlurX = FloatArray(fullW)
-        val mMaxX = (mw - 1).toFloat()
-        val mMaxY = (mh - 1).toFloat()
-        val bMaxX = (bw - 1).toFloat()
-        val bMaxY = (bh - 1).toFloat()
-        val invW = 1f / max(1, fullW - 1).toFloat()
-        val invH = 1f / max(1, fullH - 1).toFloat()
-        for (x in 0 until fullW) {
-            val u = x * invW
-            mapMaskX[x] = u * mMaxX
-            mapBlurX[x] = u * bMaxX
-        }
-
-        val fgPopGain = when {
-            isFrontCamera -> 0.024f
-            zoomRatio >= 3.0f -> 0.028f
-            else -> 0.022f
-        }
-        val fgSharpAmount = when {
-            isFrontCamera -> 0.44f
-            zoomRatio >= 3.0f -> 0.46f
-            else -> 0.38f
-        }
-        val fgSharpDeadzone = if (isFrontCamera) 2.2f else 2.6f
-
-        bitmap.getPixels(currRow, 0, fullW, 0, 0, fullW, 1)
-        System.arraycopy(currRow, 0, prevRow, 0, fullW)
-        if (fullH > 1) {
-            bitmap.getPixels(nextRow, 0, fullW, 0, 1, fullW, 1)
-        } else {
-            System.arraycopy(currRow, 0, nextRow, 0, fullW)
-        }
-
-        fun pxLumaFast(px: Int): Float {
-            return 0.299f * ((px shr 16) and 0xFF) +
-                0.587f * ((px shr 8) and 0xFF) +
-                0.114f * (px and 0xFF)
-        }
-
-        for (y in 0 until fullH) {
-            val v = y * invH
-            val fyM = v * mMaxY
-            val my0 = fyM.toInt().coerceIn(0, mh - 1)
-            val my1 = (my0 + 1).coerceAtMost(mh - 1)
-            val wyM = fyM - my0
-            val mRow0 = my0 * mw
-            val mRow1 = my1 * mw
-
-            val fyB = v * bMaxY
-            val by0 = fyB.toInt().coerceIn(0, bh - 1)
-            val by1 = (by0 + 1).coerceAtMost(bh - 1)
-            val wyB = fyB - by0
-            val bRow0 = by0 * bw
-            val bRow1 = by1 * bw
-
-            val dyCenter = (v - 0.5f) * 2f
-
-            for (x in 0 until fullW) {
-                val fxM = mapMaskX[x]
-                val mx0 = fxM.toInt().coerceIn(0, mw - 1)
-                val mx1 = (mx0 + 1).coerceAtMost(mw - 1)
-                val wxM = fxM - mx0
-
-                val z00 = depthMap[mRow0 + mx0]
-                val z10 = depthMap[mRow0 + mx1]
-                val z01 = depthMap[mRow1 + mx0]
-                val z11 = depthMap[mRow1 + mx1]
-                val zTop = z00 + (z10 - z00) * wxM
-                val zBot = z01 + (z11 - z01) * wxM
-                val z = (zTop + (zBot - zTop) * wyM).coerceIn(0f, 1f)
-
-                val fgPx = currRow[x]
-                val fgA = fgPx ushr 24
-                var fgR = ((fgPx shr 16) and 0xFF).toFloat()
-                var fgG = ((fgPx shr 8) and 0xFF).toFloat()
-                var fgB = (fgPx and 0xFF).toFloat()
-
-                // Micro-nitidezza selettiva anti-rumore (Unsharp Mask 3x3) SOLO sul soggetto nitido (Z <= 0.12)
-                if (z <= 0.12f) {
-                    val sharpFade = (1f - z / 0.12f).coerceIn(0f, 1f)
-                    val xL = if (x > 0) x - 1 else 0
-                    val xR = if (x + 1 < fullW) x + 1 else fullW - 1
-                    val cL = pxLumaFast(fgPx)
-                    val avgL = (
-                        pxLumaFast(prevRow[xL]) + pxLumaFast(prevRow[x]) * 2f + pxLumaFast(prevRow[xR]) +
-                        pxLumaFast(currRow[xL]) * 2f + cL * 4f + pxLumaFast(currRow[xR]) * 2f +
-                        pxLumaFast(nextRow[xL]) + pxLumaFast(nextRow[x]) * 2f + pxLumaFast(nextRow[xR])
-                    ) * 0.0625f
-                    val detail = cL - avgL
-                    val absDetail = abs(detail)
-                    // Deadzone anti-rumore adattiva: la pelle liscia non si granula, occhi/capelli/tessuti diventano incisivi!
-                    if (absDetail > fgSharpDeadzone) {
-                        val gated = (absDetail - fgSharpDeadzone) * (if (detail >= 0f) 1f else -1f)
-                        val boost = (gated * fgSharpAmount * sharpFade).coerceIn(-16f, 16f)
-                        fgR = (fgR + boost).coerceIn(0f, 255f)
-                        fgG = (fgG + boost).coerceIn(0f, 255f)
-                        fgB = (fgB + boost).coerceIn(0f, 255f)
-                    }
-                    if (z <= 0.065f) {
-                        val outR = (fgR + ((fgR - 128f) * fgPopGain)).roundToInt().coerceIn(0, 255)
-                        val outG = (fgG + ((fgG - 128f) * fgPopGain)).roundToInt().coerceIn(0, 255)
-                        val outB = (fgB + ((fgB - 128f) * fgPopGain)).roundToInt().coerceIn(0, 255)
-                        outRow[x] = (fgA shl 24) or (outR shl 16) or (outG shl 8) or outB
-                        continue
-                    }
-                }
-
-                val tBlur = ((z - 0.065f) / 0.175f).coerceIn(0f, 1f)
-                val blurBlend = tBlur * tBlur * (3f - 2f * tBlur)
-                val sharpBlend = 1f - blurBlend
-
-                val fxB = mapBlurX[x]
-                val bx0 = fxB.toInt().coerceIn(0, bw - 1)
-                val bx1 = (bx0 + 1).coerceAtMost(bw - 1)
-                val wxB = fxB - bx0
-
-                val p00 = bgBlurredPixels[bRow0 + bx0]
-                val p10 = bgBlurredPixels[bRow0 + bx1]
-                val p01 = bgBlurredPixels[bRow1 + bx0]
-                val p11 = bgBlurredPixels[bRow1 + bx1]
-
-                val w00 = (1f - wxB) * (1f - wyB)
-                val w10 = wxB * (1f - wyB)
-                val w01 = (1f - wxB) * wyB
-                val w11 = wxB * wyB
-
-                var bgR = ((p00 shr 16) and 0xFF) * w00 +
-                    ((p10 shr 16) and 0xFF) * w10 +
-                    ((p01 shr 16) and 0xFF) * w01 +
-                    ((p11 shr 16) and 0xFF) * w11
-                var bgG = ((p00 shr 8) and 0xFF) * w00 +
-                    ((p10 shr 8) and 0xFF) * w10 +
-                    ((p01 shr 8) and 0xFF) * w01 +
-                    ((p11 shr 8) and 0xFF) * w11
-                var bgB = (p00 and 0xFF) * w00 +
-                    (p10 and 0xFF) * w10 +
-                    (p01 and 0xFF) * w01 +
-                    (p11 and 0xFF) * w11
-
-                if (z > 0.35f) {
-                    val dxCenter = (x * invW - 0.5f) * 2f
-                    val r2 = (dxCenter * dxCenter + dyCenter * dyCenter).coerceIn(0f, 2f)
-                    val vigStrength = ((z - 0.35f) / 0.65f).coerceIn(0f, 1f)
-                    val bgVignette = (1f - 0.028f * r2 * vigStrength).coerceIn(0.93f, 1f)
-                    bgR *= bgVignette
-                    bgG *= bgVignette
-                    bgB *= bgVignette
-                }
-
-                val outR = (fgR * sharpBlend + bgR * blurBlend).roundToInt().coerceIn(0, 255)
-                val outG = (fgG * sharpBlend + bgG * blurBlend).roundToInt().coerceIn(0, 255)
-                val outB = (fgB * sharpBlend + bgB * blurBlend).roundToInt().coerceIn(0, 255)
-                outRow[x] = (fgA shl 24) or (outR shl 16) or (outG shl 8) or outB
-            }
-            bitmap.setPixels(outRow, 0, fullW, 0, y, fullW, 1)
-
-            // Avanza finestra scorrevole 3 righe (rotazione riferimenti, zero allocazioni!)
-            val recycleRow = prevRow
-            prevRow = currRow
-            currRow = nextRow
-            nextRow = recycleRow
-            if (y + 2 < fullH) {
-                bitmap.getPixels(nextRow, 0, fullW, 0, y + 2, fullW, 1)
-            } else {
-                System.arraycopy(currRow, 0, nextRow, 0, fullW)
-            }
-        }
+        composite(
+            bitmap = bitmap,
+            layers = layers,
+            mw = mw,
+            mh = mh,
+            matte = matte,
+            blurred = bgBlurredPixels,
+            nearBackground = nearBackground,
+            bw = bw,
+            bh = bh,
+            popGain = when {
+                isFrontCamera -> 0.024f
+                zoomRatio >= 3.0f -> 0.028f
+                else -> 0.022f
+            },
+            sharpAmount = when {
+                isFrontCamera -> 0.44f
+                zoomRatio >= 3.0f -> 0.46f
+                else -> 0.38f
+            },
+            sharpDeadzone = if (isFrontCamera) 2.2f else 2.6f
+        )
 
         return BokehResult(
             applied = true,
@@ -683,6 +545,253 @@ class PortraitBokehEngine {
             usedDepthMap = true
         )
     }
+
+    /** Profondità separate per soggetto e sfondo: lungo il contorno non si mescolano più. */
+    private class DepthLayers(val background: FloatArray, val subject: FloatArray, val occluder: FloatArray)
+
+    private fun splitDepthLayers(
+        depth: PortraitDepthMapEngine.DepthMapResult, matte: MatteRefiner?, mw: Int, mh: Int, isPerson: Boolean
+    ): DepthLayers {
+        val z = depth.depthMap
+        if (matte == null) return DepthLayers(z, z, depth.occluderMask)
+        val n = mw * mh
+        val alpha = matte.alphaMap(mw, mh)
+        val scratch = FloatArray(n)
+
+        // Profondità dello sfondo prolungata sotto il bordo del soggetto. La media pesa di più i valori alti, così non
+        // si trascina dietro la fascia intermedia che la vecchia maschera morbida lasciava attorno alla sagoma.
+        fun spread(radius: Int): Pair<FloatArray, FloatArray> {
+            val num = FloatArray(n) { val w = (1f - alpha[it]) * (1f - alpha[it]) * (z[it] + 0.02f); w * z[it] }
+            val den = FloatArray(n) { val w = (1f - alpha[it]) * (1f - alpha[it]) * (z[it] + 0.02f); w }
+            PortraitDepthMapEngine.boxFilterInPlace(num, scratch, mw, mh, radius)
+            PortraitDepthMapEngine.boxFilterInPlace(den, scratch, mw, mh, radius)
+            return num to den
+        }
+        val (nearNum, nearDen) = spread(6)
+        val (farNum, farDen) = spread(22)
+        val background = FloatArray(n) { i ->
+            val extended = when {
+                nearDen[i] > 0.004f -> nearNum[i] / nearDen[i]
+                farDen[i] > 0.0005f -> farNum[i] / farDen[i]
+                else -> 0.6f
+            }
+            val k = (alpha[i] * 8f).coerceIn(0f, 1f)
+            (z[i] + (extended - z[i]) * k).coerceIn(0f, 1f)
+        }
+        val subject = if (isPerson) FloatArray(n) else FloatArray(n) { if (alpha[it] > 0.85f) z[it] else 0f }
+        // Anche i ciuffi semitrasparenti vanno esclusi dallo sfondo sfocato, o attorno alla testa resta un alone scuro
+        val occluder = FloatArray(n) { max(depth.occluderMask[it], min(1f, alpha[it] * 1.7f)) }
+        return DepthLayers(background, subject, occluder)
+    }
+
+    /** Colore dello sfondo appena fuori dal soggetto: serve a toglierlo da sotto i capelli semitrasparenti. */
+    private fun localBackground(pixels: IntArray, alpha: FloatArray, blurred: IntArray, bw: Int, bh: Int): IntArray {
+        val n = bw * bh
+        val weight = FloatArray(n) { (1f - alpha[it]) * (1f - alpha[it]) }
+        val r = FloatArray(n) { ((pixels[it] shr 16) and 0xFF) * weight[it] }
+        val g = FloatArray(n) { ((pixels[it] shr 8) and 0xFF) * weight[it] }
+        val b = FloatArray(n) { (pixels[it] and 0xFF) * weight[it] }
+        PhotoWorkers.each(listOf(r, g, b, weight)) { a ->
+            PortraitDepthMapEngine.boxFilterInPlace(a, FloatArray(n), bw, bh, 2)
+        }
+        return IntArray(n) { i ->
+            val inv = 1f / (weight[i] + 0.03f)
+            val p = blurred[i]
+            val nr = ((r[i] + 0.03f * ((p shr 16) and 0xFF)) * inv).roundToInt().coerceIn(0, 255)
+            val ng = ((g[i] + 0.03f * ((p shr 8) and 0xFF)) * inv).roundToInt().coerceIn(0, 255)
+            val nb = ((b[i] + 0.03f * (p and 0xFF)) * inv).roundToInt().coerceIn(0, 255)
+            (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
+        }
+    }
+
+    /**
+     * Unisce soggetto nitido e sfondo sfocato a piena risoluzione, a fasce su più core (pochi MB di memoria).
+     * Sul soggetto a fuoco applica anche una micro-nitidezza che ignora la grana.
+     */
+    private fun composite(
+        bitmap: Bitmap, layers: DepthLayers, mw: Int, mh: Int, matte: MatteRefiner?,
+        blurred: IntArray, nearBackground: IntArray?, bw: Int, bh: Int,
+        popGain: Float, sharpAmount: Float, sharpDeadzone: Float
+    ) {
+        val fullW = bitmap.width
+        val fullH = bitmap.height
+        val bandRows = 64
+        // Ogni fascia legge anche una riga sopra e una sotto: si salvano prima che i vicini le riscrivano
+        val bands = (fullH + bandRows - 1) / bandRows
+        val above = Array(bands) { i ->
+            IntArray(fullW).also { bitmap.getPixels(it, 0, fullW, 0, max(0, i * bandRows - 1), fullW, 1) }
+        }
+        val below = Array(bands) { i ->
+            IntArray(fullW).also { bitmap.getPixels(it, 0, fullW, 0, min(fullH - 1, (i + 1) * bandRows), fullW, 1) }
+        }
+        val invW = 1f / max(1, fullW - 1).toFloat()
+        val invH = 1f / max(1, fullH - 1).toFloat()
+
+        PhotoWorkers.rows(fullH, bandRows) { top, rows ->
+            val band = top / bandRows
+            // Riga 0 = quella sopra la fascia, ultima = quella sotto
+            val pixels = IntArray((rows + 2) * fullW)
+            System.arraycopy(above[band], 0, pixels, 0, fullW)
+            bitmap.getPixels(pixels, fullW, fullW, 0, top, fullW, rows)
+            System.arraycopy(below[band], 0, pixels, (rows + 1) * fullW, fullW)
+            val out = IntArray(rows * fullW)
+            val alphaRow = FloatArray(fullW)
+
+            for (row in 0 until rows) {
+                val y = top + row
+                val v = y * invH
+                val fyM = v * (mh - 1)
+                val my0 = fyM.toInt().coerceIn(0, mh - 1)
+                val my1 = (my0 + 1).coerceAtMost(mh - 1)
+                val wyM = fyM - my0
+                val mRow0 = my0 * mw
+                val mRow1 = my1 * mw
+                val fyB = v * (bh - 1)
+                val by0 = fyB.toInt().coerceIn(0, bh - 1)
+                val by1 = (by0 + 1).coerceAtMost(bh - 1)
+                val wyB = fyB - by0
+                val bRow0 = by0 * bw
+                val bRow1 = by1 * bw
+                val dyCenter = (v - 0.5f) * 2f
+                val center = (row + 1) * fullW
+                matte?.alphaRow(pixels, center, y, fullW, fullH, alphaRow)
+
+                for (x in 0 until fullW) {
+                    val u = x * invW
+                    val fxM = u * (mw - 1)
+                    val mx0 = fxM.toInt().coerceIn(0, mw - 1)
+                    val mx1 = (mx0 + 1).coerceAtMost(mw - 1)
+                    val wxM = fxM - mx0
+                    val a = alphaRow[x]
+                    val zBack = if (a >= 1f) {
+                        0f
+                    } else {
+                        val z = layers.background
+                        val up = z[mRow0 + mx0] + (z[mRow0 + mx1] - z[mRow0 + mx0]) * wxM
+                        val down = z[mRow1 + mx0] + (z[mRow1 + mx1] - z[mRow1 + mx0]) * wxM
+                        (up + (down - up) * wyM).coerceIn(0f, 1f)
+                    }
+                    val zSubject = if (a <= 0f) {
+                        0f
+                    } else {
+                        val z = layers.subject
+                        val up = z[mRow0 + mx0] + (z[mRow0 + mx1] - z[mRow0 + mx0]) * wxM
+                        val down = z[mRow1 + mx0] + (z[mRow1 + mx1] - z[mRow1 + mx0]) * wxM
+                        (up + (down - up) * wyM).coerceIn(0f, 1f)
+                    }
+
+                    val i = center + x
+                    val px = pixels[i]
+                    var r = ((px shr 16) and 0xFF).toFloat()
+                    var g = ((px shr 8) and 0xFF).toFloat()
+                    var b = (px and 0xFF).toFloat()
+
+                    // Quanto questo pixel è a fuoco (1 = piano nitido)
+                    val focus = a * (1f - zSubject / 0.12f).coerceIn(0f, 1f) +
+                        (1f - a) * (1f - zBack / 0.12f).coerceIn(0f, 1f)
+                    if (focus > 0f) {
+                        val xl = if (x > 0) -1 else 0
+                        val xr = if (x + 1 < fullW) 1 else 0
+                        val luma = lumaOf(px)
+                        val soft = (
+                            lumaOf(pixels[i - fullW + xl]) + lumaOf(pixels[i - fullW]) * 2f + lumaOf(pixels[i - fullW + xr]) +
+                            lumaOf(pixels[i + xl]) * 2f + luma * 4f + lumaOf(pixels[i + xr]) * 2f +
+                            lumaOf(pixels[i + fullW + xl]) + lumaOf(pixels[i + fullW]) * 2f + lumaOf(pixels[i + fullW + xr])
+                        ) * 0.0625f
+                        val detail = luma - soft
+                        // Zona morta: la pelle liscia non si granula, occhi, capelli e tessuti diventano incisivi
+                        val gated = if (detail > sharpDeadzone) {
+                            detail - sharpDeadzone
+                        } else if (detail < -sharpDeadzone) {
+                            detail + sharpDeadzone
+                        } else {
+                            0f
+                        }
+                        val boost = (gated * sharpAmount * focus).coerceIn(-16f, 16f)
+                        val pop = popGain * ((focus - 0.40f) / 0.20f).coerceIn(0f, 1f)
+                        r = (r + boost + (r - 128f) * pop).coerceIn(0f, 255f)
+                        g = (g + boost + (g - 128f) * pop).coerceIn(0f, 255f)
+                        b = (b + boost + (b - 128f) * pop).coerceIn(0f, 255f)
+                    }
+
+                    val blurBack = blurAmount(zBack)
+                    val blurSubject = blurAmount(zSubject)
+                    val total = a * blurSubject + (1f - a) * blurBack
+                    if (total <= 0.002f) {
+                        out[row * fullW + x] = pack(px, r, g, b)
+                        continue
+                    }
+
+                    val fxB = u * (bw - 1)
+                    val bx0 = fxB.toInt().coerceIn(0, bw - 1)
+                    val bx1 = (bx0 + 1).coerceAtMost(bw - 1)
+                    val wxB = fxB - bx0
+                    val w00 = (1f - wxB) * (1f - wyB)
+                    val w10 = wxB * (1f - wyB)
+                    val w01 = (1f - wxB) * wyB
+                    val w11 = wxB * wyB
+                    val p00 = blurred[bRow0 + bx0]
+                    val p10 = blurred[bRow0 + bx1]
+                    val p01 = blurred[bRow1 + bx0]
+                    val p11 = blurred[bRow1 + bx1]
+                    var bgR = ((p00 shr 16) and 0xFF) * w00 + ((p10 shr 16) and 0xFF) * w10 +
+                        ((p01 shr 16) and 0xFF) * w01 + ((p11 shr 16) and 0xFF) * w11
+                    var bgG = ((p00 shr 8) and 0xFF) * w00 + ((p10 shr 8) and 0xFF) * w10 +
+                        ((p01 shr 8) and 0xFF) * w01 + ((p11 shr 8) and 0xFF) * w11
+                    var bgB = (p00 and 0xFF) * w00 + (p10 and 0xFF) * w10 + (p01 and 0xFF) * w01 + (p11 and 0xFF) * w11
+                    if (zBack > 0.35f) {
+                        val dxCenter = (u - 0.5f) * 2f
+                        val r2 = (dxCenter * dxCenter + dyCenter * dyCenter).coerceIn(0f, 2f)
+                        val strength = ((zBack - 0.35f) / 0.65f).coerceIn(0f, 1f)
+                        val vignette = (1f - 0.028f * r2 * strength).coerceIn(0.93f, 1f)
+                        bgR *= vignette
+                        bgG *= vignette
+                        bgB *= vignette
+                    }
+
+                    if (a <= 0f || a >= 1f || nearBackground == null) {
+                        r += (bgR - r) * total
+                        g += (bgG - g) * total
+                        b += (bgB - b) * total
+                    } else {
+                        // Pixel misto (capelli, bordo): si separa la parte del soggetto da quella dello sfondo che ci
+                        // traspare dentro, e si sfoca solo la seconda
+                        val q00 = nearBackground[bRow0 + bx0]
+                        val q10 = nearBackground[bRow0 + bx1]
+                        val q01 = nearBackground[bRow1 + bx0]
+                        val q11 = nearBackground[bRow1 + bx1]
+                        val nR = ((q00 shr 16) and 0xFF) * w00 + ((q10 shr 16) and 0xFF) * w10 +
+                            ((q01 shr 16) and 0xFF) * w01 + ((q11 shr 16) and 0xFF) * w11
+                        val nG = ((q00 shr 8) and 0xFF) * w00 + ((q10 shr 8) and 0xFF) * w10 +
+                            ((q01 shr 8) and 0xFF) * w01 + ((q11 shr 8) and 0xFF) * w11
+                        val nB = (q00 and 0xFF) * w00 + (q10 and 0xFF) * w10 + (q01 and 0xFF) * w01 + (q11 and 0xFF) * w11
+                        val rest = 1f - a
+                        val cap = 255f * a
+                        val sR = (r - rest * nR).coerceIn(0f, cap)
+                        val sG = (g - rest * nG).coerceIn(0f, cap)
+                        val sB = (b - rest * nB).coerceIn(0f, cap)
+                        r = sR + (r - sR) * (1f - blurBack) + rest * bgR * blurBack
+                        g = sG + (g - sG) * (1f - blurBack) + rest * bgG * blurBack
+                        b = sB + (b - sB) * (1f - blurBack) + rest * bgB * blurBack
+                    }
+                    out[row * fullW + x] = pack(px, r, g, b)
+                }
+            }
+            bitmap.setPixels(out, 0, fullW, 0, top, fullW, rows)
+        }
+    }
+
+    private fun blurAmount(z: Float): Float {
+        val t = ((z - 0.065f) / 0.175f).coerceIn(0f, 1f)
+        return t * t * (3f - 2f * t)
+    }
+
+    private fun lumaOf(px: Int): Float =
+        0.299f * ((px shr 16) and 0xFF) + 0.587f * ((px shr 8) and 0xFF) + 0.114f * (px and 0xFF)
+
+    private fun pack(original: Int, r: Float, g: Float, b: Float): Int =
+        (original and (0xFF shl 24)) or (r.roundToInt().coerceIn(0, 255) shl 16) or
+            (g.roundToInt().coerceIn(0, 255) shl 8) or b.roundToInt().coerceIn(0, 255)
 
     /**
      * Scarta i falsi positivi di SelfieSegmenter sui bordi (es. tovaglie o tende color pesca/incarnato
@@ -1378,7 +1487,7 @@ class PortraitBokehEngine {
         val maxX = bw - 1
         val maxY = bh - 1
 
-        for (y in 0 until bh) {
+        PhotoWorkers.rows(bh, 24) { first, count -> for (y in first until first + count) {
             val rowOff = y * bw
             for (x in 0 until bw) {
                 val idx = rowOff + x
@@ -1434,7 +1543,7 @@ class PortraitBokehEngine {
                     out[idx] = pixels[idx]
                 }
             }
-        }
+        } }
         return out
     }
 }
