@@ -72,8 +72,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { api: 34, nome: a34 }
-          - { api: '37.2', nome: a37 }
+          - { api: '37.2', nome: a37-nuova }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
