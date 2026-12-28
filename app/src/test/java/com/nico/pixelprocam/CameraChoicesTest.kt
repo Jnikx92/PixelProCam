@@ -38,6 +38,13 @@ class CameraChoicesTest {
     }
 
     @Test
+    fun `dove i 24 fps mancano si registra a 30 e lo si dice`() {
+        assertEquals(30, CameraChoices.videoFps(front30, 24, ns30))
+        assertEquals("24-30 non basta: la fotocamera starebbe a 30", 30, CameraChoices.videoFps(listOf(Fps(24, 30), Fps(30, 30)), 24, ns30))
+        assertEquals("nessun dato: come scelto", 24, CameraChoices.videoFps(emptyList(), 24, 0L))
+    }
+
+    @Test
     fun `alcuni telefoni dichiarano 59 al posto di 60`() {
         val odd = listOf(Fps(30, 30), Fps(59, 59))
         assertEquals(60, CameraChoices.videoFps(odd, 60, 16_900_000L))
@@ -69,7 +76,11 @@ class CameraChoicesTest {
                 }
                 CameraChoices.nightVideoRange(ranges, want)?.let { assertTrue(it in ranges) }
                 val fps = CameraChoices.videoFps(ranges, want, rnd.nextInt(60_000_000).toLong())
-                assertTrue("$fps oltre $want", fps <= want)
+                val held = CameraChoices.VIDEO_FPS.filter { CameraChoices.sensorHolds(ranges, it) }
+                // Si sale oltre il valore voluto solo se la fotocamera non ne ha uno più basso
+                assertTrue("$fps oltre $want", fps <= maxOf(want, held.minOrNull() ?: 30))
+                val certain = CameraChoices.videoFps(ranges, want, 0L)
+                if (held.isNotEmpty()) assertNotNull("$certain fps senza intervallo in $ranges", CameraChoices.videoRange(ranges, certain))
             }
         }
     }
