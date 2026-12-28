@@ -44,6 +44,8 @@ class BurstCapture(
     private val done = CountDownLatch(1)
     private var startedMs = 0L
     private var finished = false
+    /** La Notturna si fa finire: interromperla a metà darebbe una foto molto peggiore. */
+    val canInterrupt: Boolean = plan.toneBoost < 1f
     private var afterwards: (() -> Unit)? = null
 
     /** Da chiamare subito dopo takePicture() della foto principale: CameraX accoda la richiesta. */
@@ -104,10 +106,13 @@ class BurstCapture(
         if (finished) action() else afterwards = action
     }
 
-    /** Scatti raccolti; aspetta la fine della raffica. Mai dal thread principale. */
-    fun await(): List<ByteArray> {
+    /**
+     * Consegna gli scatti raccolti, aspettando la fine della raffica. Mai dal thread principale.
+     * Qui non ne resta copia: ogni foto pesa una decina di MB e chi la riceve la butta appena usata.
+     */
+    fun await(): MutableList<ByteArray> {
         done.await(plan.budgetMs + 4_000L, TimeUnit.MILLISECONDS)
-        return synchronized(shots) { shots.toList() }
+        return synchronized(shots) { ArrayList(shots).also { shots.clear() } }
     }
 }
 

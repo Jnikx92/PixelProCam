@@ -647,6 +647,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var needsRebindOnResume: Boolean = false
     // Fusione multi-scatto (BurstShots + BurstFusion) e registro tempi per la diagnostica
     private var burstFusionEnabled: Boolean = true
+    private var activeBurst: BurstCapture? = null
     private val shotLog = ShotLog()
     @Volatile private var lastAfState: Int = CaptureResult.CONTROL_AF_STATE_INACTIVE
     @Volatile private var lastAeState: Int = CaptureResult.CONTROL_AE_STATE_INACTIVE
@@ -2929,6 +2930,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             toggleVideoRecording()
         } else {
             haptics.shutter(shutterView)
+            // Un secondo tocco mentre si raccolgono gli scatti extra vince: ci si tiene quelli già presi
+            activeBurst?.let { if (it.canInterrupt) it.cancel() }
             if (isCapturing) return
             if (timerSeconds > 0) {
                 startTimerAndCapture()
@@ -10358,10 +10361,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     val queued = pendingPhotoJobs.incrementAndGet()
                     val shutterFreed = externalCaptureAction == null && queued < 3
                     if (shutterFreed) {
+                        activeBurst = burst
                         if (burst == null) {
                             isCapturing = false
                         } else {
                             burst.whenFinished {
+                                activeBurst = null
                                 isCapturing = false
                                 showStatus("Fusione in corso • puoi già muoverti")
                             }
@@ -10371,7 +10376,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     runPhotoJob {
                     try {
                     val savedUri = outputFileResults.savedUri
-                    val extraShots = burst?.await().orEmpty()
+                    val extraShots = burst?.await() ?: mutableListOf()
                     var portraitResult: PortraitBokehEngine.BokehResult? = null
                     if (savedUri != null) {
                         // Applica ritaglio super-zoom, sfocato Ritratto 3D, miglioramento notturno OIS, dettaglio adattivo tele, stile colore e/o Ombre+
@@ -10449,6 +10454,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
                 override fun onError(exception: ImageCaptureException) {
                     burst?.cancel()
+                    activeBurst = null
                     endAutoNightShot()
                     isCapturing = false
                     showStatus("Errore scatto: ${exception.message}")
@@ -10550,10 +10556,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val nightAllowed = nightSightQuickMode != NightSightQuickMode.OFF
         val veryDark = nightAllowed && isVeryDark()
         return when {
-            veryDark -> BurstPlan(5, 2_600L, 0.40f, 1f, sharpen, "buio")
-            nightAllowed && grain >= 1000f -> BurstPlan(4, 1_900L, 0f, 0.8f, sharpen, "poca luce")
-            nightAllowed && grain >= 480f -> BurstPlan(3, 1_400L, 0f, 0.5f, sharpen, "interno")
-            magnified >= 1.4f -> BurstPlan(4, 1_400L, 0f, 0f, sharpen, "zoom")
+            veryDark -> BurstPlan(5, 2_400L, 0.40f, 1f, sharpen, "buio")
+            nightAllowed && grain >= 1000f -> BurstPlan(4, 1_700L, 0f, 0.8f, sharpen, "poca luce")
+            nightAllowed && grain >= 480f -> BurstPlan(3, 1_200L, 0f, 0.5f, sharpen, "interno")
+            magnified >= 1.4f -> BurstPlan(4, 1_100L, 0f, 0f, sharpen, "zoom")
             else -> null
         }
     }
@@ -10747,7 +10753,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         applyNightFallbackBoost: Boolean = false,
         applyAdaptiveStillDetail: Boolean = false,
         usedVendorExtension: Boolean = false,
-        burstShots: List<ByteArray> = emptyList(),
+        burstShots: MutableList<ByteArray> = mutableListOf(),
         burstPlan: BurstPlan? = null,
         shot: ShotLog.Shot? = null
     ): PortraitBokehEngine.BokehResult? {
@@ -10759,11 +10765,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             // Con più scatti a disposizione fa da riferimento il meno mosso
             val sharpest = if (burstShots.isNotEmpty()) BurstMerger.sharpestIndex(originalJpeg, burstShots) else 0
             val sourceJpeg = if (sharpest == 0) originalJpeg else burstShots[sharpest - 1]
-            val otherJpegs = if (sharpest == 0) {
-                burstShots
-            } else {
-                listOf(originalJpeg) + burstShots.filterIndexed { i, _ -> i != sharpest - 1 }
-            }
+            val otherJpegs = ArrayList(burstShots)
+            if (sharpest != 0) otherJpegs[sharpest - 1] = originalJpeg
+            burstShots.clear()
             val exifTagsToKeep = arrayOf(
                 ExifInterface.TAG_MAKE,
                 ExifInterface.TAG_MODEL,
@@ -10858,7 +10862,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 val outcome = BurstMerger.merge(decoded, otherJpegs, usedRegion, burstPlan)
                 fused = outcome != null
                 shot?.fusion = if (outcome == null) {
-                    "fusione non eseguita (memoria), scatti ${otherJpegs.size + 1}"
+                    "fusione non eseguita, scatti ${otherJpegs.size + 1}"
                 } else {
                     String.format(
                         Locale.US, "fusione %s: %d di %d scatti, rif. %d, rumore %.1f, %d ms",
@@ -10866,6 +10870,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     )
                 }
             }
+            otherJpegs.clear()
 
             var finalGainmap: Gainmap? = null
             var rotatedGainmapContents: Bitmap? = null
@@ -11087,7 +11092,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 } catch (_: Exception) {
                 }
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
+            // Anche a memoria finita: il file originale non è stato toccato e l'app resta aperta
         }
         return portraitResult
     }

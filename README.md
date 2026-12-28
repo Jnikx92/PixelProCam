@@ -1,3 +1,22 @@
+## Novità v6.09
+
+**Da provare sul telefono: tutto compila, ma niente di questa versione è stato ancora verificato su un Pixel vero.**
+
+- **CameraX 1.7.0** (era 1.4.1): dalla 1.6 usa CameraPipe, lo stesso motore interno della Fotocamera Pixel. Aggiornati anche Android Gradle Plugin, Gradle, Kotlin e API 36.
+- **Scatto immediato**: prima di ogni foto CameraX rifaceva fuoco ed esposizione, aspettando fino a un secondo. Ora scatta subito e aspetta solo se il fuoco si sta ancora muovendo.
+- **Fusione multi-scatto** (`BurstFusion`): con poca luce, in Notturna senza Night Sight di Google e con lo zoom digitale raccoglie 3-6 scatti extra, li allinea e li media. Chi si muove viene riconosciuto e non lascia fantasmi. Un secondo tocco interrompe la raccolta e scatta subito.
+- **Curva notturna locale** (`NightToneMap`): apre le ombre zona per zona, lampade e insegne restano com'erano.
+- **Ritratto** (`MatteRefiner`): contorno del soggetto a piena risoluzione, capelli compresi, senza alone attorno alla testa. Calcolo su più core.
+- **Foto sempre a piena risoluzione** anche con il mirino a 60 fps: CameraX poteva sceglierne una più piccola.
+- **Notturna automatica** guidata dall'indicatore di Android 16, quando il telefono lo espone.
+- **Avviso Macro** quando il soggetto è troppo vicino per la lente principale.
+- **Diagnostica**: il rapporto ora elenca tempi e impostazioni degli ultimi 24 scatti.
+- Impostazioni: nuova riga "Fusione multi-scatto".
+
+### Compilazione
+
+I sorgenti stanno nel repository (niente più zip). A ogni modifica GitHub compila `GcamPro Prova`, che si installa accanto alla versione ufficiale: si scarica da Releases, voce "prova".
+
 ## Novità v6.08 (`versionCode = 122`)
 - **Zoom sincronizzato nel mirino Foto (`ZoomSyncModel.kt`, `ZoomSyncPreviewEffect.kt`, `MainActivity.kt`):**
   - Ogni fotogramma viene scalato in GPU in base allo zoom reale con cui è stato esposto (`CONTROL_ZOOM_RATIO` + `SENSOR_TIMESTAMP`), alla frequenza del display: il mirino segue il dito anche quando il sensore scende a 15-30 fps.
