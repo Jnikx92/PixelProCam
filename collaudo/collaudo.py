@@ -238,6 +238,8 @@ class Phone:
     def grant(self):
         for p in ("CAMERA", "RECORD_AUDIO"):
             self.sh(f"pm grant {self.pkg} android.permission.{p}")
+            # Su Android 10 un rifiuto resta scritto anche qui, e "pm grant" da solo non lo toglie
+            self.sh(f"appops set {self.pkg} {p} allow")
 
     def focused(self):
         w = self.sh("dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'")
@@ -406,7 +408,7 @@ def fmt(i):
 
 
 def max_jpeg(p, facing="back"):
-    """La più grande foto JPEG dichiarata dalla fotocamera (MP), letta dal sistema."""
+    """La più grande foto JPEG 4:3 dichiarata dalla fotocamera (MP), letta dal sistema."""
     best = 0.0
     d = p.camera_state()
     for block in re.split(r"== Camera HAL device|== Camera device", d):
@@ -420,7 +422,7 @@ def max_jpeg(p, facing="back"):
             continue
         for row in re.finditer(r"\[(\d+) (\d+) (\d+) (OUTPUT|INPUT)", m.group(1)):
             fm, w, h, k = int(row.group(1)), int(row.group(2)), int(row.group(3)), row.group(4)
-            if fm == 33 and k == "OUTPUT":
+            if fm == 33 and k == "OUTPUT" and abs(max(w, h) / min(w, h) - 4 / 3) < 0.05:
                 best = max(best, w * h / 1e6)
     return best
 
@@ -718,9 +720,10 @@ def t_pro_exposure(p):
     iso_req = r.get("sensor.sensitivity", "?")
     exp_req = r.get("sensor.exposureTime", "?")
     ae = r.get("control.aeMode", "?")
-    p.check_live("mirino con ISO e tempo manuali")
+    # Con i valori a mano la scena può risultare tutta bianca: conta che l'immagine ci sia
+    p.check_live("mirino con ISO e tempo manuali", flat=True)
     row = p.shoot()[0]
-    i = good_photo(p, row)
+    i = good_photo(p, row, flat=True)
     want = re.search(r"\d+", iso_txt)
     msg = f"impostati {iso_txt} e {sh_txt}; richiesta: aeMode={ae}, ISO={iso_req}, tempo={exp_req}; foto {fmt(i)}"
     if r and ae not in ("OFF", "?"):
@@ -1249,7 +1252,7 @@ def t_denied(p):
     p.tap("btnGrantPermission", settle=2.5)
     opened = "ettings" in p.sh("dumpsys activity activities | grep -E 'ResumedActivity' | head -2")
     p.snap("dopo_due_rifiuti")
-    p.sh(f"pm grant {p.pkg} android.permission.CAMERA")
+    p.sh(f"pm grant {p.pkg} android.permission.CAMERA; appops set {p.pkg} CAMERA allow")
     p.start(3)
     p.vf = None
     msg = p.check_live("dopo aver concesso il permesso", 12)

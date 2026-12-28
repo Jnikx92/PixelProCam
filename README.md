@@ -1,16 +1,26 @@
-## Novità v6.10 (`versionCode = 124`)
+## Novità v6.11 (`versionCode = 125`)
 
-Versione di sola revisione: niente funzioni nuove, ma i difetti trovati rileggendo tutto il codice della fotocamera e provandolo su telefoni emulati (vedi `collaudo/`).
+Comprende la 6.10 (`versionCode = 124`), più la correzione dei 24 fps. Versione di sola revisione: niente funzioni nuove, ma i difetti trovati rileggendo tutto il codice della fotocamera e usando l'app su telefoni emulati con Android 10, 14, 16 e 17.
 
-- **Mirino nero**: se dopo l'aggancio non arrivano immagini, l'app riprova da sola con la configurazione più semplice; se la fotocamera è occupata o spenta lo dice. Il mirino torna anche dopo una foto chiesta da un'altra app (WhatsApp) e dopo essere usciti a più di 15×.
+- **Cursori manuali**: con ISO, Tempo, Luce o Fuoco aperti, i pulsanti zoom nascosti prendevano i tocchi al posto del cursore. Trascinandolo dal centro cambiava lo zoom e il pannello si chiudeva.
+- **Mirino nero**: se dopo l'avvio non arrivano immagini, l'app riprova da sola con la configurazione più semplice; se la fotocamera è occupata o spenta lo dice. Il mirino torna anche dopo una foto chiesta da un'altra app (WhatsApp) e dopo essere usciti a più di 15×.
 - **ISO, tempo e flash**: con uno solo dei due valori manuale l'altro si calcola, così mirino, foto, RAW, 50 MP e zoom oltre 15× hanno la stessa luce. Bianco e fuoco manuali non spengono più il flash; con ISO o tempo manuali il flash va in pausa invece di far aspettare 5 secondi.
-- **60 fps solo se veri** (`CameraFacts`, `CameraChoices`): fps, stabilizzazione, H.265, fuoco e bianco si chiedono solo se la fotocamera in uso li dichiara. Risoluzione, megapixel e fps scritti sullo schermo sono quelli reali. L'8K è disattivato: il motore video si ferma a 4K e prima registrava in 4K chiamandolo 8K.
+- **60 e 24 fps solo se veri** (`CameraFacts`, `CameraChoices`): fps, stabilizzazione, H.265, fuoco e bianco si chiedono solo se la fotocamera in uso li dichiara. Risoluzione, megapixel e fps scritti sullo schermo sono quelli reali. L'8K è disattivato: il motore video si ferma a 4K e prima registrava in 4K chiamandolo 8K.
 - **RAW e 50 MP**: niente più attese a vuoto, file vuoti in galleria o app chiusa per memoria esaurita. Il DNG usa i dati della lente che ha scattato. Se il RAW non riesce si salva comunque il JPEG.
-- **Video**: uscendo dall'app oltre 15× il filmato si tiene; stop e nuovo avvio ravvicinati non bloccano più la registrazione; il cambio tema non la interrompe.
+- **Video**: stop e nuovo avvio ravvicinati non chiudono più l'app; uscendo oltre 15× il filmato si tiene; il cambio tema non interrompe la registrazione.
+- **Autoscatto**: uscire dall'app durante il conto alla rovescia non blocca più l'otturatore, e dopo un autoscatto il video rapido riparte.
 - **Fusione multi-scatto**: su trame ripetute (tende, mattoni, ringhiere) gli scatti extra venivano scartati quasi tutti, ora si allineano.
-- **Altri telefoni**: foto a piena risoluzione anche dove la misura è 4096×3072 (prima scendevano a 8 MP), telefoni con una sola fotocamera, antisfarfallio secondo il paese.
-- **Uso**: il gesto Indietro chiude i pannelli e non l'app; dopo due rifiuti del permesso il pulsante apre le Impostazioni; l'autoscatto interrotto non blocca più lo scatto.
-- **Controlli automatici**: 29 test a ogni APK, controllo statico Android, collaudo su telefoni emulati, verifica dell'AAB per Google Play.
+- **Foto dritte** anche girando il telefono da un lato orizzontale all'altro.
+- **Altri telefoni**: foto a piena risoluzione anche dove la misura è 4096×3072 (prima scendevano a 8 MP), telefoni con una sola fotocamera o senza comandi manuali, antisfarfallio secondo il paese.
+- **Uso**: il gesto Indietro chiude i pannelli e non l'app; dopo due rifiuti del permesso il pulsante apre le Impostazioni.
+
+### Controlli automatici
+
+- A ogni APK: 30 test sulle regole di fps, risoluzione, esposizione, fusione ed EXIF (`app/src/test`).
+- A ogni AAB: identità, versione, firma e librerie a 16 KB (`collaudo/controlla_aab.py`).
+- A richiesta, da Actions → "Collaudo su telefoni emulati": 48 prove dall'esterno (`collaudo/collaudo.py`) e 10 dall'interno per RAW, massima risoluzione e zoom oltre 15× (`app/src/androidTest`).
+
+Colori, nitidezza, fluidità, estensioni Google, 50 MP e zoom ottico si possono giudicare solo su un telefono vero.
 
 ## Novità v6.09
 

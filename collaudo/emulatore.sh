@@ -1,7 +1,17 @@
 #!/usr/bin/env bash
-# Crea e avvia un telefono Android emulato. Uso: emulatore.sh API [profilo] [fotocamera posteriore] [variante immagine]
+# Prepara la macchina di GitHub, poi crea e avvia un telefono Android emulato.
+# Uso: emulatore.sh API [profilo] [fotocamera posteriore] [variante immagine]
 set -euo pipefail
 API="$1"; PROFILE="${2:-pixel_7_pro}"; CAM="${3:-emulated}"; TAG="${4:-google_apis}"
+if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+  # Accesso alla virtualizzazione, strumenti per le prove e spazio su disco (Android 17 da solo occupa molti GB)
+  echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+  sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
+  (sudo timeout 150 apt-get install -y -qq ffmpeg || (sudo timeout 90 apt-get update -qq; sudo timeout 200 apt-get install -y -qq ffmpeg)) >/dev/null 2>&1 || true
+  pip install --quiet numpy pillow --break-system-packages || pip install --quiet numpy pillow
+  sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/powershell /usr/local/lib/android/sdk/ndk /usr/share/swift /opt/hostedtoolcache/CodeQL
+  echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+fi
 BIN="$ANDROID_HOME/cmdline-tools/latest/bin"
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
 export ANDROID_AVD_HOME="$HOME/.android/avd"

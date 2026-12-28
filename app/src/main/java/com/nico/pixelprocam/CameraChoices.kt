@@ -32,19 +32,21 @@ object CameraChoices {
     fun streamReaches(minFrameNs: Long, fps: Int): Boolean =
         minFrameNs <= 0L || minFrameNs <= 1_050_000_000L / fps
 
-    /** True se l'esposizione automatica può arrivare a [fps]. Alcuni telefoni dichiarano 58 o 59 al posto di 60. */
-    fun sensorReaches(ranges: Collection<Fps>, fps: Int): Boolean =
-        ranges.isEmpty() && fps <= 30 || ranges.any { it.high >= fps - fps / 30 }
+    /**
+     * True se la fotocamera può restare ferma a [fps]: ci vuole un intervallo dichiarato che finisca proprio lì. Alcuni
+     * telefoni scrivono 58 o 59 al posto di 60.
+     */
+    fun sensorHolds(ranges: Collection<Fps>, fps: Int): Boolean = ranges.any { it.high in (fps - fps / 30)..fps }
 
     /**
      * La frequenza video più vicina a quella voluta che sensore e risoluzione reggono davvero insieme.
-     * Meglio 30 fps veri che 60 promessi: una richiesta impossibile su alcuni telefoni lascia il mirino nero.
+     * Meglio 30 fps veri che 60 promessi: una richiesta impossibile su alcuni telefoni lascia il mirino nero. Per lo stesso
+     * motivo i 24 fps, dove mancano, diventano 30.
      */
-    fun videoFps(ranges: Collection<Fps>, want: Int, minFrameNs: Long): Int =
-        VIDEO_FPS.sortedDescending()
-            .filter { it <= want }
-            .firstOrNull { sensorReaches(ranges, it) && streamReaches(minFrameNs, it) }
-            ?: minOf(want, 30)
+    fun videoFps(ranges: Collection<Fps>, want: Int, minFrameNs: Long): Int {
+        val possible = VIDEO_FPS.filter { sensorHolds(ranges, it) && streamReaches(minFrameNs, it) }
+        return possible.filter { it <= want }.maxOrNull() ?: possible.minOrNull() ?: minOf(want, 30)
+    }
 
     /**
      * L'intervallo da chiedere per un video a [fps]: sempre uno di quelli dichiarati, il più stretto possibile.
