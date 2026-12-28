@@ -7,46 +7,85 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Logica dello zoom a latenza compensata (Kotlin puro, nessuna dipendenza Android: si può provare anche su PC).
+ * Logica dello zoom del mirino (Kotlin puro, nessuna dipendenza Android: si prova anche senza telefono).
  *
- * Problema: tra la richiesta di zoom e il primo fotogramma a schermo con quello zoom passano circa 100 ms, e in
- * penombra il mirino scende a 15-30 fps. Il dito va avanti e l'immagine insegue a scatti.
+ * Problema: tra la richiesta di zoom e il primo fotogramma ripreso con quello zoom passano 150-260 ms, di più quando
+ * si deve accendere un'altra lente. Mostrando i fotogrammi come arrivano, il mirino sta fermo e poi salta.
  *
- * Soluzione: ogni CaptureResult dice con quale zoom ESATTO è stato esposto ogni fotogramma, con lo stesso timestamp
- * del SurfaceTexture. A ogni vsync del display il fotogramma viene scalato in GPU di (zoom desiderato / zoom reale):
- * il mirino segue il dito alla frequenza del display anche se il sensore va a 15 fps, e appena la fotocamera
- * raggiunge il valore richiesto la scala torna da sola a 1.
+ * Soluzione: ogni CaptureResult dice con quale zoom ESATTO è stato ripreso ogni fotogramma. A ogni aggiornamento dello
+ * schermo si decide quale zoom mostrare, su una curva continua, e si ingrandisce il fotogramma più adatto quanto serve:
+ * - non si mostra mai un campo più largo di quello ripreso (bordi neri): se il campo largo non c'è ancora si aspetta e
+ *   poi si parte piano, invece di saltarci sopra;
+ * - i fotogrammi già più stretti del dovuto restano in coda finché la curva non li raggiunge;
+ * - tra due fotogrammi validi vince il più recente, a meno che non sia molto più sgranato.
  */
 class ZoomSyncModel {
 
     companion object {
         private const val FRAME_RING = 48
         private const val WANT_RING = 12
-        private const val CMD_RING = 48
+        private const val CMD_RING = 64
 
         private const val MATCH_TOLERANCE_NS = 2_000_000L
         private const val STALE_RESULT_NS = 450_000_000L
         private const val MAX_PREDICT_NS = 140_000_000L
+        // Oltre questa attesa i dati di un fotogramma si stimano da quelli vicini. A zoom fermo non cambiano: se il
+        // telefono li manda sempre in ritardo non si trattiene il mirino per aspettarli
+        private const val RESULT_WAIT_NS = 55_000_000L
+        private const val LATE_RESULTS_NS = 12_000_000.0
+        private const val LENS_STEADY = 4
+        private const val HISTORY = 48
+        private const val RECORD_MARGIN_NS = 10_000_000.0
 
         // I campioni UI vengono riletti con ~1 vsync di ritardo: elimina il tremolio tra thread UI e thread GL
         private const val RESAMPLE_DELAY_NS = 8_500_000L
         private const val SAMPLE_GAP_NS = 40_000_000L
         private const val SAMPLE_STEP_NS = 16_600_000L
 
-        private const val CATCH_UP_TAU_S = 0.050
+        private const val CATCH_UP_RATE = 19.0      // 1/s, molla senza rimbalzo
         private const val BIAS_TAU_S = 0.150
         private const val STEADY_NS = 350_000_000L
-        private const val MAX_SCALE_LOG = 1.45 // ~4,2x
+        // Appena aperta la fotocamera i primi fotogrammi possono avere lo zoom di prima: niente animazione
+        private const val OPENING_NS = 500_000_000L
 
-        private const val DEFAULT_LATENCY_NS = 105_000_000.0
+        // Freno della transizione: rallenta quando sta per finire il campo già ripreso o l'immagine è troppo sgranata
+        private const val BRAKE_S = 0.055
+        private const val PACE_MARGIN_S = 0.035
+        private const val RESTART_S = 0.070
+        private const val MAX_SPEED = 9.0           // ln/s: oltre è un salto di valore, non un movimento
+        private const val SOFT_UPSCALE = 1.45       // ~4,3x
+        private const val UPSCALE_RANGE = 1.0
+
+        private const val FIT_TOLERANCE = 0.0015
+        private const val FREE_UPSCALE = 0.25       // fino a 1,28x la perdita di dettaglio non si nota
+        private const val UPSCALE_COST_MS = 230.0   // quanto può essere più vecchio un fotogramma per ogni 2,7x in meno
+
+        // Dal comando all'immagine più ampia pronta da mostrare: stessa lente, oppure lente da accendere
+        private const val DEFAULT_WIDE_NS = 170_000_000.0
+        private const val DEFAULT_WIDE_LENS_NS = 250_000_000.0
+        private const val DEFAULT_LATENCY_NS = 150_000_000.0
         private const val MIN_LATENCY_NS = 45_000_000.0
-        private const val MAX_LATENCY_NS = 300_000_000.0
+        private const val MAX_LATENCY_NS = 320_000_000.0
+    }
+
+    /** Cosa disegnare in questo istante. */
+    class Plan {
+        /** Posizione, nell'elenco passato a [plan], del fotogramma da mostrare (-1 = nessuno). */
+        var index = -1
+        var shownLog = 0.0
+        var frameLog = 0.0
+        /** Punto di arrivo del movimento in corso, e secondi che mancano (0 = fermo). */
+        var targetLog = 0.0
+        var remainingS = 0.0
+        /** False finché non sono arrivati i dati della fotocamera: il fotogramma va mostrato così com'è. */
+        var known = false
     }
 
     private val lock = Any()
 
     private val frameTs = LongArray(FRAME_RING)
     private val frameLog = DoubleArray(FRAME_RING)
+    private val frameLens = arrayOfNulls<String>(FRAME_RING)
     private var frameCount = 0
 
     private val wantTs = LongArray(WANT_RING)
@@ -57,33 +96,95 @@ class ZoomSyncModel {
     private val cmdLog = DoubleArray(CMD_RING)
     private var cmdCount = 0
 
-    private var residualLog = 0.0
+    private var slotLog = DoubleArray(12)
+
+    private var ramp: ZoomRamp? = null
+    private var rampClock = 0.0
+    private var rampRate = 1.0
+    private var wideMissing = false
+    private var wideNs = DEFAULT_WIDE_NS
+    private var wideLensNs = DEFAULT_WIDE_LENS_NS
+    /** Zoom (ln) a cui il telefono passa alla lente successiva, in ordine crescente. */
+    @Volatile var lensStarts = DoubleArray(0)
+
+    private var shown = Double.NaN
+    private var shownVelocity = 0.0
+    private var residual = 0.0
+    private var residualVelocity = 0.0
+    private var lastWant = Double.NaN
     private var biasLog = 0.0
     private var lastVsyncNs = 0L
     private var lastScaleLog = 0.0
+    private var lastShownTs = 0L
+    private var hasWaiting = false
     private var lastWantChangeNs = 0L
-    private var frameIntervalNs = 16_700_000.0
+    private var frameIntervalNs = 33_300_000.0
     private var latencyNs = DEFAULT_LATENCY_NS
     private var lastLatchedTs = 0L
+    private var lastLatchedNs = 0L
+    private var pipelineNs = 80_000_000.0
+
+    // Che zoom si è mostrato negli ultimi istanti: serve al filmato, che ha un orologio suo
+    private val shownTs = LongArray(HISTORY)
+    private val shownPast = DoubleArray(HISTORY)
+    private var shownCount = 0
+    private var latencyPending = false
+    private var resultDelayNs = 0.0
+    private var startedNs = 0L
 
     /** Da chiamare a ogni nuovo bind: la latenza misurata resta valida, il resto riparte pulito. */
     fun reset() = synchronized(lock) {
         frameCount = 0
         wantCount = 0
         cmdCount = 0
-        residualLog = 0.0
+        ramp = null
+        shown = Double.NaN
+        shownVelocity = 0.0
+        residual = 0.0
+        residualVelocity = 0.0
+        lastWant = Double.NaN
         biasLog = 0.0
         lastVsyncNs = 0L
         lastScaleLog = 0.0
+        lastShownTs = 0L
+        hasWaiting = false
         lastWantChangeNs = 0L
         lastLatchedTs = 0L
+        latencyPending = false
+        startedNs = 0L
+        shownCount = 0
     }
 
-    /** Zoom che l'utente deve vedere in questo istante (thread UI, a ogni frame dell'animazione o del pinch). */
+    /** La fotocamera si è riaperta: gli orari dei fotogrammi di prima non valgono più, lo zoom desiderato sì. */
+    fun onNewSession() = synchronized(lock) {
+        frameCount = 0
+        ramp = null
+        shown = Double.NaN
+        shownVelocity = 0.0
+        residual = 0.0
+        residualVelocity = 0.0
+        lastWant = Double.NaN
+        biasLog = 0.0
+        lastScaleLog = 0.0
+        lastShownTs = 0L
+        hasWaiting = false
+        lastLatchedTs = 0L
+        latencyPending = false
+        startedNs = 0L
+        shownCount = 0
+    }
+
+    /** Zoom che l'utente deve vedere in questo istante (thread UI, a ogni passo di pinch e slider). */
     fun onDesiredZoom(zoom: Float, timeNs: Long) {
         if (zoom <= 0f) return
         val v = ln(zoom.toDouble())
         synchronized(lock) {
+            ramp?.let {
+                // La conferma del punto di arrivo non interrompe la transizione in corso
+                if (abs(it.to - v) < 0.002) return
+                ramp = null
+                carryOver(v)
+            }
             if (wantCount > 0) {
                 val last = (wantCount - 1) % WANT_RING
                 if (abs(wantLog[last] - v) < 1e-5) return
@@ -95,12 +196,39 @@ class ZoomSyncModel {
             } else {
                 lastWantChangeNs = timeNs
             }
-            val i = wantCount % WANT_RING
-            wantTs[i] = timeNs
-            wantLog[i] = v
-            wantCount++
+            pushWant(v, timeNs)
         }
     }
+
+    /** Transizione verso [zoom] in [seconds]: riparte da ciò che si vede adesso, alla velocità che c'è adesso. */
+    fun startRamp(zoom: Float, seconds: Double, nowNs: Long) {
+        if (zoom <= 0f || seconds <= 0.0) return
+        val target = ln(zoom.toDouble())
+        synchronized(lock) {
+            val from = when {
+                !shown.isNaN() -> shown
+                wantCount > 0 -> wantLog[(wantCount - 1) % WANT_RING]
+                else -> target
+            }
+            // Il valore da seguire a transizione finita è già quello di arrivo
+            wantCount = 0
+            pushWant(target, nowNs)
+            lastWant = target
+            lastWantChangeNs = nowNs
+            residual = 0.0
+            residualVelocity = 0.0
+            biasLog = 0.0
+            ramp = if (abs(target - from) < 0.002) null else ZoomRamp(from, target, seconds, shownVelocity.coerceIn(-MAX_SPEED, MAX_SPEED))
+            rampClock = 0.0
+            rampRate = 1.0
+            wideMissing = false
+        }
+    }
+
+    fun isRamping(): Boolean = synchronized(lock) { ramp != null }
+
+    /** Zoom mostrato adesso, o [fallback] se il mirino non ha ancora disegnato nulla. */
+    fun shownZoom(fallback: Float): Float = synchronized(lock) { if (shown.isNaN()) fallback else exp(shown).toFloat() }
 
     /** Zoom appena inviato alla fotocamera: serve solo a misurare la latenza reale di questo telefono. */
     fun onCameraCommand(zoom: Float, timeNs: Long) {
@@ -113,8 +241,8 @@ class ZoomSyncModel {
         }
     }
 
-    /** Zoom reale con cui è stato esposto un fotogramma (thread Camera2). */
-    fun onFrameResult(sensorTimestampNs: Long, zoom: Float) {
+    /** Zoom reale e lente con cui è stato ripreso un fotogramma (thread Camera2). */
+    fun onFrameResult(sensorTimestampNs: Long, zoom: Float, lens: String? = null, nowNs: Long = 0L) {
         if (zoom <= 0f) return
         synchronized(lock) {
             if (frameCount > 0) {
@@ -126,69 +254,159 @@ class ZoomSyncModel {
             val i = frameCount % FRAME_RING
             frameTs[i] = sensorTimestampNs
             frameLog[i] = ln(zoom.toDouble())
+            frameLens[i] = lens
             frameCount++
+            // Su alcuni telefoni i dati arrivano dopo l'immagine
+            if (latencyPending && abs(sensorTimestampNs - lastLatchedTs) <= MATCH_TOLERANCE_NS) {
+                if (nowNs > 0L) resultDelayNs += ((nowNs - lastLatchedNs).toDouble().coerceIn(0.0, 1e8) - resultDelayNs) * 0.1
+                measureLatency(i)
+            }
         }
+    }
+
+    /** True quando sono arrivati i dati di quel fotogramma. */
+    fun isResolved(ts: Long): Boolean = synchronized(lock) { exactIndex(ts) >= 0 }
+
+    /** Lente che ha ripreso il fotogramma, o null se non si sa. */
+    fun lensOf(ts: Long): String? = synchronized(lock) {
+        val i = exactIndex(ts)
+        if (i >= 0) frameLens[i] else null
+    }
+
+    fun zoomLogOf(ts: Long): Double = synchronized(lock) {
+        val i = exactIndex(ts)
+        if (i >= 0) frameLog[i] else Double.NaN
     }
 
     /** Avvisa che la GPU ha appena agganciato un nuovo fotogramma: aggiorna la stima di latenza. */
     fun onFrameLatched(frameTimestampNs: Long, nowNs: Long) = synchronized(lock) {
         if (frameTimestampNs == lastLatchedTs) return@synchronized
         lastLatchedTs = frameTimestampNs
-        if (cmdCount < 2 || frameCount == 0) return@synchronized
-        val actual = exactZoomLog(frameTimestampNs) ?: return@synchronized
+        lastLatchedNs = nowNs
+        latencyPending = true
+        val delay = (nowNs - frameTimestampNs).toDouble()
+        if (delay in 1e6..4e8) pipelineNs += (delay - pipelineNs) * 0.06
+        val at = exactIndex(frameTimestampNs)
+        if (at >= 0) {
+            resultDelayNs *= 0.9
+            measureLatency(at)
+        }
+    }
+
+    private fun measureLatency(frame: Int) {
+        latencyPending = false
+        // Appena cambiata lente il ritardo comprende l'accensione della nuova: qui serve quello normale
+        if (cmdCount < 2 || frameCount < LENS_STEADY || frame != (frameCount - 1) % FRAME_RING) return
+        for (k in 2..LENS_STEADY) if (frameLens[(frameCount - k) % FRAME_RING] != frameLens[frame]) return
+        val actual = frameLog[frame]
         val oldest = max(1, cmdCount - CMD_RING + 1)
         var k = cmdCount - 1
         while (k >= oldest) {
             val i = k % CMD_RING
             val p = (k - 1) % CMD_RING
-            val moving = abs(cmdLog[i] - cmdLog[p]) > 0.004
-            if (moving && abs(cmdLog[i] - actual) < 0.004) {
-                val sample = (nowNs - cmdTs[i]).toDouble()
+            if (abs(cmdLog[i] - cmdLog[p]) > 0.004 && abs(cmdLog[i] - actual) < 0.004) {
+                val sample = (lastLatchedNs - cmdTs[i]).toDouble()
                 if (sample in 15_000_000.0..450_000_000.0) {
-                    latencyNs = (latencyNs + (sample - latencyNs) * 0.18).coerceIn(MIN_LATENCY_NS, MAX_LATENCY_NS)
+                    latencyNs = (latencyNs + (sample - latencyNs) * 0.15).coerceIn(MIN_LATENCY_NS, MAX_LATENCY_NS)
                 }
-                return@synchronized
+                return
             }
             k--
         }
     }
 
     /**
-     * Scala GPU da applicare al fotogramma [frameTimestampNs] nel vsync [vsyncNs].
-     * È sempre >= 1: sotto 1 mostrerebbe bordi neri, quindi in zoom indietro si aspetta il fotogramma più ampio
-     * e poi si recupera il ritardo in modo morbido.
+     * Decide zoom e fotogramma per l'aggiornamento dello schermo [nowNs]. [ts] e [arrivedNs] descrivono i primi [count]
+     * fotogrammi disponibili in memoria video, in qualsiasi ordine.
      */
-    fun resolveScale(frameTimestampNs: Long, vsyncNs: Long): Float = synchronized(lock) {
-        val dt = if (lastVsyncNs == 0L) 0.0 else ((vsyncNs - lastVsyncNs) / 1e9).coerceIn(0.0, 0.050)
-        lastVsyncNs = vsyncNs
-        if (wantCount == 0 || frameCount == 0) return@synchronized neutral()
+    fun plan(nowNs: Long, ts: LongArray, arrivedNs: LongArray, count: Int, out: Plan): Plan = synchronized(lock) {
+        val dt = if (lastVsyncNs == 0L) 0.0 else ((nowNs - lastVsyncNs) / 1e9).coerceIn(0.0, 0.050)
+        lastVsyncNs = nowNs
+        if (slotLog.size < count) slotLog = DoubleArray(count)
 
-        val newestTs = frameTs[(frameCount - 1) % FRAME_RING]
-        if (abs(frameTimestampNs - newestTs) > STALE_RESULT_NS) return@synchronized neutral()
-        val actual = zoomLogOfFrame(frameTimestampNs) ?: return@synchronized neutral()
-
-        val want = desiredLogAt(vsyncNs - RESAMPLE_DELAY_NS)
-        val steady = vsyncNs - lastWantChangeNs > STEADY_NS
-        if (steady && isFrameZoomSteady()) {
-            // A zoom fermo il mirino deve coincidere con la foto: riassorbe eventuali arrotondamenti dell'HAL
-            biasLog += ((want - actual) - biasLog) * (1.0 - exp(-dt / BIAS_TAU_S))
+        val patience = if (resultDelayNs > LATE_RESULTS_NS && ramp == null && nowNs - lastWantChangeNs > STEADY_NS) 0L else RESULT_WAIT_NS
+        var newest = -1
+        var wall = Double.POSITIVE_INFINITY
+        var last = -1
+        for (i in 0 until count) {
+            if (last < 0 || ts[i] > ts[last]) last = i
+            val v = if (ts[i] < lastShownTs) Double.NaN else resolve(ts[i], arrivedNs[i], nowNs, patience)
+            slotLog[i] = v
+            if (v.isNaN()) continue
+            wall = min(wall, v)
+            if (newest < 0 || ts[i] > ts[newest]) newest = i
         }
+        if (newest < 0 || wantCount == 0) return@synchronized neutral(out, last, ts)
+        if (startedNs == 0L) startedNs = nowNs
 
-        residualLog *= exp(-dt / CATCH_UP_TAU_S)
-        if (residualLog < 0.0006) residualLog = 0.0
-        var shown = want - biasLog + residualLog
-        if (actual > shown) {
-            residualLog = max(0.0, actual - (want - biasLog))
-            shown = actual
+        val before = shown
+        val moving = ramp?.let { advanceRamp(it, dt, wall, count, nowNs) } ?: false
+        if (!moving) followWant(nowNs, dt, wall)
+        shownVelocity = if (before.isNaN() || dt < 0.001) shownVelocity else (shown - before) / dt
+
+        var pick = -1
+        var cheapest = Double.POSITIVE_INFINITY
+        hasWaiting = false
+        for (i in 0 until count) {
+            val v = slotLog[i]
+            if (v.isNaN()) continue
+            if (v > shown + FIT_TOLERANCE) {
+                hasWaiting = true
+                continue
+            }
+            val age = (ts[newest] - ts[i]) / 1e6
+            val cost = age + UPSCALE_COST_MS * max(0.0, shown - v - FREE_UPSCALE)
+            if (cost < cheapest) {
+                cheapest = cost
+                pick = i
+            }
         }
-        lastScaleLog = (shown - actual).coerceIn(0.0, MAX_SCALE_LOG)
-        if (lastScaleLog < 0.0004) 1.0f else exp(lastScaleLog).toFloat()
+        if (pick < 0) return@synchronized neutral(out, last, ts)
+
+        val h = shownCount % HISTORY
+        shownTs[h] = nowNs
+        shownPast[h] = shown
+        shownCount++
+
+        lastShownTs = ts[pick]
+        lastScaleLog = max(0.0, shown - slotLog[pick])
+        out.index = pick
+        out.shownLog = shown
+        out.frameLog = if (lastScaleLog < 0.0004) shown else slotLog[pick]
+        val r = ramp
+        out.targetLog = r?.to ?: if (abs(residual) > 0.02) lastWant - biasLog else shown
+        out.remainingS = if (r != null) max(0.02, r.seconds - rampClock) else if (abs(residual) > 0.02) 0.20 else 0.0
+        out.known = true
+        out
+    }
+
+    /**
+     * Zoom da dare al fotogramma [ts] nel filmato. I fotogrammi arrivano con qualche millesimo di anticipo o ritardo:
+     * contando dal loro orario, e non da quando arrivano, nel video lo zoom avanza in modo regolare.
+     */
+    fun recordedLog(ts: Long): Double = synchronized(lock) {
+        if (shownCount == 0) return@synchronized Double.NaN
+        val t = ts + (pipelineNs - RECORD_MARGIN_NS).toLong()
+        val last = (shownCount - 1) % HISTORY
+        if (t >= shownTs[last]) return@synchronized shownPast[last]
+        for (k in shownCount - 1 downTo max(0, shownCount - HISTORY) + 1) {
+            val i = k % HISTORY
+            val p = (k - 1) % HISTORY
+            if (t >= shownTs[p]) {
+                val f = (t - shownTs[p]).toDouble() / max(1L, shownTs[i] - shownTs[p])
+                return@synchronized shownPast[p] + (shownPast[i] - shownPast[p]) * f.coerceIn(0.0, 1.0)
+            }
+        }
+        shownPast[last]
     }
 
     /** True quando non serve più ridisegnare a ogni vsync. */
     fun isIdle(nowNs: Long): Boolean = synchronized(lock) {
-        residualLog == 0.0 && lastScaleLog < 0.0008 && nowNs - lastWantChangeNs > STEADY_NS
+        ramp == null && residual == 0.0 && lastScaleLog < 0.0008 && !hasWaiting && nowNs - lastWantChangeNs > STEADY_NS
     }
+
+    /** Di quanto i dati di un fotogramma arrivano dopo la sua immagine, in media (millisecondi). */
+    fun resultDelayMs(): Float = synchronized(lock) { (resultDelayNs / 1e6).toFloat() }
 
     /** Latenza misurata richiesta -> schermo, in millisecondi. */
     fun latencyMs(): Float = synchronized(lock) {
@@ -216,10 +434,158 @@ class ZoomSyncModel {
         (desired * exp(lead)).toFloat()
     }
 
-    private fun neutral(): Float {
-        residualLog = 0.0
+    private fun pushWant(v: Double, timeNs: Long) {
+        val i = wantCount % WANT_RING
+        wantTs[i] = timeNs
+        wantLog[i] = v
+        wantCount++
+    }
+
+    /** Il mirino passa a seguire un nuovo valore: la distanza che resta si recupera con la molla, non con un salto. */
+    private fun carryOver(newWant: Double) {
+        if (shown.isNaN()) return
+        residual = shown - newWant
+        residualVelocity = shownVelocity.coerceIn(-MAX_SPEED, MAX_SPEED)
+        lastWant = newWant
+        // Il valore di partenza deve essere quello nuovo, non il punto di arrivo della transizione interrotta
+        wantCount = 0
+    }
+
+    /** Fa avanzare la transizione. Ritorna false se è finita proprio adesso. */
+    private fun advanceRamp(r: ZoomRamp, dt: Double, wall: Double, count: Int, nowNs: Long): Boolean {
+        val here = r.at(rampClock)
+        var goal = 1.0
+        if (r.zoomingIn) {
+            var best = Double.NEGATIVE_INFINITY
+            for (i in 0 until count) if (!slotLog[i].isNaN() && slotLog[i] <= here + FIT_TOLERANCE) best = max(best, slotLog[i])
+            val upscale = here - best
+            if (upscale > SOFT_UPSCALE) goal = (1.0 - (upscale - SOFT_UPSCALE) / UPSCALE_RANGE).coerceIn(0.25, 1.0)
+        } else if (wall > r.to + 0.004) {
+            wideMissing = true
+            val room = here - wall
+            // Lo spazio che resta deve bastare finché arriva il campo più largo: un passo costante, invece di una corsa e
+            // una fermata. Se il campo largo tarda, la velocità cala in proporzione allo spazio: una frenata morbida
+            val seconds = max(BRAKE_S, secondsToWide(r.to, nowNs) + PACE_MARGIN_S)
+            goal = if (rampClock == 0.0) (if (room > 0.02) 1.0 else 0.0)
+            else (room / max(1e-3, abs(r.velocityAt(rampClock)) * seconds)).coerceIn(0.0, 1.0)
+        } else if (wideMissing) {
+            wideMissing = false
+            learnWide(r.to, nowNs)
+        }
+        rampRate = when {
+            rampClock == 0.0 -> goal
+            goal > rampRate -> min(goal, rampRate + dt / RESTART_S)
+            else -> goal
+        }
+        var next = rampClock + dt * rampRate
+        if (!r.zoomingIn && wall > r.to + 0.004) {
+            // Un passo può coprire al massimo una parte di ciò che resta: il muro si sfiora, non si urta
+            var tries = 0
+            while (r.at(next) < wall + (here - wall) * 0.55 && next > rampClock + 1e-6 && tries++ < 6) next = rampClock + (next - rampClock) * 0.5
+        }
+        rampClock = next
+        shown = max(r.at(next), min(wall, max(r.from, r.to)))
+        if (next < r.seconds) return true
+        ramp = null
+        residual = 0.0
+        residualVelocity = 0.0
+        biasLog = 0.0
+        lastWant = r.to
+        lastWantChangeNs = nowNs
+        return shown == r.to
+    }
+
+    /** Quando è stato chiesto alla fotocamera, senza più ripensamenti, un campo largo almeno quanto [log]. 0 = non ancora. */
+    private fun askedAt(log: Double): Long {
+        var since = 0L
+        for (k in cmdCount - 1 downTo max(0, cmdCount - CMD_RING)) {
+            if (cmdLog[k % CMD_RING] > log + 0.01) break
+            since = cmdTs[k % CMD_RING]
+        }
+        return since
+    }
+
+    private fun changesLens(to: Double): Boolean {
+        val from = frameLog[(frameCount - 1) % FRAME_RING]
+        return lensStarts.any { it > to + 0.003 && (it <= from + 0.003 || it <= shown + 0.003) }
+    }
+
+    /** Secondi che mancano, di solito, all'immagine larga fino a [to]. */
+    private fun secondsToWide(to: Double, nowNs: Long): Double {
+        val usual = if (changesLens(to)) wideLensNs else wideNs
+        val asked = askedAt(to)
+        return max(0.0, if (asked == 0L) usual else usual - (nowNs - asked)) / 1e9
+    }
+
+    private fun learnWide(to: Double, nowNs: Long) {
+        val asked = askedAt(to)
+        val sample = (nowNs - asked).toDouble()
+        if (asked == 0L || sample !in 60_000_000.0..600_000_000.0) return
+        // Meglio aspettarsela un po' tardi che trovarsi fermi: le attese lunghe contano di più
+        val lens = shown.isNaN().not() && lensStarts.any { it > to + 0.003 && it <= shown + 0.003 }
+        val known = if (lens) wideLensNs else wideNs
+        val next = known + (sample - known) * (if (sample > known) 0.5 else 0.2)
+        if (lens) wideLensNs = next else wideNs = next
+    }
+
+    private fun followWant(nowNs: Long, dt: Double, wall: Double) {
+        val want = desiredLogAt(nowNs - RESAMPLE_DELAY_NS)
+        val steady = nowNs - lastWantChangeNs > STEADY_NS
+        if (steady && isFrameZoomSteady()) {
+            // A zoom fermo il mirino deve coincidere con la foto: riassorbe eventuali arrotondamenti dell'HAL
+            val actual = frameLog[(frameCount - 1) % FRAME_RING]
+            biasLog += ((want - actual) - biasLog) * (1.0 - exp(-dt / BIAS_TAU_S))
+        } else if (abs(want - lastWant) > 1e-6) {
+            biasLog *= exp(-dt / 0.08)
+        }
+        val goal = want - biasLog
+        if (residual != 0.0 || residualVelocity != 0.0) {
+            val k = residualVelocity + CATCH_UP_RATE * residual
+            val e = exp(-CATCH_UP_RATE * dt)
+            val r = (residual + k * dt) * e
+            residualVelocity = (k - CATCH_UP_RATE * (residual + k * dt)) * e
+            residual = r
+            if (abs(residual) < 0.0006 && abs(residualVelocity) < 0.02) {
+                residual = 0.0
+                residualVelocity = 0.0
+            }
+        }
+        var v = goal + residual
+        if (v < wall) {
+            // Il campo largo non è ancora arrivato: resta dov'è, poi ripartirà da fermo
+            v = if (shown.isNaN() || nowNs - startedNs < OPENING_NS) wall else max(wall, shown)
+            residual = max(0.0, v - goal)
+            val speed = if (lastWant.isNaN() || dt < 0.001) 0.0 else (want - lastWant) / dt
+            residualVelocity = if (abs(speed) > MAX_SPEED) 0.0 else -speed
+        }
+        lastWant = want
+        shown = v
+    }
+
+    private fun neutral(out: Plan, index: Int, ts: LongArray): Plan {
+        residual = 0.0
+        residualVelocity = 0.0
         lastScaleLog = 0.0
-        return 1.0f
+        hasWaiting = false
+        out.index = index
+        if (index >= 0) lastShownTs = max(lastShownTs, ts[index])
+        out.shownLog = if (shown.isNaN()) 0.0 else shown
+        out.frameLog = out.shownLog
+        out.targetLog = out.shownLog
+        out.remainingS = 0.0
+        out.known = false
+        return out
+    }
+
+    /** Zoom con cui è stato ripreso il fotogramma; NaN = conviene aspettare ancora un attimo i suoi dati. */
+    private fun resolve(ts: Long, arrivedNs: Long, nowNs: Long, patienceNs: Long): Double {
+        val exact = exactIndex(ts)
+        if (exact >= 0) return frameLog[exact]
+        if (frameCount == 0) return Double.NaN
+        val newestTs = frameTs[(frameCount - 1) % FRAME_RING]
+        if (abs(ts - newestTs) > STALE_RESULT_NS) return Double.NaN
+        if (ts > newestTs && nowNs - arrivedNs < patienceNs) return Double.NaN
+        return estimate(ts)
     }
 
     private fun isFrameZoomSteady(): Boolean {
@@ -231,23 +597,22 @@ class ZoomSyncModel {
         return true
     }
 
-    private fun exactZoomLog(ts: Long): Double? {
+    private fun exactIndex(ts: Long): Int {
         val oldest = max(0, frameCount - FRAME_RING)
         var k = frameCount - 1
         while (k >= oldest) {
             val i = k % FRAME_RING
-            if (abs(frameTs[i] - ts) <= MATCH_TOLERANCE_NS) return frameLog[i]
-            if (frameTs[i] < ts - MATCH_TOLERANCE_NS) return null
+            if (abs(frameTs[i] - ts) <= MATCH_TOLERANCE_NS) return i
+            if (frameTs[i] < ts - MATCH_TOLERANCE_NS) return -1
             k--
         }
-        return null
+        return -1
     }
 
-    private fun zoomLogOfFrame(ts: Long): Double? {
-        exactZoomLog(ts)?.let { return it }
+    private fun estimate(ts: Long): Double {
         val n = (frameCount - 1) % FRAME_RING
         if (ts > frameTs[n]) {
-            // I metadati di questo fotogramma non sono ancora arrivati: prosegue la tendenza degli ultimi due
+            // I metadati di questo fotogramma non sono arrivati: prosegue la tendenza degli ultimi due
             if (ts - frameTs[n] > MAX_PREDICT_NS || frameCount < 2) return frameLog[n]
             val p = (frameCount - 2) % FRAME_RING
             val dt = (frameTs[n] - frameTs[p]).toDouble()
@@ -269,7 +634,7 @@ class ZoomSyncModel {
                 return frameLog[p] + (frameLog[i] - frameLog[p]) * f
             }
         }
-        return null
+        return Double.NaN
     }
 
     private fun desiredLogAt(t: Long): Double {

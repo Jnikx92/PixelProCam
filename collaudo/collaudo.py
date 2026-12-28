@@ -1003,6 +1003,27 @@ for _name, _res, _fps, _codec in (
     test(_name, "video")(video_combo(_res, _fps, _codec))
 
 
+@test("Zoom durante un video", "video")
+def t_video_zoom(p):
+    p.fresh(clear=True)
+    to_video(p)
+    done = []
+
+    def taps():
+        for rid in ("btnLens2x", "btnLens5x", "btnLens1x", "btnLens05x", "btnLens2x"):
+            n = p.find(rid)
+            if n:
+                p.tap_xy(n.cx, n.cy)
+                done.append(n.text or rid)
+                time.sleep(0.9)
+
+    v = record(p, 8, taps)
+    p.check_live("dopo il video con lo zoom")
+    if not done:
+        raise Skip("nessun pulsante zoom")
+    return f"zoom {' '.join(done)}: {vfmt(v)}"
+
+
 @test("Video con la frontale e notturno", "video")
 def t_video_front(p):
     p.fresh(clear=True)
