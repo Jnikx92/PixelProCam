@@ -3,6 +3,7 @@
 set -euo pipefail
 API="$1"; PROFILE="${2:-pixel_7_pro}"; CAM="${3:-emulated}"; TAG="${4:-google_apis}"
 BIN="$ANDROID_HOME/cmdline-tools/latest/bin"
+export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
 IMG="system-images;android-$API;$TAG;x86_64"
 yes | "$BIN/sdkmanager" --licenses >/dev/null 2>&1 || true
 "$BIN/sdkmanager" --install "emulator" "platform-tools" "$IMG" >/dev/null
