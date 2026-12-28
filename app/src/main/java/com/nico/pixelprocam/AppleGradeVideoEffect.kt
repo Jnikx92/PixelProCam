@@ -208,6 +208,7 @@ class AppleGradeSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvail
     private var inputHeight: Int = 1080
 
     private val outputTargets = LinkedHashMap<SurfaceOutput, OutputTarget>()
+    private var drawOrder: List<Pair<SurfaceOutput, OutputTarget>> = emptyList()
     private val inputTransform = FloatArray(16)
     private val outputTransform = FloatArray(16)
 
@@ -315,9 +316,27 @@ class AppleGradeSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvail
                 width = size.width.coerceAtLeast(1),
                 height = size.height.coerceAtLeast(1)
             )
+            refreshDrawOrder()
         } catch (_: Throwable) {
             surfaceOutput.close()
         }
+    }
+
+    private fun isVideoOutput(output: SurfaceOutput): Boolean = (output.targets and CameraEffect.VIDEO_CAPTURE) != 0
+
+    /**
+     * Prima si disegna il filmato da salvare, poi il mirino. Il mirino usa swap interval 0: un'animazione
+     * dell'interfaccia non può più trattenere il thread GPU e far perdere fotogrammi alla registrazione.
+     */
+    private fun refreshDrawOrder() {
+        drawOrder = outputTargets.toList().sortedByDescending { isVideoOutput(it.first) }
+        for ((output, target) in drawOrder) {
+            if (isVideoOutput(output)) continue
+            if (EGL14.eglMakeCurrent(eglDisplay, target.eglSurface, target.eglSurface, eglContext)) {
+                EGL14.eglSwapInterval(eglDisplay, 0)
+            }
+        }
+        makeDummyCurrent()
     }
 
     override fun onFrameAvailable(surfaceTexture: SurfaceTexture) {
@@ -337,7 +356,7 @@ class AppleGradeSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvail
             val texelX = 1.0f / inputWidth.coerceAtLeast(1).toFloat()
             val texelY = 1.0f / inputHeight.coerceAtLeast(1).toFloat()
 
-            for ((surfaceOutput, target) in outputTargets) {
+            for ((surfaceOutput, target) in drawOrder) {
                 if (!target.surface.isValid) continue
                 surfaceOutput.updateTransformMatrix(outputTransform, inputTransform)
 
@@ -431,6 +450,7 @@ class AppleGradeSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvail
 
     private fun removeOutputTarget(surfaceOutput: SurfaceOutput) {
         val target = outputTargets.remove(surfaceOutput)
+        drawOrder = drawOrder.filter { it.first !== surfaceOutput }
         if (target != null && eglDisplay != EGL14.EGL_NO_DISPLAY) {
             makeDummyCurrent()
             EGL14.eglDestroySurface(eglDisplay, target.eglSurface)

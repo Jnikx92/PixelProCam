@@ -11,8 +11,8 @@ android {
         applicationId = "com.nico.gcampro"
         minSdk = 29
         targetSdk = 35
-        versionCode = 121
-        versionName = "6.07"
+        versionCode = 122
+        versionName = "6.08"
     }
 
     signingConfigs {

@@ -69,6 +69,7 @@ import android.view.Surface
 import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.AnimationUtils
 import android.view.animation.Interpolator
 import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
@@ -126,8 +127,10 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
@@ -163,6 +166,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ioExecutor = Executors.newSingleThreadExecutor()
+    private val pendingPhotoJobs = AtomicInteger(0)
 
     private var cameraProvider: ProcessCameraProvider? = null
     private var extensionsManager: ExtensionsManager? = null
@@ -392,6 +396,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var activeStyleTuneTab: StyleTab? = null
     private var isStylesPresetStripOpen: Boolean = false
     private var nightSightQuickMode: NightSightQuickMode = NightSightQuickMode.AUTO
+    // Notturna automatica: in Foto, al buio, lo scatto passa da solo per l'estensione Night Sight e poi torna indietro
+    private var autoNightShotActive: Boolean = false
+    private var autoNightStartedMs: Long = 0L
     private var lastDockSeekHapticProgress: Int = -1
 
     // Suite completa Magic Capture (Pixel 11 / 11 Pro / 11 Pro XL)
@@ -628,6 +635,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var isMinimapLiveFeedRunning: Boolean = false
     // Motore Dual-Stream Camera2 (Strada 1: stream fisico ampio reale nel PiP stile Google Camera)
     private var dualStreamController: DualStreamZoomController? = null
+    // Mirino Foto a latenza compensata (ZoomSyncModel + ZoomSyncPreviewEffect)
+    private var zoomSyncEnabled: Boolean = true
+    private var zoomSyncProcessor: ZoomSyncPreviewProcessor? = null
+    private var zoomSyncFailedThisSession: Boolean = false
+    private var zoomSyncFramesAtBind: Long = 0L
+    @Volatile private var isZoomSyncActive: Boolean = false
+    private var lastDesiredHwZoom: Float = 1.0f
+    private var needsRebindOnResume: Boolean = false
     @Volatile private var isDualStreamZoomActive: Boolean = false
     @Volatile private var dualStreamUnsupportedOnDevice: Boolean = false
     private var isDualStreamVideoRecording: Boolean = false
@@ -698,6 +713,19 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             }.start()
     }
     private val hideZoomWheelRunnable = Runnable { setZoomWheelVisible(false) }
+    // Rete di sicurezza: se dopo il bind l'effetto GPU non disegna nulla, torna da solo al mirino classico
+    private val zoomSyncWatchdogRunnable = object : Runnable {
+        override fun run() {
+            val processor = zoomSyncProcessor ?: return
+            if (!isZoomSyncActive || processor.framesRendered != zoomSyncFramesAtBind) return
+            if (isCapturing) {
+                mainHandler.postDelayed(this, 800L)
+                return
+            }
+            zoomSyncFailedThisSession = true
+            bindCameraUseCases(animateTransition = false, alreadyCapturedTransition = true)
+        }
+    }
     private val zoomSeamForceDissolveRunnable = Runnable { dissolveZoomSeamOverlay() }
     private val releaseTransientAwbLockRunnable = Runnable {
         if (isTransientAwbLockActive) {
@@ -1140,6 +1168,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             LensColorHarmonyMode.values(),
             LensColorHarmonyMode.AUTO
         )
+        zoomSyncEnabled = prefs.getBoolean("zoom_sync_enabled", true)
     }
 
     private fun savePreferences() {
@@ -1184,6 +1213,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             .putString("app_launch_mode", appLaunchMode.name)
             .putBoolean("max_media_quality", maxMediaQualityEnabled)
             .putString("lens_color_harmony_mode", lensColorHarmonyMode.name)
+            .putBoolean("zoom_sync_enabled", zoomSyncEnabled)
             .apply()
     }
 
@@ -2713,8 +2743,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             updateSettingsPanelUi()
             if (!isVideoMode && photoAspectRatio != prevRatio && cameraProvider != null) {
                 bindCameraUseCases(animateTransition = false)
+                needsRebindOnResume = false
             }
         }
+        if (needsRebindOnResume && cameraProvider != null) {
+            bindCameraUseCases(animateTransition = false)
+        }
+        needsRebindOnResume = false
         if (currentLensTextRotationDeg != 0f && lensNumbersRotationAnimator?.isRunning != true) {
             setLensNumbersRotationImmediate(0f)
         }
@@ -2730,6 +2765,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         lensPillIndicatorAnimator?.cancel()
         lensPillIndicatorAnimator = null
         cancelActiveZoomTransition(resetPreviewScale = true)
+        mainHandler.removeCallbacks(zoomSyncWatchdogRunnable)
+        if (autoNightShotActive) {
+            autoNightShotActive = false
+            mainHandler.removeCallbacks(autoNightCaptureRunnable)
+            isCapturing = false
+            needsRebindOnResume = true
+        }
         mainHandler.removeCallbacks(lensHoldActivateRunnable)
         mainHandler.removeCallbacks(quickVideoLongPressRunnable)
         mainHandler.removeCallbacks(hideQuickLockAfterLockRunnable)
@@ -2793,6 +2835,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         } catch (_: Exception) {
         }
         releaseActiveVideoGlEffect()
+        isZoomSyncActive = false
+        zoomSyncProcessor?.release()
+        zoomSyncProcessor = null
         portraitBokehEngine.close()
         mainHandler.removeCallbacksAndMessages(null)
         ioExecutor.shutdown()
@@ -3140,6 +3185,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun initCameraX() {
+        if (zoomSyncEnabled && zoomSyncProcessor == null) {
+            zoomSyncProcessor = ZoomSyncPreviewProcessor().also { it.warmUp() }
+        }
         val providerFuture = ProcessCameraProvider.getInstance(this)
         providerFuture.addListener({
             try {
@@ -3741,6 +3789,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         // Quando si forza un singolo sensore fisico standalone, lasciamo il controllo diretto a CameraX+Camera2
         if (isBoundDirectlyToPhysicalSensor) return ExtensionMode.NONE
 
+        if (autoNightShotActive && currentPhotoMode == PhotoMode.STANDARD &&
+            ext.isExtensionAvailable(base, ExtensionMode.NIGHT)
+        ) {
+            return ExtensionMode.NIGHT
+        }
+
         val desired = when (currentPhotoMode) {
             PhotoMode.NIGHT -> ExtensionMode.NIGHT
             // Ritratto usa la pipeline nativa 60Hz + PortraitBokehEngine (ML Kit + Mappa 3D + Bokeh 48-tap):
@@ -4087,6 +4141,16 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             binding.previewView.scaleX = s
             binding.previewView.scaleY = s
         }
+        settleCameraZoom()
+    }
+
+    // Se un'animazione viene interrotta la fotocamera può essere ancora sul valore anticipato: riallinea foto e mirino
+    private fun settleCameraZoom() {
+        if (!isZoomSyncActive || isDualStreamZoomActive) return
+        val sent = if (isFrontCamera) currentFrontHwZoom else lastSentRearHwZoom
+        if (abs(sent - lastDesiredHwZoom) > 0.0015f) {
+            applyHybridZoom(desiredZoomRatio, allowMicroCrossfade = false, throttleCamera = false)
+        }
     }
 
     private fun bindCameraUseCases(
@@ -4105,6 +4169,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             dualStreamPendingEnterRunnable?.let { mainHandler.removeCallbacks(it) }
             dualStreamPendingEnterRunnable = null
         }
+
+        isZoomSyncActive = false
+        mainHandler.removeCallbacks(zoomSyncWatchdogRunnable)
 
         val baseSelector = getBaseCameraSelector()
         activeExtensionMode = resolveExtensionForCurrentPhotoMode()
@@ -4533,10 +4600,16 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 imageCapture = iCapture
                 // Foto pura a 2 stream (Preview + ImageCapture) con Night Sight / HDR+ / Ultra HDR / MAXIMIZE_QUALITY
                 try {
-                    provider.bindToLifecycle(this, effectiveSelector, preview, iCapture).also {
+                    val synced = if (isUsingVendorExtension) {
+                        null
+                    } else {
+                        bindPhotoWithZoomSync(provider, effectiveSelector, preview, iCapture)
+                    }
+                    (synced ?: provider.bindToLifecycle(this, effectiveSelector, preview, iCapture)).also {
                         activePhotoUsingUltraHdr = requestedUhdr
                     }
                 } catch (_: Exception) {
+                    isZoomSyncActive = false
                     // 0° Fallback dedicato Vendor Extension (NIGHT / AUTO): riprova bind bare senza vincoli risoluzione/UltraHDR
                     val bareExtBound = if (activeExtensionMode != ExtensionMode.NONE) {
                         try {
@@ -4755,6 +4828,41 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         } catch (e: Exception) {
             fadeOutTransitionSnapshot()
             showStatus("Errore sensore: ${e.message}")
+        }
+    }
+
+    /**
+     * Aggancia Foto con il mirino a zoom sincronizzato. Ritorna null (e lascia tutto sganciato) se l'effetto non è
+     * disponibile: in quel caso il chiamante usa il bind classico.
+     */
+    private fun bindPhotoWithZoomSync(
+        provider: ProcessCameraProvider,
+        selector: CameraSelector,
+        preview: Preview,
+        capture: ImageCapture
+    ): Camera? {
+        if (!zoomSyncEnabled || zoomSyncFailedThisSession || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val processor = zoomSyncProcessor ?: ZoomSyncPreviewProcessor().also { zoomSyncProcessor = it }
+        if (!processor.prepare(timeoutMs = 600L)) {
+            zoomSyncFailedThisSession = true
+            return null
+        }
+        processor.model.reset()
+        zoomSyncFramesAtBind = processor.framesRendered
+        return try {
+            val group = UseCaseGroup.Builder()
+                .addUseCase(preview)
+                .addUseCase(capture)
+                .addEffect(ZoomSyncPreviewEffect(processor))
+                .build()
+            provider.bindToLifecycle(this, selector, group).also {
+                isZoomSyncActive = true
+                mainHandler.postDelayed(zoomSyncWatchdogRunnable, 2600L)
+            }
+        } catch (_: Exception) {
+            zoomSyncFailedThisSession = true
+            provider.unbindAll()
+            null
         }
     }
 
@@ -5586,7 +5694,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         allowMicroCrossfade: Boolean,
         throttleCamera: Boolean = false,
         usePredictiveGpuBridge: Boolean = false,
-        skipCameraDispatch: Boolean = false
+        skipCameraDispatch: Boolean = false,
+        cameraLeadZoom: Float? = null
     ) {
         val boundCamera = camera
         if (boundCamera == null && !isDualStreamZoomActive && dualStreamController?.isOpening != true) return
@@ -5618,16 +5727,30 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         val pureGpuFront = shouldUsePureGpuFrontZoom(clamped)
         val frontWideHw = getFrontWideHardwareZoom().coerceIn(minZoomRatio, maxHardwareZoomRatio)
-        val requestedHwZoom = when {
-            isFrontCamera -> frontDisplayToHardwareZoom(clamped)
-            isBoundDirectlyToPhysicalSensor -> (clamped / directSensorOpticalFactor).coerceAtLeast(minZoomRatio)
-            else -> clamped
+        fun requestedHwFor(display: Float): Float = when {
+            isFrontCamera -> frontDisplayToHardwareZoom(display)
+            isBoundDirectlyToPhysicalSensor -> (display / directSensorOpticalFactor).coerceAtLeast(minZoomRatio)
+            else -> display
         }
-        val hwZoom = when {
+        fun limitHw(requested: Float): Float = when {
             pureGpuFront -> frontWideHw
             // In Macro su multi-camera logica (Pixel): resta bloccato <= 0.95x sull'Ultrawide 48 MP senza mai saltare sulla Principale 1x!
-            lockLogicalUwMacro -> requestedHwZoom.coerceIn(minZoomRatio, logicalMacroUwCap)
-            else -> requestedHwZoom.coerceIn(minZoomRatio, maxHardwareZoomRatio)
+            lockLogicalUwMacro -> requested.coerceIn(minZoomRatio, logicalMacroUwCap)
+            else -> requested.coerceIn(minZoomRatio, maxHardwareZoomRatio)
+        }
+        val requestedHwZoom = requestedHwFor(clamped)
+        val desiredHwZoom = limitHw(requestedHwZoom)
+
+        // Zoom sincronizzato: il mirino mostra subito desiredHwZoom (scala GPU), alla fotocamera va il valore anticipato
+        val zoomSync = if (isZoomSyncActive && !isDualStreamZoomActive) zoomSyncProcessor else null
+        val animTimeNs = AnimationUtils.currentAnimationTimeMillis() * 1_000_000L
+        zoomSync?.setDesiredZoom(desiredHwZoom, animTimeNs)
+        lastDesiredHwZoom = desiredHwZoom
+        val hwZoom = when {
+            zoomSync == null || !throttleCamera -> desiredHwZoom
+            cameraLeadZoom != null -> limitHw(requestedHwFor(cameraLeadZoom.coerceIn(minAllowed, maxAllowed)))
+            isSmoothZoomLoopRunning -> limitHw(zoomSync.model.cameraZoomForScrub(desiredHwZoom, animTimeNs))
+            else -> desiredHwZoom
         }
 
         if (!skipCameraDispatch) {
@@ -5646,6 +5769,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 if (shouldDispatchFront) {
                     lastFrontZoomDispatchMs = nowMs
                     currentFrontHwZoom = hwZoom
+                    zoomSync?.model?.onCameraCommand(hwZoom, System.nanoTime())
                     boundCamera?.cameraControl?.setZoomRatio(hwZoom)
                 }
             } else {
@@ -5663,6 +5787,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 if (shouldDispatch) {
                     lastRearZoomDispatchMs = nowMs
                     lastSentRearHwZoom = hwZoom
+                    zoomSync?.model?.onCameraCommand(hwZoom, System.nanoTime())
                     if (isDualStreamZoomActive) {
                         dualStreamController?.setZoomRatio(hwZoom)
                     } else {
@@ -5800,17 +5925,38 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         nextLensPillAnimStartDelayMs = 0L
         updateLensButtonsUi()
 
+        val zoomSync = if (isZoomSyncActive && !isDualStreamZoomActive) zoomSyncProcessor else null
+        // Con lo zoom sincronizzato la curva a schermo è continua e la fotocamera riceve in anticipo il punto in cui
+        // dovrà essere quando il fotogramma arriverà davvero: poco in avanti, di più indietro (serve campo largo pronto).
+        fun cameraLeadAt(playTimeMs: Long): Float? {
+            val model = zoomSync?.model ?: return null
+            val leadMs = model.latencyMs() * (if (zoomingIn) 0.6f else 1.7f)
+            val t = ((playTimeMs + leadMs) / durationMs.toFloat()).coerceIn(0f, 1f)
+            val lead = exp((startLog + (targetLog - startLog) * gcamZoomInterpolator.getInterpolation(t)).toDouble()).toFloat()
+            return when {
+                t >= 1f -> clampedTarget
+                // Non lasciare la fotocamera ferma esattamente sul confine tra due lenti
+                !isFrontCamera && lead in 0.985f..1.015f && clampedTarget !in 0.985f..1.015f ->
+                    if (zoomingIn) 1.016f else 0.984f
+                !isFrontCamera && teleBoundary > 0f && lead in 4.92f..5.06f && clampedTarget !in 4.92f..5.06f ->
+                    if (zoomingIn) 5.07f else 4.90f
+                else -> lead
+            }
+        }
+
         // Impulso iniziale immediato a t=0 (elimina il lag morto di 100-150ms in partenza su tutti i cambi lente!)
-        val initialFrac = 0.06f
+        val initialFrac = if (zoomSync != null) 0f else 0.06f
         val kickZoom = exp((startLog + (targetLog - startLog) * initialFrac).toDouble())
             .toFloat()
             .coerceIn(minAllowed, maxAllowed)
+        if (zoomSync != null) lastRearZoomDispatchMs = 0L
         applyHybridZoom(
             targetZoom = kickZoom,
             allowMicroCrossfade = false,
-            throttleCamera = false,
+            throttleCamera = zoomSync != null,
             usePredictiveGpuBridge = false,
-            skipCameraDispatch = false
+            skipCameraDispatch = false,
+            cameraLeadZoom = cameraLeadAt(0L)
         )
 
         val anim = ValueAnimator.ofFloat(initialFrac, 1f).apply {
@@ -5825,7 +5971,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
                 // Attraversamento pulito delle soglie ottiche IN MOVIMENTO (evita il pop-up ritardato a mirino già fermo!):
                 // su 0.5x -> 1x raggiunge subito 1.00x appena supera 0.92x così l'HAL commuta UW->Principale mentre lo zoom scorre.
-                if (!isFinal && !isFrontCamera && !isBoundDirectlyToPhysicalSensor) {
+                if (!isFinal && zoomSync == null && !isFrontCamera && !isBoundDirectlyToPhysicalSensor) {
                     if (isUwToMainTarget && curZoom >= 0.92f) {
                         curZoom = clampedTarget
                     } else if (isToTele5xTarget && curZoom >= 4.78f) {
@@ -5843,7 +5989,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     allowMicroCrossfade = false,
                     throttleCamera = !isFinal,
                     usePredictiveGpuBridge = false,
-                    skipCameraDispatch = false
+                    skipCameraDispatch = false,
+                    cameraLeadZoom = if (isFinal) null else cameraLeadAt(va.currentPlayTime)
                 )
             }
             addListener(object : android.animation.AnimatorListenerAdapter() {
@@ -7432,6 +7579,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
             if (frameHwZoom != null && frameHwZoom > 0.1f) {
                 lastConfirmedHwZoom = frameHwZoom
+                if (isZoomSyncActive) {
+                    val sensorTs = result.get(CaptureResult.SENSOR_TIMESTAMP)
+                    if (sensorTs != null) zoomSyncProcessor?.model?.onFrameResult(sensorTs, frameHwZoom)
+                }
             }
             if (activePhysId != null) {
                 val prevPhys = lastConfirmedPhysicalId
@@ -8201,6 +8352,22 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             pulseTapAnimation(it)
             updateSettingsPanelUi()
             showStatus("Feedback aptico attivato")
+        }
+
+        binding.settingsPanelInclude.btnSettingsZoomSyncOff.setOnClickListener {
+            haptics.click(it)
+            pulseTapAnimation(it)
+            setZoomSyncEnabled(false)
+        }
+        binding.settingsPanelInclude.btnSettingsZoomSyncOn.setOnClickListener {
+            haptics.click(it)
+            pulseTapAnimation(it)
+            setZoomSyncEnabled(true)
+        }
+        binding.settingsPanelInclude.btnSettingsExportDiag.setOnClickListener {
+            haptics.confirm(it)
+            pulseTapAnimation(it)
+            shareCameraDiagnostics()
         }
 
         binding.settingsPanelInclude.btnSettingsVolShutter.setOnClickListener {
@@ -9415,6 +9582,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun capturePhoto() {
+        settleCameraZoom()
         if (currentPhotoMode == PhotoMode.ADD_ME && !isVideoMode) {
             captureAddMeShot()
             return
@@ -9441,6 +9609,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             val isLowLightSceneNow = (manualIso == null && manualShutterNs == null) &&
                 (lastAutoIso >= 550 || lastAutoExposureNs >= 38_000_000L)
             if (smart50MpLowLightHdrPlus && isLowLightSceneNow) {
+                if (shouldUseAutoNightSight()) {
+                    captureWithAutoNightSight()
+                    return
+                }
                 showStatus("Poca luce rilevata • Scatto ${activePixelLensProfile.rearStandardLabel} HDR+ multi-frame...")
                 captureStandardJpegPhoto()
                 return
@@ -9455,7 +9627,77 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 }
             }
         }
+        if (shouldUseAutoNightSight()) {
+            captureWithAutoNightSight()
+            return
+        }
         captureStandardJpegPhoto()
+    }
+
+    /**
+     * "Notturna: Auto" del dock Stili: sotto ~EV 2,6 (1/15 s a ISO 800) lo scatto in modalità Foto usa Night Sight.
+     * Serve perché l'estensione AUTO non è garantita sui Pixel, e senza di essa al buio resterebbe uno scatto normale.
+     */
+    private fun shouldUseAutoNightSight(): Boolean {
+        if (isVideoMode || isMagicCaptureMode || isDualStreamZoomActive || isQuickVideoRecording) return false
+        if (currentPhotoMode != PhotoMode.STANDARD || nightSightQuickMode != NightSightQuickMode.AUTO) return false
+        if (externalCaptureAction != null || rawDngEnabled || hasManualPhotoProOverrides() || evCompensation != 0) return false
+        if (flashMode != FlashMode.OFF) return false
+        // Con l'estensione AUTO attiva è già il telefono a passare alla notturna
+        if (activeExtensionMode != ExtensionMode.NONE) return false
+        val darkness = lowLightFluidityEngine.getLowLightBlend()
+        if (darkness < (if (isFrontCamera) 0.86f else 0.78f)) return false
+        val ext = extensionsManager ?: return false
+        val base = getBaseCameraSelector()
+        if (isBoundDirectlyToPhysicalSensor) return false
+        return try {
+            ext.isExtensionAvailable(base, ExtensionMode.NIGHT)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun captureWithAutoNightSight() {
+        isCapturing = true
+        autoNightShotActive = true
+        autoNightStartedMs = SystemClock.elapsedRealtime()
+        showCrispHandoffSnapshot(captureFastPreviewSnapshot())
+        showModeBanner("Notturna automatica • Tieni fermo", durationMs = 2400L)
+        bindCameraUseCases(animateTransition = false, alreadyCapturedTransition = true)
+        if (activeExtensionMode != ExtensionMode.NIGHT) {
+            // Night Sight non si è agganciata su questa lente: la sessione normale è già pronta, scatta con quella
+            autoNightShotActive = false
+            hideCrispHandoffSnapshot()
+            captureStandardJpegPhoto()
+            return
+        }
+        showStatus("Poca luce • Notturna automatica, tieni fermo...")
+        mainHandler.postDelayed(autoNightCaptureRunnable, 120L)
+    }
+
+    // Aspetta che la sessione notturna stia davvero trasmettendo e che esposizione e fuoco si siano assestati
+    private val autoNightCaptureRunnable = object : Runnable {
+        override fun run() {
+            if (!autoNightShotActive) return
+            val elapsed = SystemClock.elapsedRealtime() - autoNightStartedMs
+            val streaming = binding.previewView.previewStreamState.value == PreviewView.StreamState.STREAMING
+            if ((streaming && elapsed >= 700L) || elapsed >= 2400L) {
+                hideCrispHandoffSnapshot()
+                captureStandardJpegPhoto()
+            } else {
+                mainHandler.postDelayed(this, 40L)
+            }
+        }
+    }
+
+    private fun endAutoNightShot() {
+        if (!autoNightShotActive) return
+        autoNightShotActive = false
+        mainHandler.removeCallbacks(autoNightCaptureRunnable)
+        if (isFinishing || cameraProvider == null) return
+        showCrispHandoffSnapshot(captureFastPreviewSnapshot())
+        bindCameraUseCases(animateTransition = false, alreadyCapturedTransition = true)
+        mainHandler.postDelayed({ hideCrispHandoffSnapshot() }, 220L)
     }
 
     private fun captureMaxRes50MpPhoto(target: UltraHighResTarget) {
@@ -9884,9 +10126,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val doNightFallbackEnhance = !isVideoMode && currentPhotoMode == PhotoMode.NIGHT && capturedExtMode == ExtensionMode.NONE
         val activeBlurLevel = portraitBlurLevel
         val capturedZoomRatio = desiredZoomRatio.coerceAtLeast(0.5f)
-        // Micro-dettaglio e recupero luci adattivo su Foto normali/Macro posteriori (e tele 2x/5x/10x)
-        val doAdaptiveStillDetail = !isVideoMode && !doPortraitBokeh && !doNightFallbackEnhance &&
-            !capturedFront && (capturedExtMode == ExtensionMode.NONE || capturedZoomRatio >= 1.8f)
+        // Micro-dettaglio solo dove c'è ingrandimento (2x/5x/10x, Macro, super-zoom): a 0,5x e 1x il JPEG resta
+        // quello originale dell'ISP, senza seconda compressione e con EXIF e gain map intatti.
+        val doAdaptiveStillDetail = !isVideoMode && !doPortraitBokeh && !doNightFallbackEnhance && !capturedFront &&
+            (capturedZoomRatio >= 1.8f || extraDigitalCrop > 1.03f || currentPhotoMode == PhotoMode.MACRO)
         val focusRecent = (SystemClock.elapsedRealtime() - lastPortraitFocusTimeMs) <= 12_000L
         val portraitFocusX = if (focusRecent) lastPortraitFocusNormX else 0.5f
         val portraitFocusY = if (focusRecent) lastPortraitFocusNormY else 0.46f
@@ -9929,9 +10172,17 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 )
                 capture.takePicture(
                     outputOptions,
-                    ioExecutor,
+                    ContextCompat.getMainExecutor(this),
                     object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                    endAutoNightShot()
+                    // Lo scatto è già al sicuro su disco: l'otturatore torna subito disponibile e l'elaborazione
+                    // prosegue in coda (al massimo 3 foto, poi si aspetta).
+                    val queued = pendingPhotoJobs.incrementAndGet()
+                    val shutterFreed = externalCaptureAction == null && queued < 3
+                    if (shutterFreed) isCapturing = false
+                    runPhotoJob {
+                    try {
                     val savedUri = outputFileResults.savedUri
                     var portraitResult: PortraitBokehEngine.BokehResult? = null
                     if (savedUri != null) {
@@ -9961,13 +10212,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         }
                         if (externalCaptureAction == MediaStore.ACTION_IMAGE_CAPTURE) {
                             deliverExternalCaptureResult(savedUri)
-                            return
+                            return@runPhotoJob
                         }
                         lastSavedUri = savedUri
                         lastSavedMimeType = "image/jpeg"
                         loadPhotoThumbnail(savedUri)
                     }
-                    isCapturing = false
+                    if (!shutterFreed) isCapturing = false
                     runOnUiThread {
                         updateQuickShareButtonState()
                         if (!isProPanelVisible) {
@@ -9998,9 +10249,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         "Foto salvata • Tocca un logo per condividere"
                     }
                     showStatus(savedMsg)
+                    } finally {
+                        pendingPhotoJobs.decrementAndGet()
+                    }
+                    }
                 }
 
                 override fun onError(exception: ImageCaptureException) {
+                    endAutoNightShot()
                     isCapturing = false
                     showStatus("Errore scatto: ${exception.message}")
                 }
@@ -10214,126 +10470,18 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
-    // Rifinitura adattiva Foto normali posteriori stile Pixel (finestra scorrevole 3 righe, ~64 KB RAM, zero OOM):
-    // - Recupero morbido alte luci (TV/finestre) + calore naturale quando non è attiva l'estensione HDR+
-    // - Micro-nitidezza adattiva per focale (2x leggera, 5x media, 10x decisa con deadzone anti-rumore)
-    private fun applyAdaptiveStillDetailInPlace(
-        bitmap: Bitmap,
-        zoomRatio: Float,
-        usedVendorExtension: Boolean,
-        preserveGainmapHeadroom: Boolean
-    ) {
+    // Micro-nitidezza degli scatti ingranditi: nessuna correzione di colore, così 1x, 2x e 5x restano coerenti tra loro
+    private fun applyStillDetailInPlace(bitmap: Bitmap, zoomRatio: Float, usedVendorExtension: Boolean) {
+        if (!bitmap.isMutable) return
+        val params = StillDetailFilter.paramsFor(zoomRatio, usedVendorExtension) ?: return
         val w = bitmap.width
-        val h = bitmap.height
-        if (w < 8 || h < 8 || !bitmap.isMutable) return
-
-        val sharpAmount = when {
-            zoomRatio >= 8.0f -> if (usedVendorExtension) 0.28f else 0.44f
-            zoomRatio >= 3.8f -> if (usedVendorExtension) 0.22f else 0.36f
-            zoomRatio >= 1.8f -> if (usedVendorExtension) 0.16f else 0.28f
-            else -> if (usedVendorExtension) 0.0f else 0.20f
-        }
-        val applyHighlightAndWarmth = !usedVendorExtension && !preserveGainmapHeadroom
-        if (sharpAmount <= 0.01f && !applyHighlightAndWarmth) return
-
-        val hlLut = FloatArray(256)
-        hlLut[0] = 1.0f
-        for (i in 1..255) {
-            val y = i / 255.0f
-            var yOut = y
-            if (applyHighlightAndWarmth) {
-                // Roll-off morbido sopra 0.80 (evita TV azzurra bruciata) + leggero punch sui mezzitoni
-                if (y > 0.78f) {
-                    val over = ((y - 0.78f) / 0.22f).coerceIn(0f, 1f)
-                    yOut -= over * over * 0.045f
-                }
-                val tLow = ((y - 0.02f) / 0.12f).coerceIn(0f, 1f)
-                val sLow = tLow * tLow * (3f - 2f * tLow)
-                yOut += 0.025f * (1f - y).pow(2.4f) * sLow
-            }
-            hlLut[i] = (yOut.coerceIn(0f, 1f) / y).coerceIn(0.88f, 1.18f)
-        }
-
-        val deadzone = if (zoomRatio >= 4.5f) 3.0f else 2.8f
-        val maxBoost = if (zoomRatio >= 8.0f) 18f else 14f
-        var prevRow = IntArray(w)
-        var currRow = IntArray(w)
-        var nextRow = IntArray(w)
-        val outRow = IntArray(w)
-
-        fun tonePassRow(row: IntArray) {
-            if (!applyHighlightAndWarmth) return
-            for (x in 0 until w) {
-                val px = row[x]
-                val a = px ushr 24
-                val r = (px shr 16) and 0xFF
-                val g = (px shr 8) and 0xFF
-                val b = px and 0xFF
-                val luma = ((77 * r + 150 * g + 29 * b) shr 8).coerceIn(0, 255)
-                val gain = hlLut[luma]
-                // Leggerissimo calore naturale Pixel (+1.2% R, -1.2% B) per eliminare la dominante fredda
-                val nr = (r * gain * 1.012f).roundToInt().coerceIn(0, 255)
-                val ng = (g * gain).roundToInt().coerceIn(0, 255)
-                val nb = (b * gain * 0.988f).roundToInt().coerceIn(0, 255)
-                row[x] = (a shl 24) or (nr shl 16) or (ng shl 8) or nb
-            }
-        }
-
-        fun pxLuma(px: Int): Float =
-            0.299f * ((px shr 16) and 0xFF) + 0.587f * ((px shr 8) and 0xFF) + 0.114f * (px and 0xFF)
-
-        bitmap.getPixels(currRow, 0, w, 0, 0, w, 1)
-        tonePassRow(currRow)
-        System.arraycopy(currRow, 0, prevRow, 0, w)
-        if (h > 1) {
-            bitmap.getPixels(nextRow, 0, w, 0, 1, w, 1)
-            tonePassRow(nextRow)
-        } else {
-            System.arraycopy(currRow, 0, nextRow, 0, w)
-        }
-
-        for (y in 0 until h) {
-            if (sharpAmount <= 0.01f) {
-                bitmap.setPixels(currRow, 0, w, 0, y, w, 1)
-            } else {
-                outRow[0] = currRow[0]
-                outRow[w - 1] = currRow[w - 1]
-                for (x in 1 until (w - 1)) {
-                    val px = currRow[x]
-                    val cL = pxLuma(px)
-                    val avgL = (
-                        pxLuma(prevRow[x - 1]) + pxLuma(prevRow[x]) * 2f + pxLuma(prevRow[x + 1]) +
-                        pxLuma(currRow[x - 1]) * 2f + cL * 4f + pxLuma(currRow[x + 1]) * 2f +
-                        pxLuma(nextRow[x - 1]) + pxLuma(nextRow[x]) * 2f + pxLuma(nextRow[x + 1])
-                    ) * 0.0625f
-                    val detail = cL - avgL
-                    val absDetail = abs(detail)
-                    if (absDetail <= deadzone) {
-                        outRow[x] = px
-                    } else {
-                        val gated = (absDetail - deadzone) * (if (detail >= 0f) 1f else -1f)
-                        val boost = (gated * sharpAmount).coerceIn(-maxBoost, maxBoost).roundToInt()
-                        val a = px ushr 24
-                        val nr = (((px shr 16) and 0xFF) + boost).coerceIn(0, 255)
-                        val ng = (((px shr 8) and 0xFF) + boost).coerceIn(0, 255)
-                        val nb = ((px and 0xFF) + boost).coerceIn(0, 255)
-                        outRow[x] = (a shl 24) or (nr shl 16) or (ng shl 8) or nb
-                    }
-                }
-                bitmap.setPixels(outRow, 0, w, 0, y, w, 1)
-            }
-
-            val recycleRow = prevRow
-            prevRow = currRow
-            currRow = nextRow
-            nextRow = recycleRow
-            if (y + 2 < h) {
-                bitmap.getPixels(nextRow, 0, w, 0, y + 2, w, 1)
-                tonePassRow(nextRow)
-            } else {
-                System.arraycopy(currRow, 0, nextRow, 0, w)
-            }
-        }
+        StillDetailFilter.process(
+            width = w,
+            height = bitmap.height,
+            params = params,
+            readRow = { buffer, y -> bitmap.getPixels(buffer, 0, w, 0, y, w, 1) },
+            writeRow = { buffer, y -> bitmap.setPixels(buffer, 0, w, 0, y, w, 1) }
+        )
     }
 
     // Post-elaborazione ad alta precisione: super-zoom digitale, Sfocato Ritratto 3D, Notturna OIS, Dettaglio tele, Stili colore e Ombre+ con Gainmap & EXIF sicuri
@@ -10355,6 +10503,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     ): PortraitBokehEngine.BokehResult? {
         var portraitResult: PortraitBokehEngine.BokehResult? = null
         try {
+            // Blocco EXIF originale della fotocamera: viene ricopiato intero nel file rielaborato (anche Ultra HDR)
+            val originalExif = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ?.let { JpegMetadataTools.extractExifSegment(it) }
             val exifTagsToKeep = arrayOf(
                 ExifInterface.TAG_MAKE,
                 ExifInterface.TAG_MODEL,
@@ -10561,11 +10712,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     }
                     working = mut
                 }
-                applyAdaptiveStillDetailInPlace(
+                applyStillDetailInPlace(
                     bitmap = working,
                     zoomRatio = portraitZoomRatio,
-                    usedVendorExtension = usedVendorExtension,
-                    preserveGainmapHeadroom = (finalGainmap != null)
+                    usedVendorExtension = usedVendorExtension
                 )
             }
 
@@ -10609,9 +10759,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 }
             }
             val jpegQuality = if (maxMediaQualityEnabled) 98 else 96
-            contentResolver.openOutputStream(uri, "wt")?.use { out ->
-                working.compress(Bitmap.CompressFormat.JPEG, jpegQuality, out)
-            }
+            val outWidth = working.width
+            val outHeight = working.height
+            // Prima si comprime in memoria, poi si sostituisce il file in un colpo solo: se il sistema chiude l'app
+            // durante l'elaborazione, in galleria resta lo scatto originale e non un file troncato.
+            val encoded = java.io.ByteArrayOutputStream(outWidth * outHeight / 2)
+            val compressed = working.compress(Bitmap.CompressFormat.JPEG, jpegQuality, encoded) && encoded.size() > 0
             working.recycle()
             if (deferredRecycle != null && !deferredRecycle.isRecycled) {
                 deferredRecycle.recycle()
@@ -10620,9 +10773,25 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 rotatedGainmapContents.recycle()
             }
 
-            // Su Ultra HDR (MPF) NON chiamiamo ExifInterface 1.3.7 saveAttributes(), che sposterebbe gli offset MPF
-            // della gain map rendendola illeggibile in Google Foto (l'immagine è già ruotata dritta nei pixel).
-            if (!wroteUltraHdrGainmap) {
+            if (!compressed) return portraitResult
+            val encodedBytes = encoded.toByteArray()
+            val withExif = originalExif?.let {
+                JpegMetadataTools.withExif(
+                    processed = encodedBytes,
+                    exifSegment = it,
+                    pixelsAreUpright = !keepOriginalSensorOrientation,
+                    width = outWidth,
+                    height = outHeight
+                )
+            }
+            contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                out.write(withExif ?: encodedBytes)
+                out.flush()
+            }
+
+            // Riserva per file senza blocco EXIF leggibile. Su Ultra HDR (MPF) NON chiamiamo ExifInterface
+            // saveAttributes(), che sposterebbe gli offset della gain map rendendola illeggibile in Google Foto.
+            if (withExif == null && !wroteUltraHdrGainmap) {
                 try {
                     contentResolver.openFileDescriptor(uri, "rw")?.use { pfd ->
                         val outExif = ExifInterface(pfd.fileDescriptor)
@@ -11420,13 +11589,22 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
+    // Se l'app viene chiusa mentre una foto è ancora in coda, l'ultima elaborazione finisce su un thread a parte
+    private fun runPhotoJob(job: () -> Unit) {
+        try {
+            ioExecutor.execute(job)
+        } catch (_: RejectedExecutionException) {
+            Thread(job, "GcamPro-LastPhoto").start()
+        }
+    }
+
     private fun loadPhotoThumbnail(uri: Uri) {
-        ioExecutor.execute {
+        runPhotoJob {
             try {
                 val opts = BitmapFactory.Options().apply { inSampleSize = 8 }
                 val rawBmp = contentResolver.openInputStream(uri)?.use { stream ->
                     BitmapFactory.decodeStream(stream, null, opts)
-                } ?: return@execute
+                } ?: return@runPhotoJob
 
                 val rotation = contentResolver.openInputStream(uri)?.use { stream ->
                     val exif = ExifInterface(stream)
@@ -14580,10 +14758,108 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         setSegmentStyle(binding.settingsPanelInclude.btnSettingsHapticOn, haptics.enabled)
         binding.settingsPanelInclude.tvSettingsHapticSub.text = if (haptics.enabled) "Attivo su tasti e zoom" else "Disattivato"
 
+        setSegmentStyle(binding.settingsPanelInclude.btnSettingsZoomSyncOff, !zoomSyncEnabled)
+        setSegmentStyle(binding.settingsPanelInclude.btnSettingsZoomSyncOn, zoomSyncEnabled)
+        binding.settingsPanelInclude.tvSettingsZoomSyncSub.text = when {
+            !zoomSyncEnabled -> "Disattivato • Mirino classico"
+            zoomSyncFailedThisSession -> "Non disponibile su questa lente • Mirino classico"
+            isZoomSyncActive -> "Attivo • Il mirino segue il dito alla frequenza dello schermo"
+            else -> "Attivo in Foto, Ritratto e Macro"
+        }
+
         setSegmentStyle(binding.settingsPanelInclude.btnSettingsVolShutter, volumeKeyAction == VolumeKeyAction.SHUTTER)
         setSegmentStyle(binding.settingsPanelInclude.btnSettingsVolZoom, volumeKeyAction == VolumeKeyAction.ZOOM)
         setSegmentStyle(binding.settingsPanelInclude.btnSettingsVolSystem, volumeKeyAction == VolumeKeyAction.VOLUME)
         binding.settingsPanelInclude.tvSettingsVolSub.text = volumeKeyAction.subtitle
+    }
+
+    private fun setZoomSyncEnabled(enable: Boolean) {
+        if (activeRecording != null || isCapturing) return
+        val changed = zoomSyncEnabled != enable
+        zoomSyncEnabled = enable
+        if (enable) zoomSyncFailedThisSession = false
+        savePreferences()
+        if (changed && !isVideoMode && !isMagicCaptureMode) {
+            bindCameraUseCases(animateTransition = false)
+        }
+        updateSettingsPanelUi()
+        showStatus(if (enable) "Zoom sincronizzato attivo" else "Zoom sincronizzato disattivato")
+    }
+
+    // Rapporto tecnico: cosa espone davvero questo telefono alle app (lenti, estensioni, formati, fps, zoom)
+    private fun shareCameraDiagnostics() {
+        showStatus("Preparo la diagnostica fotocamera...")
+        val processor = zoomSyncProcessor
+        val session = listOf(
+            "Modalità" to (if (isVideoMode) currentVideoSubMode.label else currentPhotoMode.label),
+            "Camera agganciata" to "${activeBoundCameraId ?: "?"} (${if (isFrontCamera) "frontale" else "posteriore"})",
+            "Profilo riconosciuto" to "${activePixelLensProfile.modelDisplayName} / ${activePixelLensProfile.family.name}",
+            "Lenti rilevate" to discoveredRearSensors.values.joinToString { info ->
+                "${info.slot.name}=id ${info.physicalId}${if (info.openableCameraId != null) " apribile" else ""} ${info.focal35mmEq}mm ${info.maxMegapixels}MP"
+            },
+            "Estensione attiva" to extensionLabel(activeExtensionMode),
+            "Estensioni CameraX posteriore" to describeExtensions(CameraSelector.DEFAULT_BACK_CAMERA),
+            "Estensioni CameraX frontale" to describeExtensions(CameraSelector.DEFAULT_FRONT_CAMERA),
+            "Risoluzione foto" to (imageCapture?.resolutionInfo?.resolution?.let { "${it.width}x${it.height}" } ?: "-"),
+            "Ultra HDR richiesto/attivo" to "$ultraHdrEnabled / $activePhotoUsingUltraHdr",
+            "Intervallo fps mirino" to (activePhotoPreviewFpsRange?.let { "${it.lower}-${it.upper}" } ?: "-"),
+            "Zoom" to String.format(Locale.US, "%.2f (hw %.2f-%.2f)", desiredZoomRatio, minZoomRatio, maxHardwareZoomRatio),
+            "Zoom override HAL" to supportsZoomSettingsOverride.toString(),
+            "Zoom sincronizzato" to when {
+                !zoomSyncEnabled -> "spento"
+                zoomSyncFailedThisSession -> "non riuscito, mirino classico"
+                isZoomSyncActive && processor != null -> String.format(
+                    Locale.US, "attivo, latenza %.0f ms, sensore %.1f fps, %d fotogrammi",
+                    processor.model.latencyMs(), processor.model.measuredFps(), processor.framesRendered
+                )
+                else -> "in attesa"
+            },
+            "Ultima esposizione" to String.format(Locale.US, "ISO %d, %.1f ms", lastAutoIso, lastAutoExposureNs / 1_000_000.0),
+            "Buio stimato (0-1)" to String.format(Locale.US, "%.2f", lowLightFluidityEngine.getLowLightBlend())
+        )
+        runPhotoJob {
+            val uri = try {
+                val report = CameraDiagnostics.buildReport(this, session)
+                CameraDiagnostics.saveToDownloads(this, report)
+            } catch (_: Exception) {
+                null
+            }
+            runOnUiThread {
+                if (uri == null) {
+                    showStatus("Diagnostica non riuscita")
+                } else {
+                    showStatus("Diagnostica salvata in Download/GcamPro")
+                    try {
+                        val send = Intent(Intent.ACTION_SEND)
+                            .setType("text/plain")
+                            .putExtra(Intent.EXTRA_STREAM, uri)
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        startActivity(Intent.createChooser(send, "Condividi diagnostica"))
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+    }
+
+    private fun extensionLabel(mode: Int): String = when (mode) {
+        ExtensionMode.NIGHT -> "NOTTURNA"
+        ExtensionMode.AUTO -> "AUTO"
+        ExtensionMode.HDR -> "HDR"
+        else -> "nessuna"
+    }
+
+    private fun describeExtensions(selector: CameraSelector): String {
+        val ext = extensionsManager ?: return "gestore non disponibile"
+        val modes = listOf(ExtensionMode.AUTO, ExtensionMode.HDR, ExtensionMode.NIGHT)
+        return modes.joinToString { mode ->
+            val available = try {
+                ext.isExtensionAvailable(selector, mode)
+            } catch (_: Exception) {
+                false
+            }
+            "${extensionLabel(mode)}=${if (available) "sì" else "no"}"
+        }
     }
 
     private fun setSegmentStyle(view: TextView, active: Boolean) {

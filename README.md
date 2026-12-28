@@ -1,3 +1,17 @@
+## Novità v6.08 (`versionCode = 122`)
+- **Zoom sincronizzato nel mirino Foto (`ZoomSyncModel.kt`, `ZoomSyncPreviewEffect.kt`, `MainActivity.kt`):**
+  - Ogni fotogramma viene scalato in GPU in base allo zoom reale con cui è stato esposto (`CONTROL_ZOOM_RATIO` + `SENSOR_TIMESTAMP`), alla frequenza del display: il mirino segue il dito anche quando il sensore scende a 15-30 fps.
+  - Zoom indietro senza scatti: la fotocamera riceve in anticipo il campo più largo, con latenza misurata sul telefono.
+  - Attivo in Foto, Ritratto e Macro senza estensioni. Se la GPU non risponde torna da solo al mirino classico. Si spegne da **Impostazioni → Comandi e interfaccia → Zoom sincronizzato**.
+- **Notturna automatica in modalità Foto (`MainActivity.kt`):** con `Notturna: Auto` e scena molto scura (sotto ~EV 2,6) lo scatto usa l'estensione Night Sight e poi torna alla sessione normale.
+- **File foto più puliti (`JpegMetadataTools.kt`, `StillDetailFilter.kt`, `MainActivity.kt`):**
+  - A `0,5×` e `1×` il JPEG resta quello dell'ISP, senza seconda compressione. La nitidezza extra si applica solo da `1,8×` in su e in Macro, senza più ritocco di colore.
+  - EXIF originale conservato per intero anche nelle foto rielaborate e nelle Ultra HDR (prima le Ultra HDR rielaborate lo perdevano tutto), con indice MPF della gain map corretto.
+  - Il file viene sostituito solo a elaborazione finita: se l'app viene chiusa a metà resta lo scatto originale.
+- **Otturatore subito libero (`MainActivity.kt`):** si può scattare di nuovo mentre la foto precedente è in elaborazione (fino a 3 in coda).
+- **Video più regolare (`AppleGradeVideoEffect.kt`):** la GPU disegna prima il filmato e poi il mirino, che non può più rallentare la registrazione.
+- **Diagnostica fotocamera (`CameraDiagnostics.kt`):** in Impostazioni, crea e condivide un rapporto di testo con lenti, estensioni, formati, fps e zoom realmente esposti dal telefono.
+
 ## Novità v6.07 (`versionCode = 121`)
 - **Nuova icona natalizia dell'app (obiettivo pro scuro + cappellino di Natale) (`mipmap-anydpi-v26`, `mipmap-mdpi..xxxhdpi`, `drawable/ic_launcher_background.xml`, `playstore/GcamPro-PlayStore-Icon-512x512.png`):**
   - Integrata la nuova Adaptive Icon ad alta risoluzione su tutte le densità Android (`mdpi`, `hdpi`, `xhdpi`, `xxhdpi`, `xxxhdpi`) con sfondo opaco coerente `#191E24` e centraggio calibrato nella **safe zone circolare (`66 dp` su `108 dp`)** così obiettivo, cappellino rosso e pon-pon bianco non vengono mai tagliati su Pixel Launcher né sugli altri launcher Android.
