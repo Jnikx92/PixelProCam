@@ -162,6 +162,15 @@ class Phone:
         img.save(os.path.join(self.out, f"{self.shots:03d}_{name}.jpg"), quality=80)
 
     def dump(self, tries=4):
+        nodes = self.read_screen(tries)
+        wait = next((n for n in nodes if n.id == "aerr_wait"), None)
+        if wait and not any("GcamPro" in n.text for n in nodes):
+            self.tap_xy(wait.cx, wait.cy)
+            time.sleep(1.5)
+            nodes = self.read_screen(tries)
+        return nodes
+
+    def read_screen(self, tries):
         last = ""
         for _ in range(3 if self.fast else 0):
             try:
@@ -1457,6 +1466,8 @@ def main():
         p.sh(f"pm uninstall {a.pkg}")
         print(run(["adb", "install", "-r", a.apk], 300).strip()[-200:], flush=True)
     p.sh("svc power stayon true; settings put system screen_off_timeout 1800000")
+    # Un telefono emulato lento mostra "System UI isn't responding" sopra a tutto. I blocchi dell'app si leggono dal registro
+    p.sh("settings put global hide_error_dialogs 1")
     # Le guide del sistema a schermo intero coprono i pulsanti
     p.sh("settings put secure immersive_mode_confirmations confirmed")
     ver = re.search(r"versionName=(\S+)", p.sh(f"dumpsys package {a.pkg}"))
