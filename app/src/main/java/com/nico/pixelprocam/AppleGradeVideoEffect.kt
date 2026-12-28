@@ -263,6 +263,13 @@ class VideoGradePainter : ZoomPainter {
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0)
     }
 
+    override fun warm(step: Int, compositor: ZoomCompositor, camera: Int) {
+        val pass = (if (step == 0) zoomPass else recordPass) ?: return
+        GLES20.glUseProgram(pass.program)
+        apply(if (step == 0) zoomGrade else recordGrade)
+        compositor.warm(pass, if (step == 0) 0 else camera)
+    }
+
     override fun paintViewfinder(compositor: ZoomCompositor, matrix: FloatArray) {
         val pass = zoomPass ?: return
         GLES20.glUseProgram(pass.program)
