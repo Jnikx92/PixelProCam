@@ -1,0 +1,105 @@
+name: Collaudo su telefoni emulati
+
+on:
+  push:
+    branches: [ 'prove/**' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: collaudo-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: chiave
+        run: echo "k=$(git ls-files -s app '*.gradle.kts' gradle.properties | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: apk
+          key: apk-collaudo-${{ steps.chiave.outputs.k }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+      - name: Compila la versione attuale
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          gradle assembleProva -PabiProva=x86_64 --no-daemon --console=plain | tail -30
+          mkdir -p apk && cp app/build/outputs/apk/prova/*.apk apk/attuale.apk
+          cp app/build/outputs/mapping/prova/mapping.txt apk/mapping-attuale.txt || true
+      - id: cache608
+        uses: actions/cache@v4
+        with:
+          path: apk608
+          key: apk-collaudo-608-v2
+      - name: Compila la 6.08 per il confronto
+        if: steps.cache608.outputs.cache-hit != 'true'
+        run: |
+          git worktree add ../v608 f85a729
+          cd ../v608
+          sed -i 's/abiFilters += "arm64-v8a"/abiFilters += "x86_64"/' app/build.gradle.kts
+          gradle assembleProva --no-daemon --console=plain | tail -30 || gradle assembleDebug --no-daemon --console=plain | tail -30
+          mkdir -p "$GITHUB_WORKSPACE/apk608"
+          cp app/build/outputs/apk/*/*.apk "$GITHUB_WORKSPACE/apk608/v608.apk"
+      - run: ls -la apk apk608
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk-collaudo
+          path: |
+            apk
+            apk608
+
+  telefono:
+    needs: apk
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { api: 34, nome: a34 }
+          - { api: 36, nome: a36 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: apk-collaudo
+          path: pacchi
+      - name: Attiva la virtualizzazione
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+          sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm; ls -l /dev/kvm; nproc; free -g | head -2
+          (sudo apt-get install -y -qq ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)) >/dev/null 2>&1; ffprobe -version | head -1
+          pip install --quiet numpy pillow
+      - name: Avvia il telefono emulato
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --list 2>/dev/null | grep -E 'system-images;android-(29|3[0-9]|4[0-9])[^;]*;(google_apis|google_apis_ps16k|google_atd|default|aosp_atd)[^;]*;x86_64' | awk '{print $1}' | sort -u | tr '\n' ' ' || true
+          bash collaudo/emulatore.sh ${{ matrix.api }} pixel_7_pro emulated
+      - name: Prova la versione attuale
+        run: |
+          python3 collaudo/collaudo.py --titolo "Versione attuale" --pkg com.nico.gcampro.prova --apk pacchi/apk/attuale.apk --out ris/attuale || true
+      - name: Pubblica i risultati
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rm -f ris/*/file_*.mp4 ris/*/file_*.dng
+          cp "$RUNNER_TEMP/emulatore.log" ris/ || true
+          tar czf "ris-${{ matrix.nome }}.tgz" ris
+          gh release view prove-collaudo >/dev/null 2>&1 || gh release create prove-collaudo --prerelease --title "Risultati del collaudo (temporaneo)" --notes "File di lavoro del collaudo automatico." || true
+          gh release upload prove-collaudo "ris-${{ matrix.nome }}.tgz" --clobber

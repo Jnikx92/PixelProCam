@@ -56,8 +56,8 @@ android {
             signingConfig = signingConfigs.getByName("prova")
             ndk {
                 debugSymbolLevel = "NONE"
-                // Solo telefoni a 64 bit: l'APK da scaricare pesa molto meno
-                abiFilters += "arm64-v8a"
+                // Solo telefoni a 64 bit: l'APK da scaricare pesa molto meno. Il collaudo usa -PabiProva=x86_64
+                abiFilters += (findProperty("abiProva") as String? ?: "arm64-v8a").split(",")
             }
         }
     }
