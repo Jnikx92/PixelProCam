@@ -311,9 +311,10 @@ class DirectCameraTest {
             assertNotNull("nessuna misura di foto 4:3", photo)
             for (want in listOf(24, 30, 60)) {
                 val fps = facts.videoFps(want, 1920, 1080)
-                assertTrue("fps impossibili: $fps", fps in listOf(24, 30, 60) && fps <= want)
+                // Dove i 24 fps mancano si registra a 30, mai a 60
+                assertTrue("chiesti $want fps, promessi $fps", fps in listOf(24, 30, 60) && fps <= maxOf(want, 30))
                 val range = facts.videoRange(fps)
-                assertTrue("intervallo non dichiarato: $range", range == null || facts.fps.any { it.low == range.lower && it.high == range.upper })
+                assertTrue("$fps fps senza un intervallo dichiarato: $range", range != null && facts.fps.any { it.low == range.lower && it.high == range.upper })
             }
             note(
                 "fotocamera ${facts.cameraId}: foto $photo, 60 fps in 1080p=${facts.videoFps(60, 1920, 1080) == 60}, " +
