@@ -14588,6 +14588,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun selectRearSensor(slot: RearSensorSlot) {
         if (isFrontCamera || activeRecording != null) return
         if (slot == RearSensorSlot.TELEPHOTO && !hasPhysicalTelephoto()) return
+        if (slot == RearSensorSlot.ULTRAWIDE && RearSensorSlot.ULTRAWIDE !in discoveredRearSensors && minZoomRatio > 0.78f) {
+            // Prima la voce si accendeva lo stesso, ma si continuava a usare la principale
+            showModeBanner("Questo telefono non ha un grandangolare utilizzabile dalle app")
+            return
+        }
         if (slot == RearSensorSlot.MACRO) {
             if (!hasPhysicalMacro()) return
             if (discoveredRearSensors[RearSensorSlot.MACRO]?.openableCameraId == null) {
