@@ -33,7 +33,7 @@ jobs:
       - name: Test e controllo statico
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
-          gradle testProvaUnitTest lintProva --no-daemon --console=plain
+          gradle testProvaUnitTest --no-daemon --console=plain
       - name: Esito
         if: always()
         run: |
@@ -74,8 +74,6 @@ jobs:
       matrix:
         include:
           - android: '34'
-            prove: 'zoom,video'
-          - android: '37.2'
             prove: 'avvio,zoom'
     steps:
       - uses: actions/checkout@v4

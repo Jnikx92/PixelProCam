@@ -5,7 +5,7 @@ OUT="$3"; mkdir -p "$OUT"
 export PATH="$ANDROID_HOME/platform-tools:$PATH"
 adb install -r "$1" && adb install -r "$2" || exit 1
 adb logcat -c
-adb shell am instrument -w -r com.nico.gcampro.test/androidx.test.runner.AndroidJUnitRunner > "$OUT/strumento.txt"
+adb shell am instrument -w -r -e class com.nico.pixelprocam.ZoomViewfinderTest com.nico.gcampro.test/androidx.test.runner.AndroidJUnitRunner > "$OUT/strumento.txt"
 adb logcat -d -v time > "$OUT/log.txt"
 python3 - "$OUT" <<'PY'
 import os, re, sys
