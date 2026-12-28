@@ -85,6 +85,7 @@ import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.camera2.interop.CaptureRequestOptions
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+import androidx.camera.camera2.interop.camera2Interop
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraFilter
 import androidx.camera.core.CameraSelector
@@ -643,6 +644,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     @Volatile private var isZoomSyncActive: Boolean = false
     private var lastDesiredHwZoom: Float = 1.0f
     private var needsRebindOnResume: Boolean = false
+    // Fusione multi-scatto (BurstShots + BurstFusion) e registro tempi per la diagnostica
+    private var burstFusionEnabled: Boolean = true
+    private val shotLog = ShotLog()
+    @Volatile private var lastAfState: Int = CaptureResult.CONTROL_AF_STATE_INACTIVE
+    @Volatile private var lastAeState: Int = CaptureResult.CONTROL_AE_STATE_INACTIVE
+    @Volatile private var lastTelemetryMs: Long = 0L
     @Volatile private var isDualStreamZoomActive: Boolean = false
     @Volatile private var dualStreamUnsupportedOnDevice: Boolean = false
     private var isDualStreamVideoRecording: Boolean = false
@@ -1169,6 +1176,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             LensColorHarmonyMode.AUTO
         )
         zoomSyncEnabled = prefs.getBoolean("zoom_sync_enabled", true)
+        burstFusionEnabled = prefs.getBoolean("burst_fusion_enabled", true)
     }
 
     private fun savePreferences() {
@@ -1214,6 +1222,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             .putBoolean("max_media_quality", maxMediaQualityEnabled)
             .putString("lens_color_harmony_mode", lensColorHarmonyMode.name)
             .putBoolean("zoom_sync_enabled", zoomSyncEnabled)
+            .putBoolean("burst_fusion_enabled", burstFusionEnabled)
             .apply()
     }
 
@@ -4570,9 +4579,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 videoCapture = null
                 quickVideoPrebound = false
                 activePhotoUsingUltraHdr = false
-                // Usa SEMPRE CAPTURE_MODE_MAXIMIZE_QUALITY per la fusione multi-frame HDR+ / Tensor ISP (mai ZSL singolo frame)
                 val captureBuilder = ImageCapture.Builder()
-                    .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+                    .also { tunePhotoRequest(it, provider, effectiveSelector) }
                     .setJpegQuality(if (maxMediaQualityEnabled) 100 else 98)
                     .setTargetRotation(currentTargetRotation)
                     .setResolutionSelector(captureResolutionSelector)
@@ -4650,7 +4658,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         effectiveSelector
                     }
                     val fbCaptureBuilder = ImageCapture.Builder()
-                        .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+                        .also { tunePhotoRequest(it, provider, fallbackSelector) }
                         .setJpegQuality(if (maxMediaQualityEnabled) 100 else 98)
                         .setTargetRotation(currentTargetRotation)
                         .setResolutionSelector(captureResolutionSelector)
@@ -4732,7 +4740,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         activePhotoPreviewFpsRange = null
                         activePhotoUsingUltraHdr = false
                         val safeCapture = ImageCapture.Builder()
-                            .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+                            .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
                             .setJpegQuality(if (maxMediaQualityEnabled) 100 else 98)
                             .setTargetRotation(currentTargetRotation)
                             .setResolutionSelector(captureResolutionSelector)
@@ -4864,6 +4872,92 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             provider.unbindAll()
             null
         }
+    }
+
+    /**
+     * Richiesta della sola foto (il mirino non cambia).
+     *
+     * Con CAPTURE_MODE_MAXIMIZE_QUALITY CameraX rifà fuoco e pre-esposizione prima di ogni scatto e aspetta fino a un
+     * secondo; l'elaborazione del telefono però è la stessa. Qui lo scatto parte subito e al fuoco pensa
+     * [whenCameraSettles], che aspetta solo se serve davvero.
+     *
+     * Rumore, contorni e toni restano dichiarati in "alta qualità" e ZSL attivo: sono le condizioni con cui il driver
+     * dei Pixel usa più fotogrammi per una foto, anche se per il mirino si chiedono impostazioni veloci.
+     */
+    private fun tunePhotoRequest(builder: ImageCapture.Builder, provider: ProcessCameraProvider, selector: CameraSelector) {
+        if (activeExtensionMode != ExtensionMode.NONE) {
+            // Notturna e HDR+ di Google gestiscono da sole tutta la sequenza
+            builder.setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+            return
+        }
+        builder.setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+        try {
+            val info = Camera2CameraInfo.from(provider.getCameraInfo(selector))
+            fun has(key: CameraCharacteristics.Key<IntArray>, mode: Int): Boolean =
+                info.getCameraCharacteristic(key)?.contains(mode) == true
+            val hqNoise = has(
+                CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES,
+                CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY
+            )
+            val hqEdge = has(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES, CameraMetadata.EDGE_MODE_HIGH_QUALITY)
+            val hqTone = has(
+                CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES,
+                CameraMetadata.TONEMAP_MODE_HIGH_QUALITY
+            )
+            val zeroLag = currentPhotoMode != PhotoMode.LONG_EXPOSURE
+            builder.camera2Interop {
+                if (hqNoise) {
+                    setStillCaptureRequestOption(
+                        CaptureRequest.NOISE_REDUCTION_MODE, CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY
+                    )
+                }
+                if (hqEdge) {
+                    setStillCaptureRequestOption(CaptureRequest.EDGE_MODE, CameraMetadata.EDGE_MODE_HIGH_QUALITY)
+                }
+                if (hqTone) {
+                    setStillCaptureRequestOption(CaptureRequest.TONEMAP_MODE, CameraMetadata.TONEMAP_MODE_HIGH_QUALITY)
+                }
+                setStillCaptureRequestOption(CaptureRequest.CONTROL_ENABLE_ZSL, zeroLag)
+                setStillCaptureCallback(ContextCompat.getMainExecutor(this@MainActivity), stillResultCallback)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private val stillResultCallback = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureCompleted(
+            session: CameraCaptureSession,
+            request: CaptureRequest,
+            result: TotalCaptureResult
+        ) {
+            shotLog.onStillResult(result)
+        }
+    }
+
+    /**
+     * Esegue [action] appena fuoco ed esposizione sono fermi, cioè quasi sempre subito. Aspetta al massimo
+     * [focusTimeoutMs] per il fuoco e 160 ms per la luce.
+     */
+    private fun whenCameraSettles(focusTimeoutMs: Long, action: () -> Unit) {
+        val started = SystemClock.elapsedRealtime()
+        val poll = object : Runnable {
+            override fun run() {
+                val now = SystemClock.elapsedRealtime()
+                val waited = now - started
+                val fresh = activeExtensionMode == ExtensionMode.NONE && now - lastTelemetryMs < 400L
+                val focusing = fresh && continuousAutoFocusEnabled && manualFocusDist == null && minFocusDistance > 0f &&
+                    (lastAfState == CaptureResult.CONTROL_AF_STATE_PASSIVE_SCAN ||
+                        lastAfState == CaptureResult.CONTROL_AF_STATE_ACTIVE_SCAN)
+                val metering = fresh && manualIso == null && manualShutterNs == null &&
+                    lastAeState == CaptureResult.CONTROL_AE_STATE_SEARCHING
+                if ((focusing && waited < focusTimeoutMs) || (metering && waited < 160L)) {
+                    mainHandler.postDelayed(this, 12L)
+                } else {
+                    action()
+                }
+            }
+        }
+        poll.run()
     }
 
     private fun inspectCameraCapabilities(boundCamera: Camera) {
@@ -7540,9 +7634,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 }
                 isNightFallbackMode -> {
                     opts.setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
-                    opts.setCaptureRequestOption(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY)
-                    if (supportsFastEdge) {
-                        opts.setCaptureRequestOption(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_FAST)
+                    if (supportsFastNoiseReduction) {
+                        // Solo per il mirino: la foto usa sempre l'alta qualità (vedi tunePhotoRequest)
+                        opts.setCaptureRequestOption(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_FAST)
                     }
                 }
                 else -> {
@@ -7564,6 +7658,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             request: CaptureRequest,
             result: TotalCaptureResult
         ) {
+            result.get(CaptureResult.CONTROL_AF_STATE)?.let { lastAfState = it }
+            result.get(CaptureResult.CONTROL_AE_STATE)?.let { lastAeState = it }
+            lastTelemetryMs = SystemClock.elapsedRealtime()
             val iso = result.get(CaptureResult.SENSOR_SENSITIVITY)
             val exp = result.get(CaptureResult.SENSOR_EXPOSURE_TIME)
             val focalMm = result.get(CaptureResult.LENS_FOCAL_LENGTH)
@@ -8363,6 +8460,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             haptics.click(it)
             pulseTapAnimation(it)
             setZoomSyncEnabled(true)
+        }
+        binding.settingsPanelInclude.btnSettingsBurstOff.setOnClickListener {
+            haptics.tick(it)
+            setBurstFusionEnabled(false)
+        }
+        binding.settingsPanelInclude.btnSettingsBurstOn.setOnClickListener {
+            haptics.tick(it)
+            setBurstFusionEnabled(true)
         }
         binding.settingsPanelInclude.btnSettingsExportDiag.setOnClickListener {
             haptics.confirm(it)
@@ -10133,6 +10238,17 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val focusRecent = (SystemClock.elapsedRealtime() - lastPortraitFocusTimeMs) <= 12_000L
         val portraitFocusX = if (focusRecent) lastPortraitFocusNormX else 0.5f
         val portraitFocusY = if (focusRecent) lastPortraitFocusNormY else 0.46f
+        val shot = shotLog.begin(
+            String.format(
+                Locale.US, "%s %s %.1fx%s", SimpleDateFormat("HH:mm:ss", Locale.US).format(Date()),
+                currentPhotoMode.label, capturedZoomRatio, if (capturedFront) " frontale" else ""
+            ) + (if (capturedExtMode != ExtensionMode.NONE) " est. ${extensionLabel(capturedExtMode)}" else "")
+        )
+        val burst = planBurst(capturedZoomRatio)?.let { plan ->
+            BurstCapture(capture, ContextCompat.getMainExecutor(this), plan) { taken ->
+                showStatus("Tieni fermo • ${taken + 1}/${plan.extraFrames + 1}")
+            }
+        }
         val wantSyntheticUhdrFallback = ultraHdrEnabled &&
             !rawDngEnabled &&
             !activePhotoUsingUltraHdr &&
@@ -10158,8 +10274,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val executeTakePicture = {
             if (captureDispatched.compareAndSet(false, true)) {
                 animateShutterFlash()
+                shot.sent()
                 showStatus(
-                    when (currentPhotoMode) {
+                    if (burst != null) "Tieni fermo • 1/${burst.plan.extraFrames + 1}" else when (currentPhotoMode) {
                         PhotoMode.NIGHT -> "Elaborazione Foto Notturna..."
                         PhotoMode.PORTRAIT -> if (activeBlurLevel == PortraitBokehEngine.BlurLevel.AUTO) {
                             "Elaborazione Ritratto Auto..."
@@ -10175,20 +10292,32 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     ContextCompat.getMainExecutor(this),
                     object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                    shot.saved()
                     endAutoNightShot()
                     // Lo scatto è già al sicuro su disco: l'otturatore torna subito disponibile e l'elaborazione
-                    // prosegue in coda (al massimo 3 foto, poi si aspetta).
+                    // prosegue in coda (al massimo 3 foto, poi si aspetta). Con la fusione prima finisce la raffica.
                     val queued = pendingPhotoJobs.incrementAndGet()
                     val shutterFreed = externalCaptureAction == null && queued < 3
-                    if (shutterFreed) isCapturing = false
+                    if (shutterFreed) {
+                        if (burst == null) {
+                            isCapturing = false
+                        } else {
+                            burst.whenFinished {
+                                isCapturing = false
+                                showStatus("Fusione in corso • puoi già muoverti")
+                            }
+                        }
+                    }
+                    outputFileResults.savedUri?.let { if (externalCaptureAction == null) loadPhotoThumbnail(it) }
                     runPhotoJob {
                     try {
                     val savedUri = outputFileResults.savedUri
+                    val extraShots = burst?.await().orEmpty()
                     var portraitResult: PortraitBokehEngine.BokehResult? = null
                     if (savedUri != null) {
                         // Applica ritaglio super-zoom, sfocato Ritratto 3D, miglioramento notturno OIS, dettaglio adattivo tele, stile colore e/o Ombre+
                         if (extraDigitalCrop > 1.03f || activeStyleMatrix != null || doShadowBoost ||
-                            doPortraitBokeh || doNightFallbackEnhance || doAdaptiveStillDetail
+                            doPortraitBokeh || doNightFallbackEnhance || doAdaptiveStillDetail || extraShots.isNotEmpty()
                         ) {
                             portraitResult = applyPostCaptureProcessing(
                                 uri = savedUri,
@@ -10204,7 +10333,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                                 isFrontShot = capturedFront,
                                 applyNightFallbackBoost = doNightFallbackEnhance,
                                 applyAdaptiveStillDetail = doAdaptiveStillDetail,
-                                usedVendorExtension = (capturedExtMode != ExtensionMode.NONE)
+                                usedVendorExtension = (capturedExtMode != ExtensionMode.NONE),
+                                burstShots = extraShots,
+                                burstPlan = burst?.plan,
+                                shot = shot
                             )
                         }
                         if (wantSyntheticUhdrFallback) {
@@ -10218,6 +10350,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         lastSavedMimeType = "image/jpeg"
                         loadPhotoThumbnail(savedUri)
                     }
+                    shot.ready()
                     if (!shutterFreed) isCapturing = false
                     runOnUiThread {
                         updateQuickShareButtonState()
@@ -10256,12 +10389,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 }
 
                 override fun onError(exception: ImageCaptureException) {
+                    burst?.cancel()
                     endAutoNightShot()
                     isCapturing = false
                     showStatus("Errore scatto: ${exception.message}")
                 }
             }
         )
+                burst?.start()
             }
         }
 
@@ -10270,7 +10405,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val boundCam = camera
         val isPhotoOrPortraitTele = !isVideoMode && (doPortraitBokeh || currentPhotoMode == PhotoMode.STANDARD) && capturedZoomRatio >= 3.8f
         val isRearMacroAfShot = !isVideoMode && !isFrontCamera && currentPhotoMode == PhotoMode.MACRO
+        // In Foto con il tele, se il fuoco è già fermo si scatta senza rifarlo
+        val alreadySharp = !doPortraitBokeh && !isRearMacroAfShot &&
+            SystemClock.elapsedRealtime() - lastTelemetryMs < 400L &&
+            (lastAfState == CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED ||
+                lastAfState == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED)
         val needsPrecisionAfLock = (isPhotoOrPortraitTele || isRearMacroAfShot) &&
+            !alreadySharp &&
             !isFrontCamera &&
             continuousAutoFocusEnabled &&
             manualFocusDist == null &&
@@ -10307,7 +10448,54 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 executeTakePicture()
             }
         } else {
-            executeTakePicture()
+            whenCameraSettles(focusTimeoutMs = 380L) { executeTakePicture() }
+        }
+    }
+
+    /**
+     * Decide se questa foto merita più scatti da fondere. Null = uno scatto solo.
+     *
+     * Con Notturna o HDR+ di Google attive non serve: la fusione la fa già il telefono. Negli altri casi conviene
+     * quando c'è poca luce o quando lo zoom ingrandisce in digitale oltre la risoluzione vera della lente.
+     */
+    private fun planBurst(zoom: Float): BurstPlan? {
+        if (!burstFusionEnabled || activeExtensionMode != ExtensionMode.NONE) return null
+        if (isVideoMode || isMagicCaptureMode || isDualStreamZoomActive || externalCaptureAction != null) return null
+        if (rawDngEnabled || flashMode != FlashMode.OFF) return null
+        if ((manualShutterNs ?: 0L) > 250_000_000L) return null
+        val night = currentPhotoMode == PhotoMode.NIGHT
+        if (!night && currentPhotoMode != PhotoMode.STANDARD && currentPhotoMode != PhotoMode.PORTRAIT &&
+            currentPhotoMode != PhotoMode.MACRO
+        ) {
+            return null
+        }
+
+        // Quanto la foto ingrandisce oltre i pixel veri: 1x, 2x (ritaglio del sensore principale), 5x e 10x sono pieni
+        val tele = getTelephotoOpticalZoom()
+        val full = when {
+            isFrontCamera -> zoom
+            zoom < 1f -> getUltrawideOpticalZoom()
+            hasPhysicalTelephoto() && zoom >= tele * 2f -> tele * 2f
+            hasPhysicalTelephoto() && zoom >= tele * 0.98f -> tele
+            zoom >= 2f -> 2f
+            else -> 1f
+        }
+        val magnified = (zoom / full.coerceAtLeast(0.1f)).coerceAtLeast(1f)
+        val sharpen = if (magnified >= 1.4f) (0.28f + (magnified - 1.4f) * 0.32f).coerceAtMost(0.95f) else 0f
+
+        if (night) return BurstPlan(6, 3_400L, 1f, 1f, max(sharpen, 0.18f), "notte")
+
+        // I sensori più piccoli (ultra-grandangolo, tele, frontale) fanno grana prima del principale
+        val mainSensor = !isFrontCamera && zoom >= 1f && (!hasPhysicalTelephoto() || zoom < tele * 0.98f)
+        val grain = if (manualIso != null) manualIso!!.toFloat() else lastAutoIso * (if (mainSensor) 1f else 1.7f)
+        val nightAllowed = nightSightQuickMode != NightSightQuickMode.OFF
+        val veryDark = nightAllowed && lowLightFluidityEngine.getLowLightBlend() >= 0.78f
+        return when {
+            veryDark -> BurstPlan(5, 2_600L, 0.40f, 1f, sharpen, "buio")
+            nightAllowed && grain >= 1000f -> BurstPlan(4, 1_900L, 0f, 0.8f, sharpen, "poca luce")
+            nightAllowed && grain >= 480f -> BurstPlan(3, 1_400L, 0f, 0.5f, sharpen, "interno")
+            magnified >= 1.4f -> BurstPlan(4, 1_400L, 0f, 0f, sharpen, "zoom")
+            else -> null
         }
     }
 
@@ -10499,13 +10687,24 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         isFrontShot: Boolean = false,
         applyNightFallbackBoost: Boolean = false,
         applyAdaptiveStillDetail: Boolean = false,
-        usedVendorExtension: Boolean = false
+        usedVendorExtension: Boolean = false,
+        burstShots: List<ByteArray> = emptyList(),
+        burstPlan: BurstPlan? = null,
+        shot: ShotLog.Shot? = null
     ): PortraitBokehEngine.BokehResult? {
         var portraitResult: PortraitBokehEngine.BokehResult? = null
         try {
+            val originalJpeg = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
             // Blocco EXIF originale della fotocamera: viene ricopiato intero nel file rielaborato (anche Ultra HDR)
-            val originalExif = contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                ?.let { JpegMetadataTools.extractExifSegment(it) }
+            val originalExif = JpegMetadataTools.extractExifSegment(originalJpeg)
+            // Con più scatti a disposizione fa da riferimento il meno mosso
+            val sharpest = if (burstShots.isNotEmpty()) BurstMerger.sharpestIndex(originalJpeg, burstShots) else 0
+            val sourceJpeg = if (sharpest == 0) originalJpeg else burstShots[sharpest - 1]
+            val otherJpegs = if (sharpest == 0) {
+                burstShots
+            } else {
+                listOf(originalJpeg) + burstShots.filterIndexed { i, _ -> i != sharpest - 1 }
+            }
             val exifTagsToKeep = arrayOf(
                 ExifInterface.TAG_MAKE,
                 ExifInterface.TAG_MODEL,
@@ -10541,6 +10740,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             }
 
             var regionCropped = false
+            var usedRegion: Rect? = null
             var rawBmp: Bitmap? = null
             val decodeOpts = BitmapFactory.Options().apply {
                 inMutable = true
@@ -10549,9 +10749,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             if (scaleFactor > 1.03f) {
                 try {
                     val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    contentResolver.openInputStream(uri)?.use { stream ->
-                        BitmapFactory.decodeStream(stream, null, boundsOpts)
-                    }
+                    BitmapFactory.decodeByteArray(sourceJpeg, 0, sourceJpeg.size, boundsOpts)
                     val rawW = boundsOpts.outWidth
                     val rawH = boundsOpts.outHeight
                     if (rawW >= 128 && rawH >= 128) {
@@ -10560,20 +10758,19 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         val left = ((rawW - cropRawW) / 2).coerceAtLeast(0)
                         val top = ((rawH - cropRawH) / 2).coerceAtLeast(0)
                         val cropRect = Rect(left, top, left + cropRawW, top + cropRawH)
-                        contentResolver.openInputStream(uri)?.use { stream ->
-                            val decoder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                BitmapRegionDecoder.newInstance(stream)
-                            } else {
-                                @Suppress("DEPRECATION")
-                                BitmapRegionDecoder.newInstance(stream, false)
-                            }
-                            if (decoder != null) {
-                                try {
-                                    rawBmp = decoder.decodeRegion(cropRect, decodeOpts)
-                                    regionCropped = (rawBmp != null)
-                                } finally {
-                                    decoder.recycle()
-                                }
+                        val decoder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            BitmapRegionDecoder.newInstance(sourceJpeg, 0, sourceJpeg.size)
+                        } else {
+                            @Suppress("DEPRECATION")
+                            BitmapRegionDecoder.newInstance(sourceJpeg, 0, sourceJpeg.size, false)
+                        }
+                        if (decoder != null) {
+                            try {
+                                rawBmp = decoder.decodeRegion(cropRect, decodeOpts)
+                                regionCropped = (rawBmp != null)
+                                if (regionCropped) usedRegion = cropRect
+                            } finally {
+                                decoder.recycle()
                             }
                         }
                     }
@@ -10584,11 +10781,32 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             }
 
             if (rawBmp == null) {
-                rawBmp = contentResolver.openInputStream(uri)?.use { stream ->
-                    BitmapFactory.decodeStream(stream, null, decodeOpts)
+                rawBmp = BitmapFactory.decodeByteArray(sourceJpeg, 0, sourceJpeg.size, decodeOpts)
+            }
+            var decoded = rawBmp ?: return null
+
+            // Fusione degli scatti prima di ogni altra lavorazione, sui pixel così come li ha dati la fotocamera
+            var fused = false
+            if (burstPlan != null && (otherJpegs.isNotEmpty() || applyNightFallbackBoost)) {
+                if (!decoded.isMutable) {
+                    val copy = decoded.copy(Bitmap.Config.ARGB_8888, true)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && decoded.hasGainmap()) {
+                        copy.gainmap = decoded.gainmap
+                    }
+                    decoded.recycle()
+                    decoded = copy
+                }
+                val outcome = BurstMerger.merge(decoded, otherJpegs, usedRegion, burstPlan)
+                fused = outcome != null
+                shot?.fusion = if (outcome == null) {
+                    "fusione non eseguita (memoria), scatti ${otherJpegs.size + 1}"
+                } else {
+                    String.format(
+                        Locale.US, "fusione %s: %d di %d scatti, rif. %d, rumore %.1f, %d ms",
+                        burstPlan.reason, outcome.merged, outcome.captured, sharpest + 1, outcome.noise, outcome.millis
+                    )
                 }
             }
-            val decoded = rawBmp ?: return null
 
             var finalGainmap: Gainmap? = null
             var rotatedGainmapContents: Bitmap? = null
@@ -10681,7 +10899,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 )
                 // Se in Ritratto Auto non c'era nessun soggetto e non ci sono altri effetti/ritagli da scrivere,
                 // lascia intatto il JPEG ISP/Ultra HDR originale senza ricompressione!
-                if (portraitResult?.applied == false && scaleFactor <= 1.03f && !applyShadowBoost && styleMatrix == null) {
+                if (portraitResult?.applied == false && scaleFactor <= 1.03f && !applyShadowBoost && styleMatrix == null && !fused) {
                     working.recycle()
                     if (deferredRecycle != null && !deferredRecycle.isRecycled) deferredRecycle.recycle()
                     if (rotatedGainmapContents != null && !rotatedGainmapContents.isRecycled) rotatedGainmapContents.recycle()
@@ -10689,7 +10907,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 }
             }
 
-            if (applyNightFallbackBoost) {
+            if (applyNightFallbackBoost && !fused) {
                 if (!working.isMutable) {
                     val mut = working.copy(Bitmap.Config.ARGB_8888, true)
                     if (finalGainmap != null && working === decoded) {
@@ -10702,7 +10920,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 applyNightFallbackToneBoostInPlace(working)
             }
 
-            if (applyAdaptiveStillDetail) {
+            // Dopo la fusione con recupero di nitidezza un secondo passaggio farebbe solo aloni
+            if (applyAdaptiveStillDetail && !(fused && (burstPlan?.sharpen ?: 0f) > 0f)) {
                 if (!working.isMutable) {
                     val mut = working.copy(Bitmap.Config.ARGB_8888, true)
                     if (finalGainmap != null && working === decoded) {
@@ -14758,6 +14977,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         setSegmentStyle(binding.settingsPanelInclude.btnSettingsHapticOn, haptics.enabled)
         binding.settingsPanelInclude.tvSettingsHapticSub.text = if (haptics.enabled) "Attivo su tasti e zoom" else "Disattivato"
 
+        setSegmentStyle(binding.settingsPanelInclude.btnSettingsBurstOff, !burstFusionEnabled)
+        setSegmentStyle(binding.settingsPanelInclude.btnSettingsBurstOn, burstFusionEnabled)
+        binding.settingsPanelInclude.tvSettingsBurstSub.text = when {
+            !burstFusionEnabled -> "Spenta: sempre uno scatto solo"
+            activeExtensionMode != ExtensionMode.NONE -> "Ora ci pensa la fusione di Google"
+            else -> "Più scatti con poca luce o zoom spinto: meno grana, più dettaglio"
+        }
         setSegmentStyle(binding.settingsPanelInclude.btnSettingsZoomSyncOff, !zoomSyncEnabled)
         setSegmentStyle(binding.settingsPanelInclude.btnSettingsZoomSyncOn, zoomSyncEnabled)
         binding.settingsPanelInclude.tvSettingsZoomSyncSub.text = when {
@@ -14784,6 +15010,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
         updateSettingsPanelUi()
         showStatus(if (enable) "Zoom sincronizzato attivo" else "Zoom sincronizzato disattivato")
+    }
+
+    private fun setBurstFusionEnabled(enable: Boolean) {
+        if (burstFusionEnabled == enable) return
+        burstFusionEnabled = enable
+        savePreferences()
+        updateSettingsPanelUi()
+        showStatus(if (enable) "Fusione multi-scatto attiva" else "Fusione multi-scatto disattivata")
     }
 
     // Rapporto tecnico: cosa espone davvero questo telefono alle app (lenti, estensioni, formati, fps, zoom)
@@ -14815,8 +15049,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 else -> "in attesa"
             },
             "Ultima esposizione" to String.format(Locale.US, "ISO %d, %.1f ms", lastAutoIso, lastAutoExposureNs / 1_000_000.0),
-            "Buio stimato (0-1)" to String.format(Locale.US, "%.2f", lowLightFluidityEngine.getLowLightBlend())
-        )
+            "Buio stimato (0-1)" to String.format(Locale.US, "%.2f", lowLightFluidityEngine.getLowLightBlend()),
+            "Fusione multi-scatto" to (if (burstFusionEnabled) "attiva" else "spenta"),
+            "Memoria app" to "${Runtime.getRuntime().maxMemory() / 1_048_576} MB"
+        ) + shotLog.lines().mapIndexed { i, line -> "Scatto ${i + 1}" to line }
         runPhotoJob {
             val uri = try {
                 val report = CameraDiagnostics.buildReport(this, session)
