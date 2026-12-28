@@ -3835,6 +3835,19 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         return (activeFacts ?: return true).videoFps(60, w, h) == 60
     }
 
+    /** Fps che un video avrebbe davvero con la fotocamera e la risoluzione attuali: quelli da scrivere sullo schermo. */
+    private fun realVideoFps(): Int {
+        val wanted = if (videoFps > 30 && !currentCameraSupports60Fps()) 30 else videoFps
+        val (w, h) = videoTargetSize()
+        return activeFacts?.videoFps(wanted, w, h) ?: wanted
+    }
+
+    /** I 24 fps "da cinema" si offrono solo se la fotocamera li dichiara: altrimenti il video uscirebbe a 30. */
+    private fun activeCameraHolds24(): Boolean {
+        val (w, h) = videoTargetSize()
+        return (activeFacts ?: return true).videoFps(24, w, h) == 24
+    }
+
     private fun videoTargetSize(): Pair<Int, Int> = when {
         isFrontCamera && !activePixelLensProfile.frontSupports4kVideo -> 1920 to 1080
         videoResolution == VideoResolution.FHD_1080P || !activeCameraRecords4k() -> 1920 to 1080
@@ -6556,7 +6569,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             displayRotation = getCurrentDisplayRotation(),
             videoWidth = effVideoRes.width,
             videoHeight = effVideoRes.height,
-            videoFps = if (!currentCameraSupports60Fps() && videoFps > 30) 30 else videoFps,
+            videoFps = realVideoFps(),
             videoBitrateBps = getTargetVideoBitrateBps(isMagic = false),
             useHevcVideo = hevcVideoEnabled,
             maxMediaQuality = maxMediaQualityEnabled
@@ -8051,7 +8064,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             ) {
                 val pixelPro = isPixelProLowLightDevice()
                 if (isVideoMode && currentVideoSubMode != VideoSubMode.NIGHT) {
-                    val effectiveMaxFps = if (!currentCameraSupports60Fps() && videoFps > 30) 30 else videoFps
+                    val effectiveMaxFps = realVideoFps()
                     val tuning = lowLightFluidityEngine.resolveTuning(activeSlotForLight, effectiveMaxFps, pixelPro)
                     val nextRange = videoFpsRange(tuning.recommendedFps)
                     if (nextRange != null && activeVideoLockedFpsRange != nextRange) {
@@ -14786,11 +14799,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         } else {
             videoResolution.supportedFps
         }
-        return if (!currentRearLensSupports60Fps()) {
-            base.filter { it <= 30 }
-        } else {
-            base
-        }
+        val reachable = if (!currentRearLensSupports60Fps()) base.filter { it <= 30 } else base
+        return if (activeCameraHolds24()) reachable else reachable.filter { it != 24 }.ifEmpty { listOf(30) }
     }
 
     private fun getRearSensorsSupportingOis(): List<RearSensorSlot> {
@@ -15002,7 +15012,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val allowedFps = getEffectiveSupportedFpsForCurrentCamera()
         var fpsAdjusted = false
         if (videoFps !in allowedFps) {
-            videoFps = if (60 in allowedFps) 60 else allowedFps.last()
+            videoFps = if (videoFps == 24 && 30 in allowedFps) 30 else if (60 in allowedFps) 60 else allowedFps.last()
             fpsAdjusted = true
         }
 
@@ -15030,6 +15040,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val allowedFps = getEffectiveSupportedFpsForCurrentCamera()
         if (targetFps !in allowedFps) {
             val msg = when {
+                targetFps == 24 && !isFrontCamera && !activeCameraHolds24() ->
+                    "Questa fotocamera non offre i 24 fps alle app • resta a 30"
                 isFrontCamera && !activePixelLensProfile.frontSupports4kVideo ->
                     "Su ${activePixelLensProfile.modelDisplayName} Frontale max 1080p 30 fps"
                 isFrontCamera && !currentCameraSupports60Fps() ->
@@ -15352,29 +15364,31 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         binding.settingsPanelInclude.tvSettingsVideoSub.text = if (isFrontCamera && !activePixelLensProfile.frontSupports4kVideo) {
             "Full HD (1080p) • Max 1080p 30 fps su ${activePixelLensProfile.modelDisplayName} Front"
         } else {
-            "${uiVideoRes.fullLabel} • 16:9 fisso • ${videoFps} fps" + if (records4k) "" else " • 4K non disponibile qui"
+            "${uiVideoRes.fullLabel} • 16:9 fisso • ${realVideoFps()} fps" + if (records4k) "" else " • 4K non disponibile qui"
         }
 
         val allowedFps = getEffectiveSupportedFpsForCurrentCamera()
         val supports24 = 24 in allowedFps
         val supports60 = 60 in allowedFps
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsFps24, videoFps == 24 && supports24)
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsFps30, videoFps == 30)
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsFps60, videoFps == 60 && supports60)
+        val realFps = realVideoFps()
+        setSegmentStyle(binding.settingsPanelInclude.btnSettingsFps24, realFps == 24 && supports24)
+        setSegmentStyle(binding.settingsPanelInclude.btnSettingsFps30, realFps == 30)
+        setSegmentStyle(binding.settingsPanelInclude.btnSettingsFps60, realFps == 60 && supports60)
         binding.settingsPanelInclude.btnSettingsFps24.alpha = if (supports24) 1.0f else 0.32f
         binding.settingsPanelInclude.btnSettingsFps60.alpha = if (supports60) 1.0f else 0.32f
         binding.settingsPanelInclude.tvSettingsFpsSub.text = when {
             isFrontCamera && !currentCameraSupports60Fps() -> "30 fps • Max 30 fps su ${activePixelLensProfile.modelDisplayName} Front"
-            isFrontCamera -> "${videoFps} fps • Sempre stabilizzato (30 / 60 fps)"
+            isFrontCamera -> "$realFps fps • Sempre stabilizzato (30 / 60 fps)"
             !currentRearLensSupports60Fps() && selectedRearSensor == RearSensorSlot.MACRO ->
-                "${videoFps.coerceAtMost(30)} fps • Max 30 fps su Macro 2 MP"
+                "$realFps fps • Max 30 fps su Macro 2 MP"
             !currentRearLensSupports60Fps() && selectedRearSensor == RearSensorSlot.TELEPHOTO ->
-                "${videoFps.coerceAtMost(30)} fps • Max 30 fps su Teleobiettivo"
+                "$realFps fps • Max 30 fps su Teleobiettivo"
             !currentRearLensSupports60Fps() && selectedRearSensor == RearSensorSlot.ULTRAWIDE ->
-                "${videoFps.coerceAtMost(30)} fps • Max 30 fps su Ultra-grandangolare"
-            !currentRearLensSupports60Fps() -> "${videoFps.coerceAtMost(30)} fps • Max 30 fps in ${uiVideoRes.shortLabel} su questa lente"
-            videoFps == 24 -> "24 fps • Stile cinema"
-            videoFps == 60 -> "60 fps • Massima fluidità"
+                "$realFps fps • Max 30 fps su Ultra-grandangolare"
+            !currentRearLensSupports60Fps() -> "$realFps fps • Max 30 fps in ${uiVideoRes.shortLabel} su questa lente"
+            realFps == 24 -> "24 fps • Stile cinema"
+            realFps == 60 -> "60 fps • Massima fluidità"
+            !supports24 -> "30 fps • Standard (24 fps non offerti da questa fotocamera)"
             else -> "30 fps • Standard"
         }
 
@@ -16705,7 +16719,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             } else if (isNightVideoActive) {
                 "GcamPro • Video Notturno $res ${effectiveVideoFps}fps$codecTag$sensorTag$oisTag"
             } else {
-                val possibleFps = if (videoFps > 30 && !currentCameraSupports60Fps()) 30 else videoFps
+                val possibleFps = realVideoFps()
                 val why = if (lockedFps != null && lockedFps < possibleFps) " (poca luce)" else ""
                 "GcamPro • ${currentVideoSubMode.label} $res ${lockedFps ?: possibleFps}fps$why$codecTag$sensorTag$oisTag"
             }
