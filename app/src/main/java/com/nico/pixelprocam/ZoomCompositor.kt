@@ -289,11 +289,12 @@ class ZoomCompositor(
     @Volatile var lensAligned = 0
         private set
 
-    val ready: Boolean get() = slots.isNotEmpty()
     val animating: Boolean get() = bridge.active || alignment?.done == false
     val shownLog: Double get() = look.shownLog
     val upscale: Double get() = if (look.nowMap[2] > 0f) 1.0 / look.nowMap[2] else 1.0
     val known: Boolean get() = plan.known
+
+    fun isSetFor(w: Int, h: Int): Boolean = w == bufferW && h == bufferH && slots.isNotEmpty()
 
     /** Crea programmi e memoria. Lancia un'eccezione se il telefono non lo permette. */
     fun setUp(w: Int, h: Int) {
@@ -312,7 +313,7 @@ class ZoomCompositor(
             thumbTap = GLES20.glGetUniformLocation(thumbProgram, "uTap")
             plain = Pass(buildProgram(VERTEX, PLAIN_FRAGMENT))
         }
-        if (w == bufferW && h == bufferH && slots.isNotEmpty()) return
+        if (isSetFor(w, h)) return
         freePictures()
         bufferW = w
         bufferH = h
