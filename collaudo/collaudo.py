@@ -244,11 +244,12 @@ class Phone:
         self.start()
         self.vf = None
 
-    def grant(self):
-        for p in ("CAMERA", "RECORD_AUDIO"):
+    def grant(self, names=("CAMERA", "RECORD_AUDIO")):
+        """Concede i permessi come fa la pagina Impostazioni di Android."""
+        for p in names:
             self.sh(f"pm grant {self.pkg} android.permission.{p}")
-            # Su Android 10 un rifiuto resta scritto anche qui, e "pm grant" da solo non lo toglie
-            self.sh(f"appops set {self.pkg} {p} allow")
+            # Su Android 10 un rifiuto resta scritto anche qui, per l'intero utente dell'app: "pm grant" da solo non lo toglie
+            self.sh(f"appops set --uid {self.pkg} {p} allow; appops set {self.pkg} {p} allow")
 
     def focused(self):
         w = self.sh("dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'")
@@ -1261,7 +1262,7 @@ def t_denied(p):
     p.tap("btnGrantPermission", settle=2.5)
     opened = "ettings" in p.sh("dumpsys activity activities | grep -E 'ResumedActivity' | head -2")
     p.snap("dopo_due_rifiuti")
-    p.sh(f"pm grant {p.pkg} android.permission.CAMERA; appops set {p.pkg} CAMERA allow")
+    p.grant(("CAMERA",))
     p.start(3)
     p.vf = None
     msg = p.check_live("dopo aver concesso il permesso", 12)
@@ -1452,6 +1453,7 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--solo", default="")
     ap.add_argument("--salta", default="")
+    ap.add_argument("--nome", default="", help="solo le prove il cui nome contiene questa espressione")
     ap.add_argument("--monkey", type=int, default=0)
     ap.add_argument("--titolo", default="")
     ap.add_argument("--max-min", type=float, default=45)
@@ -1482,6 +1484,8 @@ def main():
     run(["adb", "logcat", "-c"])
     for name, group, fn in TESTS:
         if (only and group not in only) or group in skip or (group == "monkey" and a.monkey <= 0):
+            continue
+        if a.nome and not re.search(a.nome, name, re.I):
             continue
         if time.time() - t0 > a.max_min * 60:
             results.append({"prova": name, "gruppo": group, "esito": "NON ESEGUITA", "nota": "tempo scaduto"})
