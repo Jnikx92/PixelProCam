@@ -1068,6 +1068,23 @@ def t_video_home(p):
     return f"video interrotto salvato {where}: " + vfmt(v)
 
 
+@test("Uscita dall'app durante un video rapido", "video")
+def t_quick_home(p):
+    """Il video rapido usa una sessione senza scatto: uscendo a metà, al rientro si deve poter fotografare."""
+    p.fresh(clear=True)
+    n = p.wait_id("btnShutter")
+    hold = subprocess.Popen(["adb", "shell", f"input swipe {n.cx} {n.cy} {n.cx + 1} {n.cy} 7000"])
+    time.sleep(4.5)
+    p.sh("input keyevent HOME")
+    hold.wait(20)
+    time.sleep(3)
+    p.start(3)
+    p.vf = None
+    p.check_live("rientro dopo il video rapido", 12)
+    i = good_photo(p, p.shoot(sec=25)[0])
+    return "al rientro lo scatto funziona: " + fmt(i)
+
+
 @test("Autoscatto, poi di nuovo foto e video rapido", "foto")
 def t_timer(p):
     p.fresh(clear=True)

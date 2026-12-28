@@ -2854,14 +2854,19 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     /**
-     * True se il mirino di questa schermata non è più agganciato. Succede quando un'altra app (es. WhatsApp) apre
-     * GcamPro per una foto, perché la fotocamera è una sola per tutte le schermate, o uscendo mentre si era oltre 15x.
+     * True se al rientro la fotocamera va riagganciata. Succede quando un'altra app (es. WhatsApp) apre GcamPro per una
+     * foto, perché la fotocamera è una sola per tutte le schermate, uscendo mentre si era oltre 15x, oppure durante un
+     * video rapido: quella sessione non ha lo scatto e l'otturatore resterebbe muto.
      */
     private fun viewfinderWasTaken(): Boolean {
         val provider = cameraProvider ?: return false
         if (isDualStreamZoomActive || dualStreamController?.isOpening == true || directCaptureRunning) return false
         val preview = activePreview ?: return true
-        return !provider.isBound(preview)
+        val shutterMissing = when {
+            isVideoMode || isMagicCaptureMode -> videoCapture == null
+            else -> imageCapture == null
+        }
+        return shutterMissing || !provider.isBound(preview)
     }
 
     override fun onPause() {
