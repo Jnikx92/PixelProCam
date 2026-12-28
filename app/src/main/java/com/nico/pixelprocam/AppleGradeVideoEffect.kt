@@ -171,6 +171,9 @@ class AppleGradeSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvail
     }
 
     @Volatile private var isReleased: Boolean = false
+    /** Fotogrammi disegnati: se dopo l'aggancio non cresce, MainActivity passa alla sessione senza effetti. */
+    @Volatile var framesRendered: Long = 0L
+        private set
     private var eglInitialized: Boolean = false
 
     private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
@@ -389,7 +392,7 @@ class AppleGradeSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvail
                 GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0)
 
                 EGLExt.eglPresentationTimeANDROID(eglDisplay, target.eglSurface, timestampNs)
-                EGL14.eglSwapBuffers(eglDisplay, target.eglSurface)
+                if (EGL14.eglSwapBuffers(eglDisplay, target.eglSurface)) framesRendered++
             }
             makeDummyCurrent()
         } catch (_: Throwable) {

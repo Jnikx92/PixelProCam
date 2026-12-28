@@ -482,37 +482,91 @@ class BurstFusion(
                 }
             }
         }
-        var best = 0
-        for (i in costs.indices) if (costs[i] < costs[best]) best = i
-        var tx = (best % columns - radiusX).toFloat()
-        var ty = (best / columns - radiusY).toFloat()
+        // 2. Rifinitura intera fino a 1/8, per ogni spostamento plausibile
+        val scale3 = 8f
+        val refined = ArrayList<FloatArray>() // spostamento x, y e differenza rimasta
+        for (start in plausibleShifts(costs, columns)) {
+            var cx = (start % columns - radiusX).toFloat()
+            var cy = (start / columns - radiusY).toFloat()
+            var reached = Float.MAX_VALUE
+            for (level in top - 1 downTo 2) {
+                cx *= 2f
+                cy *= 2f
+                val r = refLevels[level]
+                val a = altLevels[level]
+                reached = Float.MAX_VALUE
+                var bx = cx
+                var by = cy
+                for (dy in -2..2) for (dx in -2..2) {
+                    val cost = shiftedCost(r, a, (cx + dx).toInt(), (cy + dy).toInt(), brightness)
+                    if (cost < reached) {
+                        reached = cost
+                        bx = cx + dx
+                        by = cy + dy
+                    }
+                }
+                cx = bx
+                cy = by
+            }
+            if (reached < Float.MAX_VALUE) refined.add(floatArrayOf(cx, cy, reached * (1f + 0.0015f * (abs(cx) + abs(cy)))))
+        }
+        // A mano libera tra due scatti ci si sposta di poco: il migliore entro 16 pixel va sempre in finale
+        val nearby = floatArrayOf(0f, 0f, Float.MAX_VALUE)
+        for (dy in -2..2) for (dx in -2..2) {
+            val cost = shiftedCost(refLevels[2], altLevels[2], dx, dy, brightness)
+            if (cost < nearby[2]) {
+                nearby[0] = dx.toFloat()
+                nearby[1] = dy.toFloat()
+                nearby[2] = cost
+            }
+        }
+        refined.sortBy { it[2] }
 
-        // 2. Rifinitura intera fino a 1/8
-        for (level in top - 1 downTo 2) {
-            tx *= 2f
-            ty *= 2f
-            val r = refLevels[level]
-            val a = altLevels[level]
-            var bestCost = Float.MAX_VALUE
-            var bx = tx
-            var by = ty
-            for (dy in -2..2) for (dx in -2..2) {
-                val cost = shiftedCost(r, a, (tx + dx).toInt(), (ty + dy).toInt(), brightness)
-                if (cost < bestCost) {
-                    bestCost = cost
-                    bx = tx + dx
-                    by = ty + dy
+        // Finestre, piastrelle e mattoni si somigliano: in miniatura il motivo accanto può sembrare persino migliore di
+        // quello giusto. Se restano più possibilità alla pari si allineano tutte per bene e vince chi combacia meglio.
+        val finalists = ArrayList<FloatArray>()
+        for (c in refined) {
+            if (finalists.size == 5 || c[2] > refined[0][2] * 1.6f) break
+            if (finalists.none { abs(it[0] - c[0]) <= 2f && abs(it[1] - c[1]) <= 2f }) finalists.add(c)
+        }
+        if (finalists.none { abs(it[0] - nearby[0]) <= 1f && abs(it[1] - nearby[1]) <= 1f }) finalists.add(nearby)
+        var chosen = finalists.firstOrNull() ?: floatArrayOf(0f, 0f, 0f)
+        if (finalists.size > 1) {
+            var least = Float.MAX_VALUE
+            for (c in finalists) {
+                affine = floatArrayOf(c[0] * scale3, 0f, 0f, c[1] * scale3, 0f, 0f)
+                lucasKanadeAffine(2, scale3, 5, 2, brightness)
+                val left = lucasKanadeAffine(1, 4f, 3, 3, brightness) * (1f + 0.002f * (abs(c[0]) + abs(c[1])))
+                if (left < least) {
+                    least = left
+                    chosen = c
                 }
             }
-            tx = bx
-            ty = by
         }
 
         // 3. Traslazione + rotazione + scala con precisione sotto il pixel, a 1/8 e poi a 1/4
-        val scale3 = 8f
-        affine = floatArrayOf(tx * scale3, 0f, 0f, ty * scale3, 0f, 0f)
+        affine = floatArrayOf(chosen[0] * scale3, 0f, 0f, chosen[1] * scale3, 0f, 0f)
         lucasKanadeAffine(2, scale3, 10, 1, brightness)
         lucasKanadeAffine(1, 4f, 5, 2, brightness)
+    }
+
+    /** I minimi della ricerca in miniatura quasi buoni quanto il migliore (al massimo otto). */
+    private fun plausibleShifts(costs: FloatArray, columns: Int): List<Int> {
+        val rows = costs.size / columns
+        val limit = costs.min() * 1.5f
+        val minima = ArrayList<Int>()
+        for (iy in 0 until rows) for (ix in 0 until columns) {
+            val i = iy * columns + ix
+            val c = costs[i]
+            if (c > limit) continue
+            var lowest = true
+            for (y in max(0, iy - 1)..min(rows - 1, iy + 1)) for (x in max(0, ix - 1)..min(columns - 1, ix + 1)) {
+                if (costs[y * columns + x] < c) lowest = false
+            }
+            if (lowest) minima.add(i)
+        }
+        minima.sortBy { costs[it] }
+        return minima.take(8)
     }
 
     private fun shiftedCost(r: Plane, a: Plane, dx: Int, dy: Int, brightness: Float): Float {
@@ -544,16 +598,17 @@ class BurstFusion(
 
     /**
      * Lucas-Kanade robusto sui sei parametri di [affine]. [level] è l'indice della miniatura e [scale] quanti pixel
-     * a piena risoluzione vale un suo pixel.
+     * a piena risoluzione vale un suo pixel. Ritorna la differenza media rimasta, in livelli di luce.
      */
-    private fun lucasKanadeAffine(level: Int, scale: Float, iterations: Int, step: Int, brightness: Float) {
+    private fun lucasKanadeAffine(level: Int, scale: Float, iterations: Int, step: Int, brightness: Float): Float {
         val r = refLevels[level]
         val a = altLevels[level]
         val w = r.w
         val h = r.h
         val offset = (scale - 1f) * 0.5f
         var robust = 24f
-        repeat(iterations) { iteration ->
+        var residual = 255f
+        for (iteration in 0 until iterations) {
             val bands = parallelBands(h - 2, 32)
             val partial = Array(bands.size) { DoubleArray(30) }
             runBands(bands) { index, first, count ->
@@ -612,8 +667,9 @@ class BurstFusion(
             }
             val s = DoubleArray(30)
             for (p in partial) for (i in s.indices) s[i] += p[i]
-            if (s[28] < 200.0) return
-            robust = max(1.2f, (1.6 * s[27] / s[28]).toFloat())
+            if (s[28] < 200.0) return residual
+            residual = (s[27] / s[28]).toFloat()
+            robust = max(1.2f, 1.6f * residual)
 
             val m = Array(6) { DoubleArray(7) }
             var k = 0
@@ -634,10 +690,11 @@ class BurstFusion(
             }
             // Un filo di freno: su scene senza dettaglio i parametri restano dove sono
             for (i in 0 until 6) m[i][i] += 1e-3 * s[28] * (if (i % 3 == 0) 1.0 else 0.2)
-            val d = solve6(m) ?: return
+            val d = solve6(m) ?: return residual
             for (i in 0 until 6) affine[i] += d[i].toFloat() * scale
-            if (iteration >= 2 && abs(d[0]) < 0.004 && abs(d[3]) < 0.004 && abs(d[4]) < 0.01 && abs(d[2]) < 0.01) return
+            if (iteration >= 2 && abs(d[0]) < 0.004 && abs(d[3]) < 0.004 && abs(d[4]) < 0.01 && abs(d[2]) < 0.01) return residual
         }
+        return residual
     }
 
     private fun solve6(m: Array<DoubleArray>): DoubleArray? {

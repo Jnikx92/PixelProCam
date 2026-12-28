@@ -3,6 +3,8 @@ package com.nico.pixelprocam
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
 import android.os.SystemClock
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 
@@ -38,6 +40,18 @@ class ShotLog {
     }
 
     private val shots = ArrayDeque<Shot>()
+    private val events = ArrayDeque<String>()
+
+    /** Problemi e ripieghi della fotocamera, per capire dopo cosa è successo. */
+    fun event(text: String) {
+        val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+        synchronized(events) {
+            events.addLast("$stamp $text")
+            while (events.size > MAX_EVENTS) events.removeFirst()
+        }
+    }
+
+    fun eventLines(): List<String> = synchronized(events) { events.toList() }
 
     @Synchronized
     fun begin(label: String): Shot {
@@ -99,5 +113,6 @@ class ShotLog {
 
     companion object {
         private const val MAX_SHOTS = 24
+        private const val MAX_EVENTS = 40
     }
 }

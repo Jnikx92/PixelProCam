@@ -2,7 +2,7 @@ name: Collaudo su telefoni emulati
 
 on:
   push:
-    branches: [ 'prove/**' ]
+    branches: [ 'prove/collaudo*' ]
   workflow_dispatch:
 
 permissions:

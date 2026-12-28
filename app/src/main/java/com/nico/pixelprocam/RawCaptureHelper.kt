@@ -10,6 +10,7 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
+import android.hardware.camera2.CaptureFailure
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.DngCreator
@@ -274,6 +275,7 @@ class RawCaptureHelper(private val context: Context) {
         var jpegReader: ImageReader? = null
         var jpegImage: Image? = null
         var usedUltraHdr = false
+        var pendingUri: Uri? = null
 
         try {
             val (openedDevice, lastOpenError) = openCameraPatiently(camManager, config.cameraId, handlerExecutor)
@@ -557,6 +559,7 @@ class RawCaptureHelper(private val context: Context) {
 
             val resultLatch = CountDownLatch(1)
             val capturedIsoRef = AtomicReference(0)
+            val failed = AtomicBoolean(false)
             session.capture(stillReq.build(), object : CameraCaptureSession.CaptureCallback() {
                 override fun onCaptureCompleted(
                     s: CameraCaptureSession,
@@ -566,10 +569,19 @@ class RawCaptureHelper(private val context: Context) {
                     result.get(CaptureResult.SENSOR_SENSITIVITY)?.let { capturedIsoRef.set(it) }
                     resultLatch.countDown()
                 }
+
+                override fun onCaptureFailed(s: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
+                    // Senza questo si resterebbe 14 secondi ad aspettare una foto che non arriverà
+                    failed.set(true)
+                    resultLatch.countDown()
+                    jpegLatch.countDown()
+                }
             }, handler)
 
-            resultLatch.await(7, TimeUnit.SECONDS)
-            val gotJpeg = jpegLatch.await(7, TimeUnit.SECONDS)
+            val waitMs = CameraChoices.shotTimeoutMs(config.manualShutterNs)
+            resultLatch.await(waitMs, TimeUnit.MILLISECONDS)
+            if (failed.get()) return CaptureOutcome(false, errorMessage = "Scatto rifiutato dal sensore")
+            val gotJpeg = jpegLatch.await(waitMs, TimeUnit.MILLISECONDS)
             jpegImage = jpegImgRef.get()
             if (!gotJpeg || jpegImage == null) {
                 return CaptureOutcome(false, errorMessage = "Frame 50 MP non ricevuto")
@@ -595,19 +607,16 @@ class RawCaptureHelper(private val context: Context) {
 
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
             val jpgName = "GCAMPRO_50MP_${stamp}.jpg"
-            val jpgValues = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, jpgName)
-                put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_DCIM}/GcamPro")
-                }
-            }
+            val jpgValues = galleryEntry(jpgName, "image/jpeg")
             val jpegUri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, jpgValues)
                 ?: return CaptureOutcome(false, errorMessage = "Impossibile salvare JPEG 50 MP")
-            context.contentResolver.openOutputStream(jpegUri)?.use { out ->
+            pendingUri = jpegUri
+            (context.contentResolver.openOutputStream(jpegUri) ?: throw java.io.IOException("Galleria non scrivibile")).use { out ->
                 out.write(bytes)
                 out.flush()
             }
+            publish(jpegUri)
+            pendingUri = null
             val dimOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, dimOpts)
             val outW = if (dimOpts.outWidth > 0) dimOpts.outWidth else activeSpec.size.width
@@ -622,7 +631,9 @@ class RawCaptureHelper(private val context: Context) {
                 actualHeight = outH,
                 capturedIso = capturedIsoRef.get()
             )
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            // Anche la memoria esaurita: meglio un messaggio che l'app chiusa
+            pendingUri?.let { discard(it) }
             return CaptureOutcome(false, errorMessage = e.message ?: "Errore scatto 50 MP")
         } finally {
             try { jpegImage?.close() } catch (_: Exception) {}
@@ -662,8 +673,7 @@ class RawCaptureHelper(private val context: Context) {
         val streamMap = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             ?: return CaptureOutcome(false, errorMessage = "Stream map non disponibile")
 
-        val rawSize = streamMap.getOutputSizes(ImageFormat.RAW_SENSOR)
-            ?.maxByOrNull { it.width.toLong() * it.height.toLong() }
+        val rawSize = pickRawSize(chars, streamMap.getOutputSizes(ImageFormat.RAW_SENSOR).orEmpty())
             ?: return CaptureOutcome(false, errorMessage = "Questo sensore non espone RAW_SENSOR")
 
         val rawJpegSizes = streamMap.getOutputSizes(ImageFormat.JPEG)?.toList().orEmpty()
@@ -704,6 +714,7 @@ class RawCaptureHelper(private val context: Context) {
         var yuvReader: ImageReader? = null
         var rawImage: Image? = null
         var jpegImage: Image? = null
+        var pendingUri: Uri? = null
 
         try {
             // 1. Apri il sensore Camera2
@@ -781,8 +792,7 @@ class RawCaptureHelper(private val context: Context) {
                 addTarget(yuvReader.surface)
                 applyCommonRequestControls(this, chars, config)
             }
-            session.setRepeatingRequest(previewReq.build(), null, handler)
-            Thread.sleep(320L)
+            awaitMetering(session, previewReq.build(), handler, manual = config.manualIso != null)
 
             // 5. Scatto sincronizzato RAW_SENSOR + JPEG
             val jpegOrientation = computeJpegOrientation(chars, config.targetRotation, config.isFrontCamera)
@@ -796,6 +806,7 @@ class RawCaptureHelper(private val context: Context) {
 
             val resultLatch = CountDownLatch(1)
             val resultRef = AtomicReference<TotalCaptureResult?>(null)
+            val failed = AtomicBoolean(false)
 
             session.capture(stillReq.build(), object : CameraCaptureSession.CaptureCallback() {
                 override fun onCaptureCompleted(
@@ -806,11 +817,20 @@ class RawCaptureHelper(private val context: Context) {
                     resultRef.set(result)
                     resultLatch.countDown()
                 }
+
+                override fun onCaptureFailed(s: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
+                    failed.set(true)
+                    resultLatch.countDown()
+                    rawLatch.countDown()
+                    jpegLatch.countDown()
+                }
             }, handler)
 
-            val gotResult = resultLatch.await(6, TimeUnit.SECONDS)
-            val gotRaw = rawLatch.await(6, TimeUnit.SECONDS)
-            val gotJpeg = jpegLatch.await(6, TimeUnit.SECONDS)
+            val waitMs = CameraChoices.shotTimeoutMs(config.manualShutterNs)
+            val gotResult = resultLatch.await(waitMs, TimeUnit.MILLISECONDS)
+            if (failed.get()) return CaptureOutcome(false, errorMessage = "Scatto RAW rifiutato dal sensore")
+            val gotRaw = rawLatch.await(waitMs, TimeUnit.MILLISECONDS)
+            val gotJpeg = jpegLatch.await(waitMs, TimeUnit.MILLISECONDS)
 
             try {
                 session.stopRepeating()
@@ -830,21 +850,27 @@ class RawCaptureHelper(private val context: Context) {
             val jpgName = "GCAMPRO_${stamp}.jpg"
 
             // 6. Salva il file Adobe DNG non compresso tramite DngCreator
-            val dngValues = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, dngName)
-                put(MediaStore.MediaColumns.MIME_TYPE, "image/x-adobe-dng")
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_DCIM}/GcamPro")
-                }
-            }
-            val dngUri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, dngValues)
+            var dngUri = context.contentResolver.insert(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI, galleryEntry(dngName, "image/x-adobe-dng")
+            )
+            var dngError: String? = null
             if (dngUri != null) {
-                DngCreator(chars, totalResult).use { dngCreator ->
-                    dngCreator.setOrientation(degreesToExifOrientation(jpegOrientation))
-                    context.contentResolver.openOutputStream(dngUri)?.use { out ->
-                        dngCreator.writeImage(out, rawImage)
+                pendingUri = dngUri
+                try {
+                    val source = dngCharacteristics(camManager, chars, totalResult, rawImage)
+                    DngCreator(source, totalResult).use { dngCreator ->
+                        dngCreator.setOrientation(degreesToExifOrientation(jpegOrientation))
+                        (context.contentResolver.openOutputStream(dngUri!!) ?: throw java.io.IOException("Galleria non scrivibile"))
+                            .use { out -> dngCreator.writeImage(out, rawImage) }
                     }
+                    publish(dngUri)
+                } catch (e: Exception) {
+                    // Il DNG non è riuscito: niente file vuoto in galleria, ma il JPEG dello stesso scatto si salva
+                    discard(dngUri)
+                    dngUri = null
+                    dngError = e.message ?: "scrittura DNG non riuscita"
                 }
+                pendingUri = null
             }
 
             // 7. Salva la copia JPEG abbinata per galleria e condivisione rapida social
@@ -854,23 +880,24 @@ class RawCaptureHelper(private val context: Context) {
                 val bytes = ByteArray(buf.remaining())
                 buf.get(bytes)
 
-                val jpgValues = ContentValues().apply {
-                    put(MediaStore.MediaColumns.DISPLAY_NAME, jpgName)
-                    put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_DCIM}/GcamPro")
-                    }
-                }
-                jpegUri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, jpgValues)
-                if (jpegUri != null) {
-                    context.contentResolver.openOutputStream(jpegUri)?.use { out ->
-                        out.write(bytes)
-                    }
+                val entry = context.contentResolver.insert(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI, galleryEntry(jpgName, "image/jpeg")
+                )
+                if (entry != null) {
+                    pendingUri = entry
+                    (context.contentResolver.openOutputStream(entry) ?: throw java.io.IOException("Galleria non scrivibile"))
+                        .use { out -> out.write(bytes) }
+                    publish(entry)
+                    pendingUri = null
+                    jpegUri = entry
                 }
             }
 
-            return CaptureOutcome(success = true, jpegUri = jpegUri, dngUri = dngUri)
-        } catch (e: Exception) {
+            return CaptureOutcome(
+                success = jpegUri != null || dngUri != null, jpegUri = jpegUri, dngUri = dngUri, errorMessage = dngError
+            )
+        } catch (e: Throwable) {
+            pendingUri?.let { discard(it) }
             return CaptureOutcome(false, errorMessage = e.message ?: "Errore salvataggio DNG")
         } finally {
             try { rawImage?.close() } catch (_: Exception) {}
@@ -884,33 +911,117 @@ class RawCaptureHelper(private val context: Context) {
         }
     }
 
+    /** Voce di galleria "in arrivo": le altre app la vedono solo quando il file è completo. */
+    private fun galleryEntry(name: String, mime: String) = ContentValues().apply {
+        put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+        put(MediaStore.MediaColumns.MIME_TYPE, mime)
+        put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DCIM}/GcamPro")
+        put(MediaStore.MediaColumns.IS_PENDING, 1)
+    }
+
+    private fun publish(uri: Uri) {
+        context.contentResolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+    }
+
+    private fun discard(uri: Uri) {
+        try {
+            context.contentResolver.delete(uri, null, null)
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * DngCreator accetta solo RAW grandi quanto il sensore: alcuni telefoni ne dichiarano anche di ritagliati, che
+     * farebbero fallire il salvataggio.
+     */
+    private fun pickRawSize(chars: CameraCharacteristics, sizes: Array<out Size>): Size? {
+        val pixelArray = chars.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+        val active = chars.get(CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE)
+        return sizes.filter { it == pixelArray || (active != null && it.width == active.width() && it.height == active.height()) }
+            .maxByOrNull { it.width.toLong() * it.height }
+            ?: sizes.maxByOrNull { it.width.toLong() * it.height }
+    }
+
+    /**
+     * Su una fotocamera con più lenti il RAW esce dalla lente attiva in quel momento: colori e taratura da scrivere nel
+     * DNG sono i suoi, non quelli della principale.
+     */
+    private fun dngCharacteristics(
+        camManager: CameraManager, logical: CameraCharacteristics, result: TotalCaptureResult, raw: Image
+    ): CameraCharacteristics {
+        val activeId = result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) ?: return logical
+        return try {
+            val lens = camManager.getCameraCharacteristics(activeId)
+            val size = lens.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+            val active = lens.get(CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE)
+            val fits = (size != null && size.width == raw.width && size.height == raw.height) ||
+                (active != null && active.width() == raw.width && active.height() == raw.height)
+            if (fits && lens.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1) != null) lens else logical
+        } catch (_: Exception) {
+            logical
+        }
+    }
+
+    /** Avvia il flusso di misura e aspetta che luce e fuoco siano stabili: di solito 150-400 ms, mai più di 900. */
+    private fun awaitMetering(session: CameraCaptureSession, request: CaptureRequest, handler: Handler, manual: Boolean) {
+        val ready = CountDownLatch(1)
+        var frames = 0
+        session.setRepeatingRequest(request, object : CameraCaptureSession.CaptureCallback() {
+            override fun onCaptureCompleted(s: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+                frames++
+                val ae = result.get(CaptureResult.CONTROL_AE_STATE)
+                val af = result.get(CaptureResult.CONTROL_AF_STATE)
+                val lit = manual || ae == null || ae == CaptureResult.CONTROL_AE_STATE_CONVERGED ||
+                    ae == CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED || ae == CaptureResult.CONTROL_AE_STATE_LOCKED
+                val sharp = af != CaptureResult.CONTROL_AF_STATE_PASSIVE_SCAN && af != CaptureResult.CONTROL_AF_STATE_ACTIVE_SCAN
+                if (frames >= 4 && lit && sharp) ready.countDown()
+            }
+        }, handler)
+        ready.await(900L, TimeUnit.MILLISECONDS)
+    }
+
     private fun applyCommonRequestControls(
         builder: CaptureRequest.Builder,
         chars: CameraCharacteristics,
         config: CaptureConfig
     ) {
         builder.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
-        builder.set(CaptureRequest.CONTROL_AWB_MODE, config.awbMode)
+        // Solo modi dichiarati da questa lente: gli altri possono far fallire lo scatto
+        CameraChoices.supported(
+            chars.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES), config.awbMode, CameraMetadata.CONTROL_AWB_MODE_AUTO
+        )?.let { builder.set(CaptureRequest.CONTROL_AWB_MODE, it) }
 
-        if (config.manualFocusDist != null) {
+        val minFocus = chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+        if (config.manualFocusDist != null && minFocus > 0f) {
             builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
-            builder.set(CaptureRequest.LENS_FOCUS_DISTANCE, config.manualFocusDist)
+            builder.set(CaptureRequest.LENS_FOCUS_DISTANCE, config.manualFocusDist.coerceIn(0f, minFocus))
         } else {
-            builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+            CameraChoices.supported(
+                chars.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES),
+                CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE, CameraMetadata.CONTROL_AF_MODE_AUTO, CameraMetadata.CONTROL_AF_MODE_OFF
+            )?.let { builder.set(CaptureRequest.CONTROL_AF_MODE, it) }
         }
 
         if (config.manualIso != null || config.manualShutterNs != null) {
             builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
-            config.manualIso?.let { builder.set(CaptureRequest.SENSOR_SENSITIVITY, it) }
-            config.manualShutterNs?.let { builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, it) }
+            // ISO e tempo arrivano sempre in coppia (vedi CameraChoices.manualExposure); i limiti sono di questa lente
+            config.manualIso?.let { iso ->
+                val range = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
+                builder.set(CaptureRequest.SENSOR_SENSITIVITY, range?.clamp(iso) ?: iso)
+            }
+            config.manualShutterNs?.let { ns ->
+                val range = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
+                builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, range?.clamp(ns) ?: ns)
+            }
         } else {
-            val aeMode = when (config.flashMode) {
-                1 -> CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH
-                2 -> CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH
+            val hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            val aeMode = when {
+                hasFlash && config.flashMode == 1 -> CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH
+                hasFlash && config.flashMode == 2 -> CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH
                 else -> CaptureRequest.CONTROL_AE_MODE_ON
             }
             builder.set(CaptureRequest.CONTROL_AE_MODE, aeMode)
-            if (config.flashMode == 3) {
+            if (hasFlash && config.flashMode == 3) {
                 builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH)
             }
             builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, config.evCompensation)

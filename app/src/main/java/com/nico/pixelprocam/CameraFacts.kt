@@ -1,0 +1,122 @@
+package com.nico.pixelprocam
+
+import android.graphics.ImageFormat
+import android.graphics.SurfaceTexture
+import android.hardware.camera2.CameraCharacteristics
+import android.util.Range
+import android.util.Size
+import androidx.annotation.OptIn
+import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+import androidx.camera.core.CameraInfo
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.DynamicRange
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.Quality
+import androidx.camera.video.Recorder
+
+/**
+ * Ciò che una fotocamera dichiara di saper fare, letto PRIMA di agganciarla.
+ *
+ * Serve perché, cambiando fotocamera, i limiti letti dopo l'ultimo aggancio sono ancora quelli dell'altra: la frontale
+ * di molti telefoni arriva a 30 fps, ha fuoco fisso e niente stabilizzazione, anche se la posteriore fa tutto.
+ */
+@OptIn(ExperimentalCamera2Interop::class)
+class CameraFacts private constructor(info: CameraInfo) {
+
+    private val c2 = Camera2CameraInfo.from(info)
+    private val streams = c2.getCameraCharacteristic(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+
+    val cameraId: String = c2.cameraId
+
+    val fps: List<CameraChoices.Fps> =
+        c2.getCameraCharacteristic(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+            ?.map { CameraChoices.Fps(it.lower, it.upper) }.orEmpty()
+
+    val afModes: IntArray? = c2.getCameraCharacteristic(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)
+    val awbModes: IntArray? = c2.getCameraCharacteristic(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES)
+    val effects: IntArray? = c2.getCameraCharacteristic(CameraCharacteristics.CONTROL_AVAILABLE_EFFECTS)
+
+    /** Senza questa capacità ISO e tempo manuali vengono ignorati o rifiutati. */
+    val manualSensor: Boolean =
+        c2.getCameraCharacteristic(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+            ?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR) == true
+
+    val previewStabilization: Boolean = try {
+        Preview.getPreviewCapabilities(info).isStabilizationSupported
+    } catch (_: Exception) {
+        false
+    }
+
+    val videoStabilization: Boolean = try {
+        Recorder.getVideoCapabilities(info).isStabilizationSupported
+    } catch (_: Exception) {
+        false
+    }
+
+    /** True se la fotocamera e il codificatore registrano davvero in 4K. */
+    val records4k: Boolean = try {
+        Recorder.getVideoCapabilities(info).getSupportedQualities(DynamicRange.SDR).contains(Quality.UHD)
+    } catch (_: Exception) {
+        false
+    }
+
+    val hlg10Video: Boolean = try {
+        Recorder.getVideoCapabilities(info).supportedDynamicRanges.contains(DynamicRange.HLG_10_BIT)
+    } catch (_: Exception) {
+        false
+    }
+
+    /** Tempo minimo tra due fotogrammi a questa risoluzione, 0 se il telefono non lo dichiara o non la offre. */
+    fun minFrameNs(width: Int, height: Int): Long = try {
+        streams?.getOutputMinFrameDuration(SurfaceTexture::class.java, Size(width, height)) ?: 0L
+    } catch (_: Exception) {
+        0L
+    }
+
+    /** True se la fotocamera offre un flusso video di queste dimensioni. */
+    fun offersVideo(width: Int, height: Int): Boolean = try {
+        streams?.getOutputSizes(SurfaceTexture::class.java)?.any { it.width == width && it.height == height } == true
+    } catch (_: Exception) {
+        false
+    }
+
+    /** Fps reali per un video: se la risoluzione chiesta non c'è, vale la prima più piccola offerta. */
+    fun videoFps(want: Int, width: Int, height: Int): Int {
+        val steps = listOf(3840 to 2160, 1920 to 1080, 1280 to 720)
+        val used = steps.firstOrNull { (w, h) -> w <= width && h <= height && offersVideo(w, h) }
+        return CameraChoices.videoFps(fps, want, if (used == null) 0L else minFrameNs(used.first, used.second))
+    }
+
+    fun videoRange(target: Int): Range<Int>? = CameraChoices.videoRange(fps, target)?.let { Range(it.low, it.high) }
+
+    fun nightVideoRange(cap: Int): Range<Int>? = CameraChoices.nightVideoRange(fps, cap)?.let { Range(it.low, it.high) }
+
+    /** La foto normale più grande che questo sensore offre nel formato chiesto. */
+    fun photoSize(wide: Boolean): Size? {
+        val sizes = try {
+            streams?.getOutputSizes(ImageFormat.JPEG)?.map { CameraChoices.Dim(it.width, it.height) }.orEmpty()
+        } catch (_: Exception) {
+            emptyList()
+        }
+        return CameraChoices.photoSize(sizes, wide)?.let { Size(it.w, it.h) }
+    }
+
+    companion object {
+        private val known = HashMap<String, CameraFacts>()
+
+        fun of(info: CameraInfo): CameraFacts? = try {
+            val id = Camera2CameraInfo.from(info).cameraId
+            synchronized(known) { known.getOrPut(id) { CameraFacts(info) } }
+        } catch (_: Exception) {
+            null
+        }
+
+        fun of(provider: ProcessCameraProvider, selector: CameraSelector): CameraFacts? = try {
+            of(provider.getCameraInfo(selector))
+        } catch (_: Exception) {
+            null
+        }
+    }
+}

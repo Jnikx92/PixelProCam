@@ -13,6 +13,7 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
+import android.hardware.camera2.CaptureFailure
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
@@ -40,6 +41,7 @@ import java.util.Locale
 import java.util.concurrent.Executor
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -188,8 +190,9 @@ class DualStreamZoomController(
     private var recordingPfd: ParcelFileDescriptor? = null
     private var recordingUri: Uri? = null
 
+    // Se il thread è già stato chiuso l'evento si gestisce sul posto: una fotocamera aperta in ritardo va richiusa
     private val bgExecutor: Executor = Executor { cmd ->
-        bgHandler?.post(cmd)
+        if (bgHandler?.post(cmd) != true) cmd.run()
     }
 
     companion object {
@@ -475,8 +478,18 @@ class DualStreamZoomController(
                     params.logicalCameraId,
                     bgExecutor,
                     object : CameraDevice.StateCallback() {
+                        private var opening = true
+
+                        /** Il permesso si restituisce una volta sola, anche se dopo l'apertura arriva una disconnessione. */
+                        private fun openingDone() {
+                            if (opening) {
+                                opening = false
+                                cameraOpenCloseLock.release()
+                            }
+                        }
+
                         override fun onOpened(camera: CameraDevice) {
-                            cameraOpenCloseLock.release()
+                            openingDone()
                             if (gen != sessionGeneration) {
                                 try { camera.close() } catch (_: Exception) {}
                                 return
@@ -486,14 +499,14 @@ class DualStreamZoomController(
                         }
 
                         override fun onDisconnected(camera: CameraDevice) {
-                            cameraOpenCloseLock.release()
+                            openingDone()
                             try { camera.close() } catch (_: Exception) {}
                             if (cameraDevice === camera) cameraDevice = null
                             failStart(gen, "Fotocamera disconnessa")
                         }
 
                         override fun onError(camera: CameraDevice, error: Int) {
-                            cameraOpenCloseLock.release()
+                            openingDone()
                             try { camera.close() } catch (_: Exception) {}
                             if (cameraDevice === camera) cameraDevice = null
                             failStart(gen, "Errore apertura Camera2 ($error)")
@@ -508,6 +521,16 @@ class DualStreamZoomController(
     }
 
     private fun configureDualSessionForCurrentCandidate(gen: Int, includeRecorderSurface: Boolean) {
+        try {
+            configureDualSession(gen, includeRecorderSurface)
+        } catch (e: Exception) {
+            // Es. mirino distrutto o fotocamera persa a metà strada
+            if (includeRecorderSurface) cleanupMediaRecorder(deleteEmptyFile = true)
+            failStart(gen, "Configurazione oltre 15x non riuscita: ${e.message}")
+        }
+    }
+
+    private fun configureDualSession(gen: Int, includeRecorderSurface: Boolean) {
         if (gen != sessionGeneration) return
         val dev = cameraDevice ?: return
         val params = activeParams ?: return
@@ -815,8 +838,10 @@ class DualStreamZoomController(
             builder.set(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_AUTO)
         }
 
-        // Bilanciamento bianco + blocco AWB
-        builder.set(CaptureRequest.CONTROL_AWB_MODE, ctrl.wbMode)
+        // Bilanciamento bianco + blocco AWB, solo con i modi che questa fotocamera dichiara
+        CameraChoices.supported(
+            logicalChars?.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES), ctrl.wbMode, CameraMetadata.CONTROL_AWB_MODE_AUTO
+        )?.let { builder.set(CaptureRequest.CONTROL_AWB_MODE, it) }
         if (supportsAwbLock && ctrl.wbMode == CaptureRequest.CONTROL_AWB_MODE_AUTO) {
             builder.set(CaptureRequest.CONTROL_AWB_LOCK, ctrl.lockAwb)
         }
@@ -831,7 +856,10 @@ class DualStreamZoomController(
                 activeParams?.isVideoMode == true -> CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
                 else -> CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
             }
-            builder.set(CaptureRequest.CONTROL_AF_MODE, afMode)
+            CameraChoices.supported(
+                logicalChars?.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES), afMode,
+                CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE, CameraMetadata.CONTROL_AF_MODE_AUTO
+            )?.let { builder.set(CaptureRequest.CONTROL_AF_MODE, it) }
             afRegionWeight?.let { builder.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(it)) }
             aeRegionWeight?.let { builder.set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(it)) }
         }
@@ -1067,10 +1095,19 @@ class DualStreamZoomController(
                 return@post
             }
 
+            // Una sola risposta per scatto: foto, rifiuto del sensore o attesa scaduta
+            val answered = AtomicBoolean(false)
+            fun answer(uri: Uri?, error: String?) {
+                if (answered.compareAndSet(false, true)) mainHandler.post { callbacks.onPhotoCaptured(uri, error) }
+            }
+            mainHandler.postDelayed(
+                { if (gen == sessionGeneration) answer(null, "la fotocamera non ha risposto") },
+                CameraChoices.shotTimeoutMs(ctrl.manualShutterNs) + 2_000L
+            )
             reader.setOnImageAvailableListener({ r ->
                 val image = try { r.acquireLatestImage() } catch (_: Exception) { null }
                 if (image == null) {
-                    mainHandler.post { callbacks.onPhotoCaptured(null, "Immagine JPEG nulla") }
+                    answer(null, "Immagine JPEG nulla")
                     return@setOnImageAvailableListener
                 }
                 val bytes = try {
@@ -1082,15 +1119,12 @@ class DualStreamZoomController(
                     image.close()
                 }
                 if (bytes == null) {
-                    mainHandler.post { callbacks.onPhotoCaptured(null, "Errore lettura buffer JPEG") }
+                    answer(null, "Errore lettura buffer JPEG")
                     return@setOnImageAvailableListener
                 }
                 val savedUri = saveJpegBytesToMediaStore(bytes)
-                mainHandler.post {
-                    if (gen == sessionGeneration) {
-                        callbacks.onPhotoCaptured(savedUri, if (savedUri == null) "Errore salvataggio MediaStore" else null)
-                    }
-                }
+                // Anche se intanto si è tornati sotto 15x: la foto c'è e va mostrata
+                answer(savedUri, if (savedUri == null) "Errore salvataggio MediaStore" else null)
             }, bgHandler)
 
             try {
@@ -1102,11 +1136,13 @@ class DualStreamZoomController(
                     CaptureRequest.JPEG_QUALITY,
                     (if (params.maxMediaQuality) 100 else 98).toByte()
                 )
-                session.capture(stillBuilder.build(), null, bgHandler)
+                session.capture(stillBuilder.build(), object : CameraCaptureSession.CaptureCallback() {
+                    override fun onCaptureFailed(s: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
+                        answer(null, "scatto rifiutato dal sensore")
+                    }
+                }, bgHandler)
             } catch (e: Exception) {
-                mainHandler.post {
-                    callbacks.onPhotoCaptured(null, "Errore scatto Camera2: ${e.message}")
-                }
+                answer(null, "Errore scatto Camera2: ${e.message}")
             }
         }
     }
@@ -1364,8 +1400,17 @@ class DualStreamZoomController(
         isActive = false
         firstMainFrameNotified = false
         if (isRecordingVideo) {
-            try { mediaRecorder?.stop() } catch (_: Exception) {}
-            cleanupMediaRecorder(deleteEmptyFile = true)
+            // Uscita dall'app durante la registrazione: il filmato si chiude e si tiene. Si cancella solo se non contiene
+            // ancora niente (stop() fallisce quando non è arrivato nemmeno un fotogramma).
+            val uri = recordingUri
+            val complete = try {
+                mediaRecorder?.stop()
+                mediaRecorder != null
+            } catch (_: Exception) {
+                false
+            }
+            cleanupMediaRecorder(deleteEmptyFile = !complete)
+            if (complete && uri != null) mainHandler.post { callbacks.onVideoRecordingFinalized(uri, null) }
         }
         closeInternalResources()
         stopBackgroundThread()
