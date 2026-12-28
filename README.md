@@ -7,7 +7,7 @@ Zoom senza scatti, in Foto e nei video. Punto di partenza: due registrazioni del
 - **Cambi di lente nascosti** (`LensAligner`, `LensBridge`): le due immagini si confrontano in circa 4 ms, la nuova parte allineata e con la stessa luce della vecchia, poi scivola piano al suo posto. Gli spostamenti si imparano e restano memorizzati.
 - **Cadenza regolare** (`ZoomViewfinder`): si disegna a metà tra due aggiornamenti dello schermo, così nessuna immagine si perde; durante lo zoom lo schermo va alla frequenza massima (120 Hz). Con poca luce il mirino non scende sotto 24 immagini al secondo, dove il telefono lo offre (prima 15).
 - **Con il dito** (carosello, pizzico, tieni premuto): stesso trattamento, e passando a una lente più larga la fotocamera lascia un margine per far rientrare lo spostamento.
-- **Anche nei video** (`AppleGradeVideoEffect`): lo stesso motore disegna il mirino e il filmato, che resta a piena risoluzione. Vale per i video SDR; con H.265 a 10 bit lo zoom resta quello della fotocamera.
+- **Anche nei video** (`AppleGradeVideoEffect`): lo stesso motore disegna il mirino e il filmato, a piena risoluzione tranne pochi fotogrammi durante un cambio di lente. Vale per i video SDR; con H.265 a 10 bit lo zoom resta quello della fotocamera.
 - **Pulsanti zoom**: i numeri diventano scuri mentre la pillola bianca ci passa sopra, prima sparivano.
 - **Diagnostica**: elenca gli ultimi zoom con ritardo, passo più lungo, fermate e cambi di lente.
 
