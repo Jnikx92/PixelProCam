@@ -116,7 +116,7 @@ class DirectCameraTest {
     @Test
     fun rawOnCameraThatLacksItFailsQuicklyAndLeavesNothing() {
         val t = SystemClock.elapsedRealtime()
-        val out = helper.captureRawAndJpegSync(config("fotocamera-inesistente-99"))
+        val out = helper.captureRawAndJpegSync(config(manager.cameraIdList.first()).copy(cameraId = "fotocamera-inesistente-99"))
         assertTrue(!out.success && out.errorMessage != null)
         assertTrue("troppa attesa", SystemClock.elapsedRealtime() - t < 2_000)
         assertEquals(0, pendingFiles())
