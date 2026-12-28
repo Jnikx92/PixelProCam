@@ -162,6 +162,15 @@ class Phone:
         img.save(os.path.join(self.out, f"{self.shots:03d}_{name}.jpg"), quality=80)
 
     def dump(self, tries=4):
+        nodes = self.read_screen(tries)
+        wait = next((n for n in nodes if n.id == "aerr_wait"), None)
+        if wait and not any("GcamPro" in n.text for n in nodes):
+            self.tap_xy(wait.cx, wait.cy)
+            time.sleep(1.5)
+            nodes = self.read_screen(tries)
+        return nodes
+
+    def read_screen(self, tries):
         last = ""
         for _ in range(3 if self.fast else 0):
             try:
@@ -235,11 +244,12 @@ class Phone:
         self.start()
         self.vf = None
 
-    def grant(self):
-        for p in ("CAMERA", "RECORD_AUDIO"):
+    def grant(self, names=("CAMERA", "RECORD_AUDIO")):
+        """Concede i permessi come fa la pagina Impostazioni di Android."""
+        for p in names:
             self.sh(f"pm grant {self.pkg} android.permission.{p}")
-            # Su Android 10 un rifiuto resta scritto anche qui, e "pm grant" da solo non lo toglie
-            self.sh(f"appops set {self.pkg} {p} allow")
+            # Su Android 10 un rifiuto resta scritto anche qui, per l'intero utente dell'app: "pm grant" da solo non lo toglie
+            self.sh(f"appops set --uid {self.pkg} {p} allow; appops set {self.pkg} {p} allow")
 
     def focused(self):
         w = self.sh("dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'")
@@ -912,6 +922,14 @@ def record(p, sec=5, during=None):
     if during:
         during()
     time.sleep(max(0.0, sec - (time.time() - t)))
+    # Conta il tempo registrato davvero, scritto sullo schermo: su un telefono emulato sovraccarico il codificatore può
+    # essere indietro di parecchi secondi, e fermandosi all'orologio non ci sarebbe ancora niente da salvare
+    while time.time() - t < 45:
+        timer = p.find("tvRecTimer")
+        done = re.search(r"(\d+):(\d+)", timer.text) if timer else None
+        if done and int(done.group(1)) * 60 + int(done.group(2)) >= sec - 1:
+            break
+        time.sleep(0.6)
     p.tap_xy(n.cx, n.cy)
     got = p.wait_new(before, "video", sec=25)
     if not got:
@@ -1238,8 +1256,8 @@ def t_denied(p):
     def refuse():
         for _ in range(4):
             nodes = p.dump()
-            b = next((n for n in nodes if n.id in (
-                "permission_deny_button", "permission_deny_and_dont_ask_again_button")), None)
+            # Su Android 10 il rifiuto definitivo è un pulsante a parte; dopo due "Nega" semplici la domanda ricompare
+            b = p.find("permission_deny_and_dont_ask_again_button", nodes) or p.find("permission_deny_button", nodes)
             if b:
                 p.tap_xy(b.cx, b.cy)
                 time.sleep(1.5)
@@ -1252,7 +1270,7 @@ def t_denied(p):
     p.tap("btnGrantPermission", settle=2.5)
     opened = "ettings" in p.sh("dumpsys activity activities | grep -E 'ResumedActivity' | head -2")
     p.snap("dopo_due_rifiuti")
-    p.sh(f"pm grant {p.pkg} android.permission.CAMERA; appops set {p.pkg} CAMERA allow")
+    p.grant(("CAMERA",))
     p.start(3)
     p.vf = None
     msg = p.check_live("dopo aver concesso il permesso", 12)
@@ -1443,6 +1461,7 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--solo", default="")
     ap.add_argument("--salta", default="")
+    ap.add_argument("--nome", default="", help="solo le prove il cui nome contiene questa espressione")
     ap.add_argument("--monkey", type=int, default=0)
     ap.add_argument("--titolo", default="")
     ap.add_argument("--max-min", type=float, default=45)
@@ -1457,6 +1476,8 @@ def main():
         p.sh(f"pm uninstall {a.pkg}")
         print(run(["adb", "install", "-r", a.apk], 300).strip()[-200:], flush=True)
     p.sh("svc power stayon true; settings put system screen_off_timeout 1800000")
+    # Un telefono emulato lento mostra "System UI isn't responding" sopra a tutto. I blocchi dell'app si leggono dal registro
+    p.sh("settings put global hide_error_dialogs 1")
     # Le guide del sistema a schermo intero coprono i pulsanti
     p.sh("settings put secure immersive_mode_confirmations confirmed")
     ver = re.search(r"versionName=(\S+)", p.sh(f"dumpsys package {a.pkg}"))
@@ -1471,6 +1492,8 @@ def main():
     run(["adb", "logcat", "-c"])
     for name, group, fn in TESTS:
         if (only and group not in only) or group in skip or (group == "monkey" and a.monkey <= 0):
+            continue
+        if a.nome and not re.search(a.nome, name, re.I):
             continue
         if time.time() - t0 > a.max_min * 60:
             results.append({"prova": name, "gruppo": group, "esito": "NON ESEGUITA", "nota": "tempo scaduto"})

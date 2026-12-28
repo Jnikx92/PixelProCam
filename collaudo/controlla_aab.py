@@ -28,8 +28,10 @@ def out(*args):
 
 
 def manifest(jar, aab, xpath):
-    lines = [x.strip() for x in out("java", "-jar", jar, "dump", "manifest", "--bundle", aab, "--xpath", xpath).splitlines()]
-    return next((x for x in lines if x), "?")
+    # Solo la risposta: gli avvisi di Java escono a parte e non vanno letti come valori
+    p = subprocess.run(["java", "-jar", jar, "dump", "manifest", "--bundle", aab, "--xpath", xpath],
+                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=600)
+    return next((x.strip() for x in p.stdout.decode("utf-8", "replace").splitlines() if x.strip()), "?")
 
 
 def certificate(aab):
