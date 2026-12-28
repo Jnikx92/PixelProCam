@@ -914,6 +914,20 @@ def video_frame_ok(p, path):
         raise Fail(f"il video è nero (luce {g.mean():.0f}, contrasto {g.std():.1f})")
 
 
+def wait_recorded(p, sec, deadline):
+    """
+    Aspetta che ci siano davvero [sec] secondi registrati, come scritto sullo schermo: su un telefono emulato sovraccarico
+    il codificatore può essere indietro di parecchi secondi, e fermandosi all'orologio non ci sarebbe niente da salvare.
+    """
+    while time.time() < deadline:
+        timer = p.find("tvRecTimer")
+        done = re.search(r"(\d+):(\d+)", timer.text) if timer else None
+        if done and int(done.group(1)) * 60 + int(done.group(2)) >= sec:
+            return True
+        time.sleep(0.6)
+    return False
+
+
 def record(p, sec=5, during=None):
     before = p.media("video")
     n = p.wait_id("btnShutter")
@@ -922,14 +936,7 @@ def record(p, sec=5, during=None):
     if during:
         during()
     time.sleep(max(0.0, sec - (time.time() - t)))
-    # Conta il tempo registrato davvero, scritto sullo schermo: su un telefono emulato sovraccarico il codificatore può
-    # essere indietro di parecchi secondi, e fermandosi all'orologio non ci sarebbe ancora niente da salvare
-    while time.time() - t < 45:
-        timer = p.find("tvRecTimer")
-        done = re.search(r"(\d+):(\d+)", timer.text) if timer else None
-        if done and int(done.group(1)) * 60 + int(done.group(2)) >= sec - 1:
-            break
-        time.sleep(0.6)
+    wait_recorded(p, sec - 1, t + 45)
     p.tap_xy(n.cx, n.cy)
     got = p.wait_new(before, "video", sec=25)
     if not got:
@@ -1040,9 +1047,17 @@ def t_video_home(p):
     p.fresh(clear=True)
     to_video(p)
     before = p.media("video")
-    p.tap("btnShutter", settle=3.0)
+    p.tap("btnShutter", settle=2.0)
+    if not wait_recorded(p, 3, time.time() + 45):
+        raise Fail("la registrazione non va avanti")
     p.sh("input keyevent HOME")
     got = p.wait_new(before, "video", sec=25)
+    where = "subito"
+    if not got:
+        # Con un telefono molto lento Android può sospendere l'app prima che abbia chiuso il file
+        p.start(3)
+        got = p.wait_new(before, "video", sec=15)
+        where = "solo al rientro nell'app"
     if not got:
         raise Fail("il video interrotto è andato perso")
     v = probe_video(p.fetch(got[0]))
@@ -1050,7 +1065,7 @@ def t_video_home(p):
     p.vf = None
     p.check_live("rientro dopo il video interrotto", 12)
     record(p, 3)
-    return "video interrotto salvato: " + vfmt(v)
+    return f"video interrotto salvato {where}: " + vfmt(v)
 
 
 @test("Autoscatto, poi di nuovo foto e video rapido", "foto")
@@ -1528,7 +1543,7 @@ def main():
             except Exception:
                 pass
             with open(os.path.join(a.out, f"log_{len(results):02d}.txt"), "w") as fh:
-                fh.write(run(["adb", "logcat", "-d", "-v", "time", "-t", "2500"], 60))
+                fh.write(run(["adb", "logcat", "-d", "-v", "time", "-t", "20000"], 60))
         run(["adb", "logcat", "-c"])
         results.append({"prova": name, "gruppo": group, "esito": state, "nota": note, "sec": round(time.time() - t, 1)})
         print(f"[{state:8s}] {name} ({time.time() - t:.0f}s) {note}", flush=True)
