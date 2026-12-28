@@ -23,7 +23,7 @@ jobs:
           BT="$RUNNER_TEMP/bundletool.jar"
           curl -fsSL --retry 3 -o "$BT" https://github.com/google/bundletool/releases/download/1.18.1/bundletool-all-1.18.1.jar
           prendi() {
-            N=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1/artifacts" --jq '.artifacts[]|select(.name|endswith("AAB"))|.name')
+            N=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1/artifacts" --jq '.artifacts[]|select(.name|endswith("AAB"))|.name' | head -1)
             mkdir -p "$2"; gh run download "$1" -n "$N" -D "$2"; mv "$2"/*.aab "$2.aab"; echo "$2: $N"
           }
           prendi "$RUN_NUOVO" nuovo; prendi 52271176065 v607; prendi 52302686909 v609; prendi 52340463139 v610
