@@ -1,0 +1,23 @@
+name: Android 10, prove ripetute (provvisorio)
+on:
+  push:
+    branches: [ 'prove/a29*' ]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  a29:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: gh run download 52343223063 -n apk-collaudo -D apk && ls -l apk
+      - run: bash collaudo/emulatore.sh 29
+      - run: |
+          python3 collaudo/collaudo.py --titolo "Android 10, prove ripetute" --pkg com.nico.gcampro.prova --apk apk/prova.apk \
+            --schermo "$RUNNER_TEMP/schermo.jar" --out ris/prove --nome "Permesso negato|rapida successione|ripetuto 10|Gesto|Rotazione|Due schermate"
+      - if: always()
+        run: |
+          rm -f ris/*/file_*.mp4; tar czf ris-a29bis.tgz ris; gh release upload prove-collaudo ris-a29bis.tgz --clobber
