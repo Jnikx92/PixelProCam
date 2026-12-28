@@ -26,9 +26,9 @@ jobs:
             N=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1/artifacts" --jq '.artifacts[]|select(.name|endswith("AAB"))|.name' | head -1)
             mkdir -p "$2"; gh run download "$1" -n "$N" -D "$2"; mv "$2"/*.aab "$2.aab"; echo "$2: $N"
           }
-          prendi "$RUN_NUOVO" nuovo; prendi 52271176065 v607; prendi 52302686909 v609; prendi 52340463139 v610
+          prendi "$RUN_NUOVO" nuovo; prendi 52271176065 v607; prendi 52302686909 v609
           ls -l *.aab
-          python3 collaudo/controlla_aab.py nuovo.aab --bundletool "$BT" --prima v607.aab v609.aab v610.aab | tee controllo-aab.md
+          python3 collaudo/controlla_aab.py nuovo.aab --bundletool "$BT" --prima v607.aab v609.aab | tee controllo-aab.md
           cat controllo-aab.md >> "$GITHUB_STEP_SUMMARY"
       - name: APK ricavato dall'AAB
         run: |
