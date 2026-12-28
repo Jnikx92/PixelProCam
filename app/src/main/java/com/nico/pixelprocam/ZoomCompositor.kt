@@ -497,13 +497,15 @@ class ZoomCompositor(
     /**
      * Prepara l'immagine per il filmato: il fotogramma [ts], appena arrivato, con lo zoom che gli spetta. Ritorna true se
      * si può prendere dalla fotocamera a piena risoluzione; false se quel fotogramma non va ancora mostrato (inquadra
-     * troppo poco, o è di una lente nuova): allora il filmato ripete quello del mirino.
+     * troppo poco, è di una lente nuova, o di colpo molto più largo): allora il filmato ripete quello del mirino, che al
+     * prossimo aggiornamento comincia il passaggio.
      */
     fun prepareRecording(ts: Long): Boolean {
         val wanted = model.recordedLog(ts).let { if (it.isNaN()) look.shownLog else it }
         val fresh = slots.firstOrNull { it.filled && it.ts == ts }
         val zoom = if (fresh != null) model.zoomLogOf(ts) else Double.NaN
-        if (fresh != null && !zoom.isNaN() && (fresh.lens == null || fresh.lens == shownLens) && zoom <= wanted + 0.004) {
+        val sudden = look.nowMap[2] > SHARP_SPAN && exp(zoom - wanted) < SOFT_SPAN && bridge.oldAlpha < 0.02f
+        if (fresh != null && !zoom.isNaN() && (fresh.lens == null || fresh.lens == shownLens) && zoom <= wanted + 0.004 && !sudden) {
             compose(recording, fresh, if (abs(wanted - zoom) < 0.0004) zoom else max(wanted, zoom), zoom)
             return true
         }

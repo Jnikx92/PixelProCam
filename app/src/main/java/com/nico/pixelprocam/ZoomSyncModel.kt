@@ -36,6 +36,7 @@ class ZoomSyncModel {
         private const val LENS_STEADY = 4
         private const val HISTORY = 48
         private const val RECORD_MARGIN_NS = 10_000_000.0
+        private const val RECORD_AHEAD_NS = 20_000_000L
 
         // I campioni UI vengono riletti con ~1 vsync di ritardo: elimina il tremolio tra thread UI e thread GL
         private const val RESAMPLE_DELAY_NS = 8_500_000L
@@ -320,8 +321,9 @@ class ZoomSyncModel {
      * fotogrammi disponibili in memoria video, in qualsiasi ordine.
      */
     fun plan(nowNs: Long, ts: LongArray, arrivedNs: LongArray, count: Int, out: Plan): Plan = synchronized(lock) {
+        // Il tempo non torna mai indietro, anche se chi chiama alterna l'ora esatta e quella dell'ultimo aggiornamento
         val dt = if (lastVsyncNs == 0L) 0.0 else ((nowNs - lastVsyncNs) / 1e9).coerceIn(0.0, 0.050)
-        lastVsyncNs = nowNs
+        lastVsyncNs = max(lastVsyncNs, nowNs)
         if (slotLog.size < count) slotLog = DoubleArray(count)
 
         val patience = if (resultDelayNs > LATE_RESULTS_NS && ramp == null && nowNs - lastWantChangeNs > STEADY_NS) 0L else RESULT_WAIT_NS
@@ -363,10 +365,11 @@ class ZoomSyncModel {
         }
         if (pick < 0) return@synchronized neutral(out, last, ts)
 
-        val h = shownCount % HISTORY
-        shownTs[h] = nowNs
-        shownPast[h] = shown
-        shownCount++
+        if (shownCount == 0 || nowNs > shownTs[(shownCount - 1) % HISTORY]) {
+            shownTs[shownCount % HISTORY] = nowNs
+            shownCount++
+        }
+        shownPast[(shownCount - 1) % HISTORY] = shown
 
         lastShownTs = ts[pick]
         lastScaleLog = max(0.0, shown - slotLog[pick])
@@ -388,7 +391,15 @@ class ZoomSyncModel {
         if (shownCount == 0) return@synchronized Double.NaN
         val t = ts + (pipelineNs - RECORD_MARGIN_NS).toLong()
         val last = (shownCount - 1) % HISTORY
-        if (t >= shownTs[last]) return@synchronized shownPast[last]
+        if (t >= shownTs[last]) {
+            // Tra un aggiornamento dello schermo e il successivo lo zoom prosegue alla velocità che ha
+            val p = (shownCount - 2) % HISTORY
+            if (shownCount < 2 || shownTs[last] - shownTs[p] > 40_000_000L) return@synchronized shownPast[last]
+            val f = min(t - shownTs[last], RECORD_AHEAD_NS).toDouble() / (shownTs[last] - shownTs[p])
+            val next = shownPast[last] + (shownPast[last] - shownPast[p]) * f
+            val end = ramp?.to ?: return@synchronized next
+            return@synchronized next.coerceIn(min(shownPast[last], end), max(shownPast[last], end))
+        }
         for (k in shownCount - 1 downTo max(0, shownCount - HISTORY) + 1) {
             val i = k % HISTORY
             val p = (k - 1) % HISTORY

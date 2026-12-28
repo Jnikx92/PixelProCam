@@ -104,7 +104,7 @@ class LensBridge {
      */
     fun update(nowNs: Long, restX: Double, restY: Double, withinS: Double, shownLog: Double) {
         val dt = if (lastNs == 0L) 0.0 else ((nowNs - lastNs) / 1e9).coerceIn(0.0, 0.05)
-        lastNs = nowNs
+        lastNs = max(lastNs, nowNs)
         if (withinS < 0.0) {
             speedX *= exp(-dt / 0.04)
             speedY *= exp(-dt / 0.04)

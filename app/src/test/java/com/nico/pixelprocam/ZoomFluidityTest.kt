@@ -64,6 +64,7 @@ class ZoomFluidityTest {
         val data = ArrayList<Frame>()
         val ring = ArrayList<Frame>()
         val out = ArrayList<Shown>()
+        film.clear()
         val plan = ZoomSyncModel.Plan()
         var ramp: ZoomRamp? = null
         var rampAt = 0.0
@@ -129,7 +130,8 @@ class ZoomFluidityTest {
             }
             for (f in images.filter { it.arrives <= t }) {
                 images.remove(f)
-                model.onFrameLatched(ns(f.ts), ns(t))
+                model.onFrameLatched(ns(f.ts), ns(f.arrives))
+                film.add(f.arrives to exp(model.recordedLog(ns(f.ts))))
                 if (ring.size >= 6) {
                     val now = showing
                     val old = ring.filter { it !== now && (now == null || it.ts < now.ts) }.minByOrNull { it.ts }
@@ -152,6 +154,8 @@ class ZoomFluidityTest {
     }
 
     private var resting = false
+    /** Zoom di ogni fotogramma nel filmato: arrivano a metà tra due aggiornamenti dello schermo. */
+    private val film = ArrayList<Pair<Double, Double>>()
 
     private fun stops(a: Double, b: Double) = ln(b / a) / ln(2.0)
 
@@ -212,6 +216,19 @@ class ZoomFluidityTest {
             assertTrue("$a > $b, ripensamento a $at: passo ${longestStep(shown, 60.0)}", longestStep(shown, 60.0) < 0.23)
             assertEquals(a, shown.last().zoom, a * 0.001)
             for (s in shown) assertTrue("bordo", s.zoom >= s.frameZoom * 0.997)
+        }
+    }
+
+    @Test
+    fun `nel filmato ogni fotogramma avanza quanto deve anche se arriva tra due aggiornamenti dello schermo`() {
+        for (fps in listOf(30.0, 60.0)) for ((a, b) in listOf(0.5 to 10.0, 1.0 to 2.0)) {
+            play(listOf(0.0 to a, 0.0 to b), fps, seed = 4L)
+            val steps = film.filter { it.first > 0 }.zipWithNext { p, q -> stops(p.second, q.second) }
+            assertTrue("$a > $b a $fps fps torna indietro: ${steps.min()}", steps.min() > -0.003)
+            // Due passi vicini si somigliano: niente fotogrammi doppi o saltati
+            val jerk = steps.zipWithNext { p, q -> abs(q - p) }.max()
+            assertTrue("$a > $b a $fps fps: da un passo al successivo cambia di $jerk stop", jerk < if (fps < 40) 0.13 else 0.05)
+            assertEquals(b, film.last().second, b * 0.001)
         }
     }
 
