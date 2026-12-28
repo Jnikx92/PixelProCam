@@ -17,8 +17,14 @@ import zipfile
 PACKAGE = "com.nico.gcampro"
 
 
+def call(*args):
+    """Esito (True = riuscito) e testo di un comando."""
+    p = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
+    return p.returncode == 0, p.stdout.decode("utf-8", "replace")
+
+
 def out(*args):
-    return subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600).stdout.decode("utf-8", "replace")
+    return call(*args)[1]
 
 
 def manifest(jar, aab, xpath):
@@ -80,7 +86,8 @@ def main():
     a = a.parse_args()
 
     now = describe(a.bundletool, a.aab)
-    valid = out("java", "-jar", a.bundletool, "validate", "--bundle", a.aab)
+    # Conta l'esito del comando, non il testo: l'elenco dei file può contenere la parola "error" anche se va tutto bene
+    valid, details = call("java", "-jar", a.bundletool, "validate", "--bundle", a.aab)
     signed = "jar verified" in out("jarsigner", "-verify", a.aab)
     bad64 = [f"{abi}/{lib}" for (abi, lib), r in now["libs"].items() if r and r[0] and r[1] < 16384]
     abis = sorted({abi for abi, _ in now["libs"]})
@@ -97,7 +104,7 @@ def main():
     row("versionName", now["name"])
     row("Android minimo / obiettivo", f"{now['min']} / {now['target']}")
     row("Versione di debug", "no" if now["debug"] in ("?", "false") else now["debug"], now["debug"] in ("?", "false"))
-    row("Struttura (bundletool validate)", "valida" if "rror" not in valid else valid.strip()[:120], "rror" not in valid)
+    row("Struttura (bundletool validate)", "valida" if valid else " ".join(details.split())[-200:], valid)
     row("Firma", "verificata" if signed else "assente", signed)
     row("Certificato SHA-256", f"`{now['cert']}`", bool(now["cert"]))
     row("Tipi di processore", ", ".join(abis) or "nessuna libreria nativa", not abis or "arm64-v8a" in abis)
