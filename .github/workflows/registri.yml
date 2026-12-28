@@ -1,0 +1,20 @@
+name: Recupera i registri (provvisorio)
+on:
+  push:
+    branches: [ 'prove/registri*' ]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  registri:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          for n in $(gh api "repos/$GITHUB_REPOSITORY/actions/runs/52343223063/artifacts" --jq '.artifacts[].name' | grep '^risultati-android'); do
+            gh run download 52343223063 -n "$n" -D "ris/$n"
+          done
+          find ris -name 'file_*' -delete; tar czf ris-finale.tgz ris; ls -l ris-finale.tgz
+          gh release upload prove-collaudo ris-finale.tgz --clobber
