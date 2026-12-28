@@ -12,10 +12,12 @@ import argparse
 import io
 import json
 import os
+import queue
 import re
 import struct
 import subprocess
 import sys
+import threading
 import time
 import traceback
 import xml.etree.ElementTree as ET
@@ -37,6 +39,19 @@ class Skip(Exception):
 def run(args, timeout=60, binary=False):
     p = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
     return p.stdout if binary else p.stdout.decode("utf-8", "replace")
+
+
+class Row:
+    """Un elemento dello schermo letto da Schermo.java, con gli stessi campi di quello di uiautomator."""
+
+    def __init__(self, line):
+        f = line.split("\t")
+        self.id = f[0].split("/")[-1]
+        self.text, self.desc, self.pkg, self.cls = f[1:5]
+        self.enabled = f[5] == "1"
+        self.l, self.t, self.r, self.b = map(int, f[6:10])
+        self.cx, self.cy = (self.l + self.r) // 2, (self.t + self.b) // 2
+        self.w, self.h = self.r - self.l, self.b - self.t
 
 
 class Node:
@@ -67,7 +82,53 @@ class Node:
         return self.b - self.t
 
 
+class FastScreen:
+    """Lettura dello schermo in una frazione di secondo, con il piccolo programma Schermo.java che resta nel telefono."""
+
+    def __init__(self, jar):
+        run(["adb", "push", jar, "/data/local/tmp/schermo.jar"])
+        self.proc = None
+
+    def open(self):
+        self.proc = subprocess.Popen(
+            ["adb", "shell", "CLASSPATH=/data/local/tmp/schermo.jar app_process /system/bin Schermo"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.lines = queue.Queue()
+
+        def pump(out, q):
+            for raw in iter(out.readline, b""):
+                q.put(raw.decode("utf-8", "replace").rstrip("\r\n"))
+            q.put(None)
+        threading.Thread(target=pump, args=(self.proc.stdout, self.lines), daemon=True).start()
+
+    def close(self):
+        if self.proc:
+            self.proc.kill()
+            self.proc = None
+
+    def read(self, timeout=20):
+        if self.proc is None or self.proc.poll() is not None:
+            self.open()
+        self.proc.stdin.write(b"d\n")
+        self.proc.stdin.flush()
+        rows, end = [], time.time() + timeout
+        while True:
+            try:
+                line = self.lines.get(timeout=max(0.1, end - time.time()))
+            except queue.Empty:
+                self.close()
+                raise Fail("lettura dello schermo: nessuna risposta")
+            if line is None:
+                self.close()
+                raise Fail("lettura dello schermo: " + " ".join(rows)[-300:])
+            if line == "--fine--":
+                return rows
+            rows.append(line)
+
+
 class Phone:
+    fast = None
+
     def __init__(self, pkg, out):
         self.pkg = pkg
         self.out = out
@@ -102,6 +163,17 @@ class Phone:
 
     def dump(self, tries=4):
         last = ""
+        for _ in range(3 if self.fast else 0):
+            try:
+                rows = [Row(x) for x in self.fast.read() if x.count("\t") == 9]
+                if rows:
+                    return rows
+            except (Fail, OSError) as e:
+                last = str(e)
+            time.sleep(0.4)
+        if self.fast:
+            print("  lettura veloce non riuscita, passo a uiautomator:", last[:300], flush=True)
+            self.fast = None
         for _ in range(tries):
             last = self.sh("uiautomator dump /sdcard/ui.xml 2>&1; cat /sdcard/ui.xml", 60)
             i = last.find("<?xml")
@@ -191,13 +263,13 @@ class Phone:
         c = np.asarray(self.screen().crop(box).convert("L"), dtype=np.float32)
         return float(c.mean()), float(c.std()), float(np.abs(a - c).mean())
 
-    def check_live(self, what, sec=8, moving=False):
-        """Il mirino deve mostrare un'immagine entro [sec] secondi."""
+    def check_live(self, what, sec=8, moving=False, flat=False):
+        """Il mirino deve mostrare un'immagine entro [sec] secondi. [flat]: a zoom alto può essere una tinta sola."""
         end = time.time() + sec
         started = time.time()
         while True:
             m, s, d = self.vf_stats()
-            if s > 4.0 and m > 4.0 and (not moving or d > 0.15):
+            if (s > 4.0 or flat and m > 12.0) and m > 4.0 and (not moving or d > 0.15):
                 return f"{what}: mirino vivo (luce {m:.0f}, contrasto {s:.0f}, movimento {d:.1f}, {time.time() - started:.1f}s)"
             if time.time() > end:
                 self.snap("mirino_nero")
@@ -318,10 +390,10 @@ def jpeg_info(path):
     }
 
 
-def good_photo(p, row, min_mp=0.0):
+def good_photo(p, row, min_mp=0.0, flat=False):
     path = p.fetch(row)
     i = jpeg_info(path)
-    if i["contrasto"] < 3 or i["luce"] < 3:
+    if i["contrasto"] < 3 and not (flat and i["luce"] > 12) or i["luce"] < 3:
         raise Fail(f"foto nera o vuota: {i}")
     mp = i["w"] * i["h"] / 1e6
     if mp < min_mp:
@@ -513,8 +585,8 @@ def t_zoom(p):
             continue
         p.tap_xy(n.cx, n.cy)
         time.sleep(1.4)
-        p.check_live(rid)
-        i = good_photo(p, p.shoot()[0])
+        p.check_live(rid, flat=True)
+        i = good_photo(p, p.shoot()[0], flat=True)
         done.append(f"{n.text or rid}: {i['w']}x{i['h']}")
     if not done:
         raise Skip("nessun pulsante zoom")
@@ -530,12 +602,12 @@ def t_zoom_drag(p):
     for dy in (-600, 600, -900, 900):
         p.swipe(n.cx, n.cy, n.cx, max(60, n.cy + dy) if dy < 0 else n.cy + dy, 900)
         time.sleep(0.8)
-        p.check_live(f"trascinamento {dy}")
+        p.check_live(f"trascinamento {dy}", flat=True)
     p.swipe(n.cx, n.cy, n.cx, 80, 1500)
     time.sleep(1.5)
     p.snap("zoom_massimo")
-    i = good_photo(p, p.shoot(sec=30)[0])
-    p.check_live("zoom massimo")
+    i = good_photo(p, p.shoot(sec=30)[0], flat=True)
+    p.check_live("zoom massimo", flat=True)
     return fmt(i)
 
 
@@ -597,8 +669,15 @@ def t_sensors(p):
 
 def dock(p, item):
     """Apre il pannello con i controlli manuali e sceglie [item]."""
-    if not p.find("dockItemIso") and not p.find("dockItemStyles"):
-        p.tap("btnStylesToggle", settle=1.2)
+    nodes = p.dump()
+    if not p.find("stylesDockScroll", nodes):
+        if not p.find("stylesSubDockScroll", nodes):
+            p.tap("btnStylesToggle", settle=1.2)
+        # Il pannello si apre sugli Stili: "Indietro" porta ai controlli manuali
+        n = p.find("dockSubBack")
+        if n:
+            p.tap_xy(n.cx, n.cy)
+            time.sleep(0.9)
     for _ in range(6):
         nodes = p.dump()
         n = p.find(item, nodes)
@@ -1328,6 +1407,8 @@ def t_mem(p):
 def t_monkey(p):
     p.fresh(clear=True)
     out = []
+    if p.fast:
+        p.fast.close()
     for seed in range(1, 1 + max(1, p.monkey // 1500)):
         r = p.sh(f"monkey -p {p.pkg} -s {seed} --throttle 90 --pct-syskeys 0 --pct-appswitch 2 --pct-anyevent 2 -v 1500", 600)
         fin = "Monkey finished" in r
@@ -1355,10 +1436,13 @@ def main():
     ap.add_argument("--monkey", type=int, default=0)
     ap.add_argument("--titolo", default="")
     ap.add_argument("--max-min", type=float, default=45)
+    ap.add_argument("--schermo", help="schermo.jar per leggere lo schermo in fretta (vedi Schermo.java)")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     p = Phone(a.pkg, a.out)
     p.monkey = a.monkey
+    if a.schermo and os.path.exists(a.schermo):
+        p.fast = FastScreen(a.schermo)
     if a.apk:
         p.sh(f"pm uninstall {a.pkg}")
         print(run(["adb", "install", "-r", a.apk], 300).strip()[-200:], flush=True)

@@ -12567,6 +12567,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun getCurrentPhotoMpLabel(): String = "${getCurrentPhotoMpNumber()} MP"
 
+    /** Megapixel della foto che verrà salvata davvero, non quelli del catalogo. Null finché il mirino non è agganciato. */
+    private fun realPhotoMpLabel(): String? {
+        val size = imageCapture?.resolutionInfo?.resolution ?: return null
+        val mp = size.width.toLong() * size.height / 1_000_000.0
+        return if (mp >= 11.5) "${mp.toInt()} MP" else String.format(Locale.ITALY, "%.1f", mp).removeSuffix(",0") + " MP"
+    }
+
     private fun setRearHighRes50Mp(enable50Mp: Boolean) {
         if (isFrontCamera || activeRecording != null) return
         val stdLabel = activePixelLensProfile.rearStandardLabel
@@ -16619,7 +16626,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             "GcamPro • ✦ Magic Capture$boostTag$stableTag$sensorTag"
         } else if (isVideoMode) {
             // Risoluzione e fps veri della sessione, non quelli scelti nel menu
-            val res = if (videoTargetSize().first >= 3840) "4K" else "1080p"
+            val res = when (videoCapture?.selectedQuality) {
+                Quality.UHD -> "4K"
+                Quality.FHD -> "1080p"
+                Quality.HD -> "720p"
+                Quality.SD -> "480p"
+                else -> if (videoTargetSize().first >= 3840) "4K" else "1080p"
+            }
             val lockedFps = activeVideoLockedFpsRange?.upper
             if (usedVideoFpsFallback) {
                 "GcamPro • ${currentVideoSubMode.label} $res$codecTag$sensorTag$oisTag"
@@ -16631,7 +16644,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 "GcamPro • ${currentVideoSubMode.label} $res ${lockedFps ?: possibleFps}fps$why$codecTag$sensorTag$oisTag"
             }
         } else {
-            val resLabel = if (!isFrontCamera && (currentPhotoMode == PhotoMode.PORTRAIT || currentPhotoMode == PhotoMode.MACRO)) activePixelLensProfile.rearStandardLabel else getCurrentPhotoMpLabel()
+            val highRes = shouldUseHighResPhotoCapture() && currentPhotoMode != PhotoMode.PORTRAIT && currentPhotoMode != PhotoMode.MACRO
+            val resLabel = (if (highRes) null else realPhotoMpLabel())
+                ?: if (!isFrontCamera && (currentPhotoMode == PhotoMode.PORTRAIT || currentPhotoMode == PhotoMode.MACRO)) activePixelLensProfile.rearStandardLabel else getCurrentPhotoMpLabel()
             val rawLabel = if (rawDngEnabled && currentSensorSupportsRaw) " • RAW+JPG" else ""
             val hdrPlusLabel = when {
                 currentPhotoMode == PhotoMode.NIGHT && activeExtensionMode == ExtensionMode.NIGHT -> " • Night Sight"

@@ -11,7 +11,10 @@ yes | "$BIN/sdkmanager" --licenses >/dev/null 2>&1 || true
 "$BIN/sdkmanager" --install "emulator" "platform-tools" "$IMG" >/dev/null
 echo no | "$BIN/avdmanager" create avd --force -n tel -k "$IMG" -d "$PROFILE" >/dev/null
 INI="$ANDROID_AVD_HOME/tel.avd/config.ini"
+# Stesso schermo in dp ma con un quarto dei pixel: qui disegna il processore e a piena risoluzione va a 2 fotogrammi al secondo
+sed -i -E '/^(hw\.lcd\.|hw\.ramSize|hw\.cpu\.ncore|hw\.camera|hw\.keyboard|vm\.heapSize|disk\.dataPartition|skin\.|showDeviceFrame)/d' "$INI"
 {
+  echo "hw.lcd.width=720"; echo "hw.lcd.height=1560"; echo "hw.lcd.density=280"; echo "skin.name=720x1560"; echo "skin.path=_no_skin"
   echo "hw.ramSize=3584"; echo "hw.cpu.ncore=$(nproc)"; echo "disk.dataPartition.size=4G"
   echo "hw.camera.back=$CAM"; echo "hw.camera.front=emulated"; echo "hw.keyboard=yes"; echo "vm.heapSize=512"
 } >> "$INI"
@@ -34,3 +37,11 @@ sleep 3
 adb wait-for-device
 adb shell 'input keyevent 82; wm dismiss-keyguard' || true
 adb shell getprop ro.build.fingerprint
+adb shell 'settings put global window_animation_scale 0; settings put global transition_animation_scale 0' || true
+# Lettore dello schermo per collaudo.py
+TMP="${RUNNER_TEMP:-/tmp}/schermo"
+mkdir -p "$TMP"
+JAR=$(ls -d "$ANDROID_HOME"/platforms/android-*/android.jar | sort -V | tail -1)
+D8=$(ls -d "$ANDROID_HOME"/build-tools/*/d8 | sort -V | tail -1)
+javac -nowarn -source 11 -target 11 -cp "$JAR" -d "$TMP" "$(dirname "$0")/Schermo.java" &&
+  "$D8" --min-api 29 --output "${RUNNER_TEMP:-/tmp}/schermo.jar" "$TMP"/Schermo*.class && ls -l "${RUNNER_TEMP:-/tmp}/schermo.jar" || echo "lettore veloce non compilato: si usa uiautomator"

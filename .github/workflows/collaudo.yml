@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 concurrency:
   group: collaudo-${{ github.ref }}
@@ -42,20 +43,19 @@ jobs:
           gradle assembleProva -PabiProva=x86_64 --no-daemon --console=plain | tail -30
           mkdir -p apk && cp app/build/outputs/apk/prova/*.apk apk/attuale.apk
           cp app/build/outputs/mapping/prova/mapping.txt apk/mapping-attuale.txt || true
-      - id: cache608
-        uses: actions/cache@v4
-        with:
-          path: apk608
-          key: apk-collaudo-608-v2
-      - name: Compila la 6.08 per il confronto
-        if: steps.cache608.outputs.cache-hit != 'true'
+      - name: Riprendi o compila la 6.08 per il confronto
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          git worktree add ../v608 f85a729
-          cd ../v608
-          sed -i 's/abiFilters += "arm64-v8a"/abiFilters += "x86_64"/' app/build.gradle.kts
-          gradle assembleProva --no-daemon --console=plain | tail -30 || gradle assembleDebug --no-daemon --console=plain | tail -30
-          mkdir -p "$GITHUB_WORKSPACE/apk608"
-          cp app/build/outputs/apk/*/*.apk "$GITHUB_WORKSPACE/apk608/v608.apk"
+          mkdir -p apk608
+          gh release download prove-collaudo -p v608.apk -D apk608 ||
+            { gh run download 52314239176 -n apk-collaudo -D /tmp/prima && cp /tmp/prima/apk608/v608.apk apk608/; } || true
+          if [ ! -f apk608/v608.apk ]; then
+            git worktree add ../v608 f85a729
+            (cd ../v608 && sed -i 's/abiFilters += "arm64-v8a"/abiFilters += "x86_64"/' app/build.gradle.kts &&
+              gradle assembleProva --no-daemon --console=plain | tail -30 && cp app/build/outputs/apk/prova/*.apk "$GITHUB_WORKSPACE/apk608/v608.apk")
+          fi
+          gh release upload prove-collaudo apk608/v608.apk --clobber || true
       - run: ls -la apk apk608
       - uses: actions/upload-artifact@v4
         with:
@@ -72,8 +72,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { api: 34, nome: a34 }
-          - { api: '37.2', nome: a37 }
+          - { nome: a34-attuale, api: 34, apk: apk/attuale.apk, titolo: "6.10 su Android 14", opzioni: "" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -93,9 +92,10 @@ jobs:
         run: |
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           bash collaudo/emulatore.sh ${{ matrix.api }} pixel_7_pro emulated
-      - name: Prova la versione attuale
+      - name: Prove
         run: |
-          python3 collaudo/collaudo.py --titolo "Versione attuale" --pkg com.nico.gcampro.prova --apk pacchi/apk/attuale.apk --out ris/attuale || true
+          python3 collaudo/collaudo.py --titolo "${{ matrix.titolo }}" --pkg com.nico.gcampro.prova --apk "pacchi/${{ matrix.apk }}" \
+            --schermo "$RUNNER_TEMP/schermo.jar" --out ris/prove ${{ matrix.opzioni }} || true
       - name: Pubblica i risultati
         if: always()
         env:
