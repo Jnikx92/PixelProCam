@@ -529,7 +529,8 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
         }
         GLES20.glViewport(0, 0, output.width, output.height)
         content(drawMatrix)
-        if (ts > 0L) EGLExt.eglPresentationTimeANDROID(eglDisplay, output.eglSurface, ts)
+        // Solo il filmato ha bisogno dell'ora dello scatto; una volta data resterebbe anche per i disegni successivi
+        if (output.recording) EGLExt.eglPresentationTimeANDROID(eglDisplay, output.eglSurface, ts)
         if (EGL14.eglSwapBuffers(eglDisplay, output.eglSurface)) framesRendered++
     }
 

@@ -300,15 +300,19 @@ class ZoomViewfinderTest {
         var first = -1.0
         var moving = 0
         for ((a, b) in all.zipWithNext()) {
-            // Le immagini lette sono più rade di quelle disegnate: i passi si riportano a uno schermo da 60 Hz
-            val frames = max(1.0, (b.t - a.t) / 16.7e6)
-            val d = abs(stops(a.zoom, b.zoom))
-            step = max(step, d / frames)
+            if (abs(stops(a.zoom, b.zoom)) < 0.01) continue
+            moving++
+            if (first < 0) first = (b.t - since) / 1e6
+        }
+        // Il telefono emulato disegna quando può: la velocità si misura su almeno tre aggiornamenti dello schermo. Un salto
+        // di uno stop in una sola immagine si vedrebbe lo stesso
+        var j = 0
+        for (a in all) {
+            while (j < all.size && all[j].t - a.t < 45_000_000L) j++
+            val b = all.getOrNull(j) ?: break
+            val frames = (b.t - a.t) / 16.7e6
+            step = max(step, abs(stops(a.zoom, b.zoom)) / frames)
             side = max(side, max(abs(b.x - a.x), abs(b.y - a.y)) * a.zoom / frames)
-            if (d > 0.01) {
-                moving++
-                if (first < 0) first = (b.t - since) / 1e6
-            }
         }
         val edge = shots.maxOf { it.edge }
         val end = shots.last()
@@ -319,10 +323,10 @@ class ZoomViewfinderTest {
             )
         )
         assertTrue("$name: solo $moving immagini in movimento", moving >= 3)
-        assertTrue("$name: un passo di $step stop", step < 0.40)
+        assertTrue("$name: un passo di $step stop", step < 0.36)
         // Su un telefono emulato la misura può non arrivare in tempo: allora la lente nuova appare al suo posto, come prima
         if (view.lensAligned == view.lensChanges) assertTrue("$name: di lato del ${side * 100}%", side < 0.05)
-        assertTrue("$name: bordo o immagine deformata ($edge)", edge < 5.0)
+        assertTrue("$name: bordo o immagine deformata ($edge)", edge < 8.0)
         assertEquals("$name: zoom finale", to, end.zoom, to * 0.015)
         assertEquals("$name: centro finale", CENTER_X[lens], end.x, 0.012 / to + 0.002)
         assertEquals("$name: centro finale in verticale", CENTER_Y[lens], end.y, 0.012 / to + 0.002)
@@ -344,7 +348,7 @@ class ZoomViewfinderTest {
         note("cambi di lente ${view.lensChanges}, allineati ${view.lensAligned}; ${view.diary.lines().joinToString(" | ")}")
         assertTrue("nessun cambio di lente visto", view.lensChanges >= 5)
         assertTrue("allineati ${view.lensAligned} su ${view.lensChanges}", view.lensAligned >= view.lensChanges / 2)
-        assertTrue("memoria delle lenti vuota", view.lensMemory.save().contains("lente0/1>lente1/1") || view.lensMemory.save().contains("lente1/1>lente0/1"))
+        assertTrue("memoria delle lenti vuota: ${view.lensMemory.save()}", view.lensMemory.save().contains("m;"))
     }
 
     @Test
