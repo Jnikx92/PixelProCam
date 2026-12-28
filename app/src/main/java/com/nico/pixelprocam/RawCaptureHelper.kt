@@ -173,6 +173,60 @@ class RawCaptureHelper(private val context: Context) {
      * Su Android 14+ (API 34+), se preferUltraHdr è attivo e il sensore espone ImageFormat.JPEG_R
      * a massima risoluzione, prova prima Ultra HDR 10-bit con fallback trasparente a JPEG 50 MP standard.
      */
+    /**
+     * Apre la fotocamera aspettando che si liberi. CameraX 1.6+ la tiene aperta ancora per un secondo dopo
+     * unbindAll(): sulla stessa fotocamera Android fa vincere l'ultima apertura, ma su un sensore diverso dello stesso
+     * gruppo risponde "in uso" finché quel secondo non è passato.
+     */
+    @SuppressLint("MissingPermission")
+    private fun openCameraPatiently(
+        camManager: CameraManager, cameraId: String, executor: Executor
+    ): Pair<CameraDevice?, String?> {
+        var lastError: String? = null
+        for (attempt in 0 until 13) {
+            if (attempt > 0) {
+                try { Thread.sleep(120L) } catch (_: InterruptedException) {}
+            }
+            val latch = CountDownLatch(1)
+            val device = AtomicReference<CameraDevice?>(null)
+            val message = AtomicReference<String?>(null)
+            val code = AtomicReference<Int?>(null)
+            try {
+                camManager.openCamera(cameraId, executor, object : CameraDevice.StateCallback() {
+                    override fun onOpened(camera: CameraDevice) {
+                        device.set(camera)
+                        latch.countDown()
+                    }
+
+                    override fun onDisconnected(camera: CameraDevice) {
+                        camera.close()
+                        message.set("Sensore disconnesso")
+                        latch.countDown()
+                    }
+
+                    override fun onError(camera: CameraDevice, error: Int) {
+                        camera.close()
+                        code.set(error)
+                        message.set("Errore apertura sensore ($error)")
+                        latch.countDown()
+                    }
+                })
+            } catch (e: Exception) {
+                lastError = e.message
+                continue
+            }
+            if (!latch.await(4, TimeUnit.SECONDS)) return null to "Timeout apertura sensore"
+            device.get()?.let { return it to null }
+            lastError = message.get()
+            if (code.get() != CameraDevice.StateCallback.ERROR_CAMERA_IN_USE &&
+                code.get() != CameraDevice.StateCallback.ERROR_MAX_CAMERAS_IN_USE
+            ) {
+                break
+            }
+        }
+        return null to lastError
+    }
+
     @SuppressLint("MissingPermission")
     fun captureUltraHighResJpegSync(config: CaptureConfig): CaptureOutcome {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
@@ -222,59 +276,8 @@ class RawCaptureHelper(private val context: Context) {
         var usedUltraHdr = false
 
         try {
-            // Retry controllato (fino a 4 tentativi) nel caso CameraX ExtensionMode.AUTO impieghi ~60-120ms a rilasciare l'HAL
-            var lastOpenError: String? = null
-            for (attempt in 0 until 4) {
-                if (attempt > 0) {
-                    try { Thread.sleep(120L) } catch (_: InterruptedException) {}
-                }
-                val openLatch = CountDownLatch(1)
-                val openError = AtomicReference<String?>(null)
-                val errorCodeRef = AtomicReference<Int?>(null)
-                val deviceRef = AtomicReference<CameraDevice?>(null)
-
-                try {
-                    camManager.openCamera(config.cameraId, handlerExecutor, object : CameraDevice.StateCallback() {
-                        override fun onOpened(camera: CameraDevice) {
-                            deviceRef.set(camera)
-                            openLatch.countDown()
-                        }
-
-                        override fun onDisconnected(camera: CameraDevice) {
-                            camera.close()
-                            openError.set("Sensore disconnesso")
-                            openLatch.countDown()
-                        }
-
-                        override fun onError(camera: CameraDevice, error: Int) {
-                            camera.close()
-                            errorCodeRef.set(error)
-                            openError.set("Errore apertura sensore ($error)")
-                            openLatch.countDown()
-                        }
-                    })
-                } catch (e: Exception) {
-                    lastOpenError = e.message
-                    continue
-                }
-
-                if (!openLatch.await(4, TimeUnit.SECONDS)) {
-                    lastOpenError = "Timeout apertura sensore 50 MP"
-                    break
-                }
-                val openedDev = deviceRef.get()
-                if (openedDev != null) {
-                    cameraDevice = openedDev
-                    break
-                }
-                lastOpenError = openError.get()
-                val errCode = errorCodeRef.get()
-                if (errCode != CameraDevice.StateCallback.ERROR_CAMERA_IN_USE &&
-                    errCode != CameraDevice.StateCallback.ERROR_MAX_CAMERAS_IN_USE
-                ) {
-                    break
-                }
-            }
+            val (openedDevice, lastOpenError) = openCameraPatiently(camManager, config.cameraId, handlerExecutor)
+            cameraDevice = openedDevice
             val safeCameraDevice = cameraDevice
                 ?: return CaptureOutcome(false, errorMessage = lastOpenError ?: "Impossibile aprire sensore 50 MP")
 
@@ -704,36 +707,9 @@ class RawCaptureHelper(private val context: Context) {
 
         try {
             // 1. Apri il sensore Camera2
-            val openLatch = CountDownLatch(1)
-            val openError = AtomicReference<String?>(null)
-            val deviceRef = AtomicReference<CameraDevice?>(null)
-
-            camManager.openCamera(config.cameraId, handlerExecutor, object : CameraDevice.StateCallback() {
-                override fun onOpened(camera: CameraDevice) {
-                    deviceRef.set(camera)
-                    openLatch.countDown()
-                }
-
-                override fun onDisconnected(camera: CameraDevice) {
-                    camera.close()
-                    openError.set("Sensore disconnesso")
-                    openLatch.countDown()
-                }
-
-                override fun onError(camera: CameraDevice, error: Int) {
-                    camera.close()
-                    openError.set("Errore apertura sensore ($error)")
-                    openLatch.countDown()
-                }
-            })
-
-            if (!openLatch.await(4, TimeUnit.SECONDS)) {
-                return CaptureOutcome(false, errorMessage = "Timeout apertura sensore RAW")
-            }
-            cameraDevice = deviceRef.get()
-            if (cameraDevice == null) {
-                return CaptureOutcome(false, errorMessage = openError.get() ?: "Impossibile aprire sensore RAW")
-            }
+            val (openedDevice, openError) = openCameraPatiently(camManager, config.cameraId, handlerExecutor)
+            cameraDevice = openedDevice
+                ?: return CaptureOutcome(false, errorMessage = openError ?: "Impossibile aprire sensore RAW")
 
             // 2. Prepara i 3 ImageReader (warm-up YUV + RAW_SENSOR + JPEG)
             yuvReader = ImageReader.newInstance(yuvSize.width, yuvSize.height, ImageFormat.YUV_420_888, 2)

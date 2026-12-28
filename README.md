@@ -8,6 +8,7 @@
 - **Curva notturna locale** (`NightToneMap`): apre le ombre zona per zona, lampade e insegne restano com'erano.
 - **Ritratto** (`MatteRefiner`): contorno del soggetto a piena risoluzione, capelli compresi, senza alone attorno alla testa. Calcolo su più core.
 - **Foto sempre a piena risoluzione** anche con il mirino a 60 fps: CameraX poteva sceglierne una più piccola.
+- **RAW e 50 MP**: la nuova CameraX libera la fotocamera con un secondo di ritardo, quindi l'apertura diretta ora aspetta e riprova.
 - **Notturna automatica** guidata dall'indicatore di Android 16, quando il telefono lo espone.
 - **Avviso Macro** quando il soggetto è troppo vicino per la lente principale.
 - **Diagnostica**: il rapporto ora elenca tempi e impostazioni degli ultimi 24 scatti.
