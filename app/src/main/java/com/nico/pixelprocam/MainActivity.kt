@@ -7749,8 +7749,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
+    /** Molti telefoni economici, e tante frontali, non accettano ISO e tempo scelti a mano: lì l'esposizione resta automatica. */
+    private fun manualExposureMissing(): Boolean = activeFacts?.manualSensor == false
+
     /** ISO e tempo da usare in manuale, con il valore lasciato su Auto già calcolato. Null = esposizione automatica. */
-    private fun manualExposureNow(): CameraChoices.Exposure? = CameraChoices.manualExposure(
+    private fun manualExposureNow(): CameraChoices.Exposure? = if (manualExposureMissing()) null else CameraChoices.manualExposure(
         manualIso, manualShutterNs, meteredIso, meteredExposureNs,
         isoRange.lower, isoRange.upper, exposureTimeRange.lower, exposureTimeRange.upper,
         // Il cursore Luce continua a contare, finché uno dei due valori è su Auto
@@ -7777,7 +7780,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             return
         }
 
-        val isManualExposure = manualIso != null || manualShutterNs != null
+        val isManualExposure = manualExposureNow() != null
         val isNightVideoMode = isVideoMode && currentVideoSubMode == VideoSubMode.NIGHT
         val isVideoLikeSession = isVideoMode || isMagicCaptureMode || isQuickVideoRebindSession
         val lowLightTuning = lowLightFluidityEngine.resolveTuning(
@@ -7865,7 +7868,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     opts.setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, manual.iso)
                     opts.setCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME, manual.ns)
                 }
-                isLongExposureMode -> {
+                isLongExposureMode && !manualExposureMissing() -> {
                     // Esposizione lunga controllata (0.5s) con ISO basso per scie luminose e acqua setosa
                     opts.setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
                     val lowIso = isoRange.lower.coerceAtLeast(50)
@@ -13716,12 +13719,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             }
             DockTool.SHUTTER -> {
                 val validShutters = getValidShutterValues()
-                manualShutterNs = if (progress == 0 || validShutters.isEmpty()) {
+                manualShutterNs = if (progress == 0 || validShutters.isEmpty() || manualExposureMissing()) {
                     null
                 } else {
                     validShutters[(progress - 1).coerceIn(0, validShutters.lastIndex)]
                 }
-                binding.pixelStylesOverlay.btnPixelFloatValue.text = manualShutterNs?.let { formatShutter(it) } ?: "Tempo Auto"
+                binding.pixelStylesOverlay.btnPixelFloatValue.text = manualShutterNs?.let { formatShutter(it) }
+                    ?: if (manualExposureMissing()) "Tempo solo Auto qui" else "Tempo Auto"
                 updateProTabLabels()
                 syncSeekBarToCurrentTab()
                 applyCamera2ProControls()
@@ -13729,7 +13733,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 updateStylesToggleButtonUi()
             }
             DockTool.ISO -> {
-                manualIso = if (progress == 0) {
+                manualIso = if (progress == 0 || manualExposureMissing()) {
                     null
                 } else {
                     val ratio = (progress - 1) / 99f
@@ -13737,7 +13741,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     val rawVal = isoRange.lower + ((isoRange.upper - isoRange.lower) * curved).roundToInt()
                     ((rawVal + 25) / 50 * 50).coerceIn(isoRange.lower, isoRange.upper)
                 }
-                binding.pixelStylesOverlay.btnPixelFloatValue.text = manualIso?.let { "ISO $it" } ?: "ISO Auto"
+                binding.pixelStylesOverlay.btnPixelFloatValue.text = manualIso?.let { "ISO $it" }
+                    ?: if (manualExposureMissing()) "ISO solo Auto qui" else "ISO Auto"
                 updateProTabLabels()
                 syncSeekBarToCurrentTab()
                 applyCamera2ProControls()
@@ -14761,7 +14766,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val isNightPhotoFallback = !isVideoMode && currentPhotoMode == PhotoMode.NIGHT
         val isNightVideo = isVideoMode && currentVideoSubMode == VideoSubMode.NIGHT
         val isNightPhotoOrVideo = isNightPhotoFallback || isNightVideo
-        val isManualExposureNow = manualIso != null || manualShutterNs != null
+        val isManualExposureNow = manualExposureNow() != null
         val lowLightTuning = lowLightFluidityEngine.resolveTuning(
             slot = getCurrentActiveLensColorSlot(),
             requestedFps = if (isVideoMode) videoFps else 60,
@@ -16578,8 +16583,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     /** Il flash misura da solo la scena: con ISO, tempo o posa lunga decisi a mano resta spento. */
-    private fun flashAllowed(): Boolean =
-        manualIso == null && manualShutterNs == null && currentPhotoMode != PhotoMode.LONG_EXPOSURE
+    private fun flashAllowed(): Boolean = manualExposureNow() == null && currentPhotoMode != PhotoMode.LONG_EXPOSURE
 
     private fun mapImageCaptureFlashMode(): Int = if (!flashAllowed()) ImageCapture.FLASH_MODE_OFF else when (flashMode) {
         FlashMode.OFF, FlashMode.TORCH -> ImageCapture.FLASH_MODE_OFF
