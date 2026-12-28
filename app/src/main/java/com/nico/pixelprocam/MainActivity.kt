@@ -429,7 +429,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var videoResolution: VideoResolution = VideoResolution.UHD_4K
     private var videoFps: Int = 60
     private var hevcVideoEnabled: Boolean = false
-    private var supportsHevc10Bit: Boolean = false
+    private val supportsHevc10Bit: Boolean get() = activeFacts?.video?.hlg10 == true
     private var activeVideoUsingHevc: Boolean = false
     private var portraitPhotoAspectRatio: PhotoAspectRatio = PhotoAspectRatio.RATIO_4_3
     private var landscapePhotoAspectRatio: PhotoAspectRatio = PhotoAspectRatio.RATIO_4_3
@@ -3815,7 +3815,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun activeCameraRecords4k(): Boolean =
-        (!isFrontCamera || activePixelLensProfile.frontSupports4kVideo) && activeFacts?.records4k != false
+        (!isFrontCamera || activePixelLensProfile.frontSupports4kVideo) && activeFacts?.video?.records4k != false
 
     private fun currentCameraSupports60Fps(): Boolean {
         if (isFrontCamera) {
@@ -4397,6 +4397,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             .setTargetRotation(getCurrentDisplayRotation())
 
         val isNightVideoActive = isVideoMode && currentVideoSubMode == VideoSubMode.NIGHT
+        val videoLimits = if (isVideoPipeline) facts?.readVideo() else null
         val effectiveVideoFps = if (!isVideoPipeline) videoFps else {
             val allowed = if ((isNightVideoActive || !currentCameraSupports60Fps()) && videoFps > 30) 30 else videoFps
             videoTargetSize().let { (w, h) -> facts?.videoFps(allowed, w, h) ?: allowed }
@@ -4433,7 +4434,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         // Chiedere una stabilizzazione che la fotocamera non ha può far fallire la sessione. Dove manca non va
         // nemmeno detto "no": CameraX spegnerebbe anche quella del video.
-        val stabilizeVideo = isVideoPipeline && !simpleSession && facts?.videoStabilization == true
+        val stabilizeVideo = !simpleSession && videoLimits?.stabilization == true
         val stabilizePreview = isVideoPipeline && !simpleSession && facts?.previewStabilization == true
         if (isVideoPipeline) {
             if (stabilizePreview) {
@@ -4488,7 +4489,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     magicRecorderBuilder.setTargetVideoEncodingBitRate(getTargetVideoBitrateBps(isMagic = true))
                 }
                 val magicRecorder = magicRecorderBuilder.build()
-                val useHdr10 = magicVideoBoostEnabled && facts?.hlg10Video == true
+                val useHdr10 = magicVideoBoostEnabled && videoLimits?.hlg10 == true
                 val magicVideoBuilder = VideoCapture.Builder(magicRecorder)
                     .setVideoStabilizationEnabled(magicProStableEnabled && stabilizeVideo)
                     .setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
@@ -4600,7 +4601,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 targetFpsRange?.let { primaryVideoBuilder.setTargetFrameRate(it) }
 
                 // L'H.265 dell'app è a 10 bit: se questa fotocamera non lo offre si resta in H.264, senza perdere gli fps
-                val useHevc = hevcVideoEnabled && facts?.hlg10Video == true && !simpleSession
+                val useHevc = hevcVideoEnabled && videoLimits?.hlg10 == true && !simpleSession
                 if (useHevc) {
                     primaryVideoBuilder.setDynamicRange(DynamicRange.HLG_10_BIT)
                 } else {
@@ -5205,10 +5206,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             evStep = 1f / 3f
         }
 
-        supportsHevc10Bit = try {
-            Recorder.getVideoCapabilities(info).supportedDynamicRanges.contains(DynamicRange.HLG_10_BIT)
-        } catch (_: Exception) {
-            false
+        val facts = activeFacts
+        if (facts != null && facts.video == null) {
+            // In Foto i limiti del video servono solo al pannello Impostazioni: si leggono senza fermare il mirino
+            Thread({
+                facts.readVideo()
+                runOnUiThread { if (!isDestroyed && activeFacts === facts) updateSettingsPanelUi() }
+            }, "GcamPro-Limiti").start()
         }
 
         if (!isVideoMode) {
@@ -14062,6 +14066,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun setMagicVideoBoostEnabled(enable: Boolean) {
+        activeFacts?.readVideo()
         if (enable && !supportsHevc10Bit) {
             showModeBanner("Video Boost 4K HDR 10-bit usa la massima qualità disponibile su questo sensore", durationMs = 2000L)
         }
@@ -14987,6 +14992,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun setHevcVideoEnabled(enableHevc: Boolean) {
         if (activeRecording != null) return
+        activeFacts?.readVideo()
         if (enableHevc && !supportsHevc10Bit) {
             showModeBanner("H.265/HEVC 10-bit non supportato su questa lente")
             showStatus("H.265/HEVC non supportato su questa lente")

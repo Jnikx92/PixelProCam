@@ -17,7 +17,6 @@ import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.Quality
 import androidx.camera.video.Recorder
-import androidx.camera.video.VideoCapabilities
 
 /**
  * Ciò che una fotocamera dichiara di saper fare, letto PRIMA di agganciarla.
@@ -26,7 +25,7 @@ import androidx.camera.video.VideoCapabilities
  * di molti telefoni arriva a 30 fps, ha fuoco fisso e niente stabilizzazione, anche se la posteriore fa tutto.
  */
 @OptIn(ExperimentalCamera2Interop::class)
-class CameraFacts private constructor(info: CameraInfo) {
+class CameraFacts private constructor(private val info: CameraInfo) {
 
     private val c2 = Camera2CameraInfo.from(info)
     private val streams = c2.getCameraCharacteristic(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
@@ -52,21 +51,32 @@ class CameraFacts private constructor(info: CameraInfo) {
         false
     }
 
-    // I dati video si leggono solo se servono: la prima volta CameraX interroga i codificatori e può volerci un po'
-    private val video: VideoCapabilities? by lazy {
-        try {
-            Recorder.getVideoCapabilities(info)
+    class VideoLimits(val records4k: Boolean, val hlg10: Boolean, val stabilization: Boolean)
+
+    /** Limiti del video, null finché [readVideo] non li ha letti. */
+    @Volatile var video: VideoLimits? = null
+        private set
+
+    /**
+     * Legge una volta sola che cosa registrano davvero fotocamera e codificatori insieme. CameraX deve interrogare i
+     * codificatori e può volerci un attimo: in Foto si chiama da un altro thread, così l'avvio non rallenta.
+     */
+    @Synchronized
+    fun readVideo(): VideoLimits {
+        video?.let { return it }
+        val limits = try {
+            val caps = Recorder.getVideoCapabilities(info)
+            VideoLimits(
+                records4k = Quality.UHD in caps.getSupportedQualities(DynamicRange.SDR),
+                hlg10 = DynamicRange.HLG_10_BIT in caps.supportedDynamicRanges,
+                stabilization = caps.isStabilizationSupported
+            )
         } catch (_: Exception) {
-            null
+            VideoLimits(records4k = false, hlg10 = false, stabilization = false)
         }
+        video = limits
+        return limits
     }
-
-    val videoStabilization: Boolean get() = video?.isStabilizationSupported == true
-
-    /** True se la fotocamera e il codificatore registrano davvero in 4K. */
-    val records4k: Boolean by lazy { video?.getSupportedQualities(DynamicRange.SDR)?.contains(Quality.UHD) == true }
-
-    val hlg10Video: Boolean by lazy { video?.supportedDynamicRanges?.contains(DynamicRange.HLG_10_BIT) == true }
 
     /** Tempo minimo tra due fotogrammi a questa risoluzione, 0 se il telefono non lo dichiara o non la offre. */
     fun minFrameNs(width: Int, height: Int): Long = try {
