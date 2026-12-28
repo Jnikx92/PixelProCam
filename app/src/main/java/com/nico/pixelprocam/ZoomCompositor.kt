@@ -435,7 +435,8 @@ class ZoomCompositor(
             crossTo(slot, nowNs)
         }
         steer(nowNs)
-        compose(look, slot, plan.shownLog, plan.frameLog)
+        bridge.fit(plan.shownLog, plan.frameLog)
+        compose(look, slot, plan.shownLog, plan.frameLog, bridge.visibleX, bridge.visibleY)
 
         var signature = slot.ts.hashCode()
         for (v in look.nowMap) signature = signature * 31 + v.toRawBits()
@@ -461,7 +462,7 @@ class ZoomCompositor(
     /** Dice al passaggio tra lenti dove deve andare il centro del mirino, e in quanto tempo. */
     private fun steer(nowNs: Long) {
         val lens = shownLens
-        val going = plan.remainingS > 0.0
+        val going = plan.toTarget
         if (going || !plan.known || bridge.oldAlpha > 0f) stillSinceNs = nowNs
         if (lens == null) {
             bridge.update(nowNs, 0.0, 0.0, 0.0, plan.shownLog)
@@ -470,11 +471,17 @@ class ZoomCompositor(
         // Zoom fermo da un po': è questa la lente che il telefono usa qui. La frontale ne ha una sola: niente da ricordare
         val several = model.lensStarts.isNotEmpty()
         if (several && nowNs - stillSinceNs > 400_000_000L) memory.seen(zoneOf(plan.shownLog), lens)
+        // Con il dito, verso il campo largo: il margine del fotogramma, o la vecchia immagine che copre, si consuma
+        // allargando. Se finirà presto lo spostamento deve rientrare insieme a lui
+        val covered = if (bridge.oldValid) plan.shownLog - bridge.oldZoomLog + 0.13 else 0.0
+        val margin = max(plan.shownLog - plan.frameLog, covered)
+        val shrink = if (!going && plan.velocity < -0.3 && margin > 0.02) (margin / -plan.velocity).takeIf { it < 0.45 } ?: 0.0 else 0.0
         val zone = zoneOf(plan.targetLog)
         val home = if (going && several) memory.home(zone) else null
         val within = if (going) max(0.26, plan.remainingS) else 0.0
         when {
-            !going || home == lens || (home == null && zoneOf(plan.frameLog) == zone) -> bridge.update(nowNs, 0.0, 0.0, within, plan.shownLog)
+            !going || home == lens || (home == null && zoneOf(plan.frameLog) == zone) ->
+                bridge.update(nowNs, 0.0, 0.0, within, plan.shownLog, shrink)
             else -> {
                 val ahead = home?.let { memory.expected(lens, it) }
                 if (ahead == null) bridge.update(nowNs, 0.0, 0.0, -1.0, plan.shownLog)
@@ -506,12 +513,17 @@ class ZoomCompositor(
         val zoom = if (fresh != null) model.zoomLogOf(ts) else Double.NaN
         val sudden = look.nowMap[2] > SHARP_SPAN && exp(zoom - wanted) < SOFT_SPAN && bridge.oldAlpha < 0.02f
         if (fresh != null && !zoom.isNaN() && (fresh.lens == null || fresh.lens == shownLens) && zoom <= wanted + 0.004 && !sudden) {
-            compose(recording, fresh, if (abs(wanted - zoom) < 0.0004) zoom else max(wanted, zoom), zoom)
+            film(fresh, if (abs(wanted - zoom) < 0.0004) zoom else max(wanted, zoom), zoom)
             return true
         }
-        look.slot?.let { compose(recording, it, max(wanted, plan.frameLog), plan.frameLog) }
+        look.slot?.let { film(it, max(wanted, plan.frameLog), plan.frameLog) }
         return false
     }
+
+    private fun film(slot: Slot, shown: Double, frameLog: Double) = compose(
+        recording, slot, shown, frameLog,
+        bridge.limited(bridge.visibleX, shown, frameLog), bridge.limited(bridge.visibleY, shown, frameLog)
+    )
 
     /** Disegna l'immagine preparata da [prepareRecording]. [camera] > 0 = texture della fotocamera da usare al posto della copia. */
     fun drawRecording(pass: Pass, matrix: FloatArray, camera: Int) = bind(pass, matrix, recording, camera)
@@ -636,11 +648,9 @@ class ZoomCompositor(
         )
     }
 
-    private fun compose(l: Look, slot: Slot, shown: Double, frameLog: Double) {
+    private fun compose(l: Look, slot: Slot, shown: Double, frameLog: Double, x: Double, y: Double) {
         val b = bridge
         val frame = frameLog + b.scaleLog
-        val x = b.visibleOffset(b.offsetX, shown, frameLog)
-        val y = b.visibleOffset(b.offsetY, shown, frameLog)
         val zoom = exp(frame)
         l.slot = slot
         l.shownLog = shown

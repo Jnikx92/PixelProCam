@@ -28,6 +28,7 @@ class LensBridge {
         private const val SETTLE_PER_SCREEN_S = 0.55
         private const val SETTLE_MAX_S = 0.80
         private const val STILL_VALID_S = 1.0
+        private const val ROOM_S = 0.12
         private const val STILL = 1e-4
     }
 
@@ -57,6 +58,14 @@ class LensBridge {
     private val moving: Boolean
         get() = abs(offsetX) + abs(offsetY) > STILL || hypot(speedX, speedY) > STILL || gainClock < 1.0
 
+    /** Parte dello spostamento che si vede davvero: vedi [fit]. */
+    var visibleX = 0.0
+        private set
+    var visibleY = 0.0
+        private set
+    private var roomX = 0.0
+    private var roomY = 0.0
+    private var stepS = 0.0
     private var speedX = 0.0
     private var speedY = 0.0
     private var startScale = 0.0
@@ -91,6 +100,9 @@ class LensBridge {
         oldZoomLog = shownLog
         oldAlpha = 1f
         oldValid = true
+        // La vecchia immagine copre tutto lo schermo: si può mostrare l'intero spostamento
+        roomX = 1.0
+        roomY = 1.0
         fadeS = if (wider) FADE_WIDER_S else FADE_S
         fade = 0.0
         gainClock = 0.0
@@ -101,11 +113,20 @@ class LensBridge {
     /**
      * Fa avanzare il passaggio verso la posizione [restX], [restY]. [withinS] = secondi in cui arrivarci; 0 = decide da
      * sé in base a quanto manca; negativo = per ora fermo (lente di passaggio, posizione finale ancora ignota).
+     * [shrink] > 0 = il margine attorno al fotogramma finirà tra così tanti secondi: lo spostamento rientra insieme a lui,
+     * a passo costante, invece di aspettare e rientrare tutto alla fine.
      */
-    fun update(nowNs: Long, restX: Double, restY: Double, withinS: Double, shownLog: Double) {
+    fun update(nowNs: Long, restX: Double, restY: Double, withinS: Double, shownLog: Double, shrink: Double = 0.0) {
         val dt = if (lastNs == 0L) 0.0 else ((nowNs - lastNs) / 1e9).coerceIn(0.0, 0.05)
         lastNs = max(lastNs, nowNs)
-        if (withinS < 0.0) {
+        stepS = dt
+        if (shrink > 0.0 && dt > 0.0) {
+            val part = min(0.25, dt / shrink)
+            speedX = -offsetX * part / dt
+            speedY = -offsetY * part / dt
+            offsetX += speedX * dt
+            offsetY += speedY * dt
+        } else if (withinS < 0.0) {
             speedX *= exp(-dt / 0.04)
             speedY *= exp(-dt / 0.04)
             offsetX += speedX * dt
@@ -152,16 +173,35 @@ class LensBridge {
     }
 
     /**
-     * Parte dello spostamento che si può mostrare senza bordi scoperti: quella coperta dal margine del fotogramma, o
-     * tutta se la vecchia immagine riempie lo schermo. [frameLog] = zoom del fotogramma mostrato.
+     * Calcola lo spostamento da mostrare con il fotogramma scelto. Il margine attorno al fotogramma cambia ogni volta che
+     * ne arriva uno: quando cala bisogna stringersi subito, quando cresce ci si allarga piano, o l'immagine tremerebbe.
      */
-    fun visibleOffset(offset: Double, shownLog: Double, frameLog: Double): Double {
+    fun fit(shownLog: Double, frameLog: Double) {
+        val k = 1.0 - exp(-stepS / ROOM_S)
+        val freeX = room(offsetX, shownLog, frameLog)
+        val freeY = room(offsetY, shownLog, frameLog)
+        roomX = if (freeX < roomX) freeX else roomX + (freeX - roomX) * k
+        roomY = if (freeY < roomY) freeY else roomY + (freeY - roomY) * k
+        visibleX = offsetX.coerceIn(-roomX, roomX)
+        visibleY = offsetY.coerceIn(-roomY, roomY)
+    }
+
+    /** Lo stesso spostamento per un altro fotogramma (quello del filmato), senza scoprirne i bordi. */
+    fun limited(visible: Double, shownLog: Double, frameLog: Double): Double {
+        val free = room(visible, shownLog, frameLog)
+        return visible.coerceIn(-free, free)
+    }
+
+    /**
+     * Spostamento che si può mostrare senza bordi scoperti: quello coperto dal margine del fotogramma, o tutto se la
+     * vecchia immagine riempie lo schermo. [frameLog] = zoom del fotogramma mostrato.
+     */
+    fun room(offset: Double, shownLog: Double, frameLog: Double): Double {
         val slack = max(0.0, (exp(-(frameLog + scaleLog)) - exp(-shownLog)) / 2.0)
         // La vecchia immagine smette di coprire quando lo schermo si allarga oltre, o quando diventa troppo vecchia
         val covers = if (!oldValid) 0.0 else
             (1.0 - (oldZoomLog - 0.01 - shownLog) / 0.25).coerceIn(0.0, 1.0) * ((STILL_VALID_S - age) / 0.25).coerceIn(0.0, 1.0)
-        val limit = slack + covers * abs(offset)
-        return offset.coerceIn(-limit, limit)
+        return slack + covers * abs(offset)
     }
 
     fun clear() {
@@ -169,6 +209,10 @@ class LensBridge {
         offsetY = 0.0
         speedX = 0.0
         speedY = 0.0
+        visibleX = 0.0
+        visibleY = 0.0
+        roomX = 0.0
+        roomY = 0.0
         scaleLog = 0.0
         startScale = 0.0
         oldValid = false

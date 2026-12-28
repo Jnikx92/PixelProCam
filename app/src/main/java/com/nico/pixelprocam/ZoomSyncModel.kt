@@ -35,6 +35,7 @@ class ZoomSyncModel {
         private const val LATE_RESULTS_NS = 12_000_000.0
         private const val LENS_STEADY = 4
         private const val HISTORY = 48
+        private const val NEW_LENS_MARGIN = 0.33
         private const val RECORD_MARGIN_NS = 10_000_000.0
         private const val RECORD_AHEAD_NS = 20_000_000L
 
@@ -78,6 +79,10 @@ class ZoomSyncModel {
         /** Punto di arrivo del movimento in corso, e secondi che mancano (0 = fermo). */
         var targetLog = 0.0
         var remainingS = 0.0
+        /** True se si sta andando a un punto preciso (tocco su un pulsante); false con il dito, che può cambiare idea. */
+        var toTarget = false
+        /** Velocità dello zoom mostrato, in ln al secondo. */
+        var velocity = 0.0
         /** False finché non sono arrivati i dati della fotocamera: il fotogramma va mostrato così com'è. */
         var known = false
     }
@@ -379,6 +384,8 @@ class ZoomSyncModel {
         val r = ramp
         out.targetLog = r?.to ?: if (abs(residual) > 0.02) lastWant - biasLog else shown
         out.remainingS = if (r != null) max(0.02, r.seconds - rampClock) else if (abs(residual) > 0.02) 0.20 else 0.0
+        out.toTarget = r != null
+        out.velocity = shownVelocity
         out.known = true
         out
     }
@@ -441,8 +448,11 @@ class ZoomSyncModel {
         val velocity = ((wantLog[a] - wantLog[b]) / span).coerceIn(-9.0, 9.0)
         if (velocity >= -0.05) return@synchronized desired
         val leadS = max(latencyNs, frameIntervalNs * 2.4).coerceIn(MIN_LATENCY_NS, MAX_LATENCY_NS) / 1e9 * 1.15
-        val lead = max(velocity * leadS, -0.85)
-        (desired * exp(lead)).toFloat()
+        var ask = ln(desired.toDouble()) + max(velocity * leadS, -0.85)
+        // Appena si passa alla lente più larga conviene che inquadri un po' di più del necessario: con quel margine lo
+        // spostamento tra le due lenti può rientrare piano, invece che tutto in un colpo
+        for (start in lensStarts) if (ask < start && ask > start - NEW_LENS_MARGIN) ask = start - NEW_LENS_MARGIN
+        exp(ask).toFloat()
     }
 
     private fun pushWant(v: Double, timeNs: Long) {
@@ -584,6 +594,8 @@ class ZoomSyncModel {
         out.frameLog = out.shownLog
         out.targetLog = out.shownLog
         out.remainingS = 0.0
+        out.toTarget = false
+        out.velocity = 0.0
         out.known = false
         return out
     }

@@ -357,11 +357,28 @@ class ZoomFluidityTest {
     @Test
     fun `senza margine lo spostamento non scopre mai i bordi`() {
         val bridge = LensBridge()
-        assertEquals("fotogramma grande quanto lo schermo", 0.0, bridge.visibleOffset(0.1, ln(5.0), ln(5.0)), 1e-9)
+        assertEquals("fotogramma grande quanto lo schermo", 0.0, bridge.limited(0.1, ln(5.0), ln(5.0)), 1e-9)
         // Fotogramma largo il doppio: avanza metà schermo per parte
         val free = (1 / 2.5 - 1 / 5.0) / 2
-        assertEquals(free, bridge.visibleOffset(0.5, ln(5.0), ln(2.5)), 1e-9)
-        assertEquals(-0.01, bridge.visibleOffset(-0.01, ln(5.0), ln(2.5)), 1e-9)
+        assertEquals(free, bridge.limited(0.5, ln(5.0), ln(2.5)), 1e-9)
+        assertEquals(-0.01, bridge.limited(-0.01, ln(5.0), ln(2.5)), 1e-9)
+    }
+
+    @Test
+    fun `se il margine cambia a ogni fotogramma l'immagine non trema`() {
+        val bridge = LensBridge()
+        var t = 1_000_000_000L
+        val shown = ln(1.5)
+        val seen = ArrayList<Double>()
+        repeat(60) { i ->
+            t += 16_666_667L
+            bridge.update(t, -0.05, 0.0, 0.3, shown)
+            // Fotogrammi ora un po' più larghi ora appena sufficienti, come quando si allarga con il dito
+            bridge.fit(shown, shown - if (i / 2 % 2 == 0) 0.05 else 0.02)
+            seen.add(bridge.visibleX * 1.5)
+        }
+        val back = seen.zipWithNext { a, b -> b - a }.drop(12)
+        assertTrue("trema del ${back.max() * 100}%", back.max() < 0.006)
     }
 
     @Test
