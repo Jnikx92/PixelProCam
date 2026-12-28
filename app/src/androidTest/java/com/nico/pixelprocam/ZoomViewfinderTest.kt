@@ -38,6 +38,7 @@ class ZoomViewfinderTest {
         const val H = 120
         const val GAIN = 105.0
         const val TABLE = 640
+        const val SENSOR_DELAY = 40_000_000L
         /** Una riga ogni cinque basta per misurare, e incontra tutte le sfumature. */
         const val ROWS = 5
         val STARTS = doubleArrayOf(0.0, ln(3.0))
@@ -115,7 +116,7 @@ class ZoomViewfinderTest {
                 } else {
                     zoom = history[index].second
                 }
-                val ts = now - 40_000_000L
+                val ts = now - SENSOR_DELAY
                 val image = writer.dequeueInputImage()
                 draw(image, zoom, lens)
                 image.timestamp = ts
@@ -163,12 +164,15 @@ class ZoomViewfinderTest {
         }
     }
 
-    /** Lo schermo finto: misura ogni immagine disegnata. */
-    private inner class Screen(val undo: (Double) -> Double = { it }) {
+    /**
+     * Lo schermo finto (o il filmato: [film]). Misura le immagini disegnate: tutte quelle del filmato, quante ne riesce a
+     * leggere dello schermo, perché rileggere dalla scheda grafica emulata è lento. L'ora è quella del disegno.
+     */
+    private inner class Screen(val film: Boolean = false, val undo: (Double) -> Double = { it }) {
         val shots: MutableList<Shot> = Collections.synchronizedList(ArrayList<Shot>())
         private val thread = HandlerThread("schermo finto").also { it.start(); threads.add(it) }
         val reader: ImageReader = ImageReader.newInstance(
-            W, H, PixelFormat.RGBA_8888, 6, HardwareBuffer.USAGE_CPU_READ_OFTEN or HardwareBuffer.USAGE_GPU_COLOR_OUTPUT
+            W, H, PixelFormat.RGBA_8888, 2, HardwareBuffer.USAGE_CPU_READ_OFTEN or HardwareBuffer.USAGE_GPU_COLOR_OUTPUT
         ).also { r ->
             r.setOnImageAvailableListener({
                 while (true) {
@@ -203,9 +207,16 @@ class ZoomViewfinderTest {
             val scale = H.toDouble() / (rows.size * ROWS)
             val shift = slopeY * scale * (0.5 - (rows.size * ROWS - ROWS + 1) / 2.0 / H)
             return Shot(
-                System.nanoTime(), image.timestamp, GAIN / abs(slopeX), (middleX - 128) / GAIN, (middleY + shift - 128) / GAIN,
+                image.timestamp + (if (film) SENSOR_DELAY else 0L), image.timestamp,
+                GAIN / abs(slopeX), (middleX - 128) / GAIN, (middleY + shift - 128) / GAIN,
                 max(offX, offY) + abs(abs(slopeX) - abs(slopeY) * scale) * 0.5
             )
+        }
+
+        /** Aspetta che sia stato letto tutto ciò che è stato disegnato fino a [time]. */
+        fun upTo(time: Long) {
+            val deadline = SystemClock.elapsedRealtime() + 20_000L
+            while (SystemClock.elapsedRealtime() < deadline && (synchronized(shots) { shots.lastOrNull()?.t } ?: 0L) < time) SystemClock.sleep(40L)
         }
 
         /** Retta che passa per i valori: pendenza sull'intera larghezza, valore al centro, errore più grande. */
@@ -278,7 +289,7 @@ class ZoomViewfinderTest {
     private fun stops(a: Double, b: Double) = ln(b / a) / ln(2.0)
 
     /** Controlla le immagini da [since] in poi: niente salti di zoom, niente scatti di lato, niente bordi. */
-    private fun check(name: String, screen: Screen, since: Long, to: Double, maxStep: Double, perSecond: Boolean) {
+    private fun check(name: String, screen: Screen, since: Long, to: Double) {
         val shots = synchronized(screen.shots) { screen.shots.filter { it.t >= since } }
         val before = synchronized(screen.shots) { screen.shots.last { it.t < since } }
         val all = listOf(before) + shots
@@ -287,7 +298,8 @@ class ZoomViewfinderTest {
         var first = -1.0
         var moving = 0
         for ((a, b) in all.zipWithNext()) {
-            val frames = if (perSecond) max(1.0, (b.t - a.t) / 16.7e6) else 1.0
+            // Le immagini lette sono più rade di quelle disegnate: i passi si riportano a uno schermo da 60 Hz
+            val frames = max(1.0, (b.t - a.t) / 16.7e6)
             val d = abs(stops(a.zoom, b.zoom))
             step = max(step, d / frames)
             side = max(side, max(abs(b.x - a.x), abs(b.y - a.y)) * a.zoom / frames)
@@ -305,7 +317,7 @@ class ZoomViewfinderTest {
             )
         )
         assertTrue("$name: solo $moving immagini in movimento", moving >= 3)
-        assertTrue("$name: un passo di $step stop", step < maxStep)
+        assertTrue("$name: un passo di $step stop", step < 0.40)
         assertTrue("$name: di lato del ${side * 100}%", side < 0.05)
         assertTrue("$name: bordo o immagine deformata ($edge)", edge < 5.0)
         assertEquals("$name: zoom finale", to, end.zoom, to * 0.015)
@@ -323,8 +335,8 @@ class ZoomViewfinderTest {
         for ((name, to) in listOf("0,5 > 6" to 6.0, "6 > 0,5" to 0.5, "0,5 > 1" to 1.0, "1 > 4" to 4.0, "4 > 1" to 1.0, "1 > 2" to 2.0)) {
             val since = System.nanoTime()
             tap(view, camera, to)
-            SystemClock.sleep(1_300L)
-            check(name, screen, since, to, 0.40, perSecond = true)
+            screen.upTo(System.nanoTime() + 1_300_000_000L)
+            check(name, screen, since, to)
         }
         note("cambi di lente ${view.lensChanges}, allineati ${view.lensAligned}; ${view.diary.lines().joinToString(" | ")}")
         assertTrue("nessun cambio di lente visto", view.lensChanges >= 5)
@@ -339,8 +351,8 @@ class ZoomViewfinderTest {
         val since = System.nanoTime()
         tap(view, camera, 6.0, stopAfterMs = 260L)
         tap(view, camera, 0.5)
-        SystemClock.sleep(1_500L)
-        check("0,5 > 6, ripensamento", screen, since, 0.5, 0.40, perSecond = true)
+        screen.upTo(System.nanoTime() + 1_500_000_000L)
+        check("0,5 > 6, ripensamento", screen, since, 0.5)
     }
 
     @Test
@@ -379,19 +391,21 @@ class ZoomViewfinderTest {
 
     @Test
     fun recordedVideoZoomsSmoothlyAndKeepsEveryFrame() {
-        val screen = Screen(::uncurve)
-        val film = Screen(::uncurve)
+        val screen = Screen(film = false, undo = ::uncurve)
+        val film = Screen(film = true, undo = ::uncurve)
         val painter = VideoGradePainter().apply { updateParameters(null, 0f, 0f, 0f, 0f) }
         val (view, camera) = open(painter, listOf(screen to false, film to true), 1.0)
         val firstTs = System.nanoTime()
         for ((name, to) in listOf("video 1 > 4" to 4.0, "video 4 > 0,5" to 0.5, "video 0,5 > 1" to 1.0)) {
             val since = System.nanoTime()
             tap(view, camera, to)
-            SystemClock.sleep(1_300L)
-            check("$name, schermo", screen, since, to, 0.40, perSecond = true)
-            check("$name, filmato", film, since, to, 0.40, perSecond = true)
+            val end = System.nanoTime() + 1_300_000_000L
+            screen.upTo(end)
+            film.upTo(end)
+            check("$name, schermo", screen, since, to)
+            check("$name, filmato", film, since, to)
         }
-        val lastTs = System.nanoTime() - 400_000_000L
+        val lastTs = synchronized(film.shots) { film.shots.last().ts }
         val taken = synchronized(camera.sent) { camera.sent.filter { it in firstTs..lastTs } }
         val saved = synchronized(film.shots) { film.shots.map { it.ts } }
         assertEquals("orari del filmato non crescenti", saved.sorted().distinct(), saved)
