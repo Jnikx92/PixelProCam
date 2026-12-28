@@ -1,16 +1,24 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
 
+kotlin {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_17)
+    }
+}
+
 android {
     namespace = "com.nico.pixelprocam"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.nico.gcampro"
         minSdk = 29
-        targetSdk = 35
+        targetSdk = 36
         versionCode = 122
         versionName = "6.08"
     }
@@ -48,6 +56,8 @@ android {
             signingConfig = signingConfigs.getByName("prova")
             ndk {
                 debugSymbolLevel = "NONE"
+                // Solo telefoni a 64 bit: l'APK da scaricare pesa molto meno
+                abiFilters += "arm64-v8a"
             }
         }
     }
@@ -62,22 +72,13 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
-        freeCompilerArgs += listOf(
-            "-opt-in=androidx.camera.camera2.interop.ExperimentalCamera2Interop",
-            "-opt-in=androidx.camera.core.ExperimentalImageCaptureOutputFormat",
-            "-opt-in=androidx.camera.core.ExperimentalZeroShutterLag"
-        )
-    }
-
     buildFeatures {
         viewBinding = true
     }
 }
 
 dependencies {
-    val cameraxVersion = "1.4.1"
+    val cameraxVersion = "1.7.0"
     implementation("androidx.camera:camera-core:$cameraxVersion")
     implementation("androidx.camera:camera-camera2:$cameraxVersion")
     implementation("androidx.camera:camera-lifecycle:$cameraxVersion")
