@@ -656,9 +656,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var needsRebindOnResume: Boolean = false
     /**
      * Sessione semplice: solo mirino e foto o video, senza effetti GPU, fps forzati, stabilizzazione e Ultra HDR.
-     * Si attiva da sola se il mirino resta senza immagini, e vale finché l'app resta aperta.
+     * Si usa da sola quando quella completa non dà immagini. Vale per un aggancio soltanto: al successivo si riprova la
+     * completa, e solo dopo due fallimenti resta la semplice finché l'app è aperta.
      */
     private var simpleSession: Boolean = false
+    private var fullSessionFailures: Int = 0
     private var viewfinderCheck: Runnable? = null
     private var videoFramesAtBind: Long = 0L
     /** RAW o 50 MP in corso: la fotocamera è aperta direttamente, il mirino torna da solo alla fine. */
@@ -4268,11 +4270,18 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
+    private fun bindSimpleSession() {
+        fullSessionFailures++
+        bindCameraUseCases(animateTransition = false, alreadyCapturedTransition = true, simple = true)
+    }
+
     private fun bindCameraUseCases(
         animateTransition: Boolean,
-        alreadyCapturedTransition: Boolean = false
+        alreadyCapturedTransition: Boolean = false,
+        simple: Boolean = fullSessionFailures >= 2
     ) {
         val provider = cameraProvider ?: return
+        simpleSession = simple
         pendingRebindRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingRebindRunnable = null
         if (animateTransition && !alreadyCapturedTransition) {
@@ -4972,8 +4981,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             shotLog.event("aggancio fallito: ${e.javaClass.simpleName} ${e.message.orEmpty().take(120)}")
             if (!simpleSession && !isDestroyed) {
                 // Ultima possibilità prima di lasciare il mirino nero: la configurazione più semplice che c'è
-                simpleSession = true
-                bindCameraUseCases(animateTransition = false, alreadyCapturedTransition = true)
+                bindSimpleSession()
             } else {
                 showStatus("Errore sensore: ${e.message}")
             }
@@ -5025,8 +5033,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     waited < 5_000L && state?.error?.code != CameraState.ERROR_STREAM_CONFIG -> mainHandler.postDelayed(this, 500L)
                     !simpleSession -> {
                         shotLog.event("mirino senza immagini (${state?.type}, effetto video disegna=$drawn): sessione semplice")
-                        simpleSession = true
-                        bindCameraUseCases(animateTransition = false, alreadyCapturedTransition = true)
+                        bindSimpleSession()
                     }
                     else -> {
                         shotLog.event("mirino senza immagini anche con la sessione semplice (${state?.type})")

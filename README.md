@@ -1,6 +1,18 @@
-## Novità v6.09
+## Novità v6.10 (`versionCode = 124`)
 
-**Da provare sul telefono: tutto compila, ma niente di questa versione è stato ancora verificato su un Pixel vero.**
+Versione di sola revisione: niente funzioni nuove, ma i difetti trovati rileggendo tutto il codice della fotocamera e provandolo su telefoni emulati (vedi `collaudo/`).
+
+- **Mirino nero**: se dopo l'aggancio non arrivano immagini, l'app riprova da sola con la configurazione più semplice; se la fotocamera è occupata o spenta lo dice. Il mirino torna anche dopo una foto chiesta da un'altra app (WhatsApp) e dopo essere usciti a più di 15×.
+- **ISO, tempo e flash**: con uno solo dei due valori manuale l'altro si calcola, così mirino, foto, RAW, 50 MP e zoom oltre 15× hanno la stessa luce. Bianco e fuoco manuali non spengono più il flash; con ISO o tempo manuali il flash va in pausa invece di far aspettare 5 secondi.
+- **60 fps solo se veri** (`CameraFacts`, `CameraChoices`): fps, stabilizzazione, H.265, fuoco e bianco si chiedono solo se la fotocamera in uso li dichiara. Risoluzione, megapixel e fps scritti sullo schermo sono quelli reali. L'8K è disattivato: il motore video si ferma a 4K e prima registrava in 4K chiamandolo 8K.
+- **RAW e 50 MP**: niente più attese a vuoto, file vuoti in galleria o app chiusa per memoria esaurita. Il DNG usa i dati della lente che ha scattato. Se il RAW non riesce si salva comunque il JPEG.
+- **Video**: uscendo dall'app oltre 15× il filmato si tiene; stop e nuovo avvio ravvicinati non bloccano più la registrazione; il cambio tema non la interrompe.
+- **Fusione multi-scatto**: su trame ripetute (tende, mattoni, ringhiere) gli scatti extra venivano scartati quasi tutti, ora si allineano.
+- **Altri telefoni**: foto a piena risoluzione anche dove la misura è 4096×3072 (prima scendevano a 8 MP), telefoni con una sola fotocamera, antisfarfallio secondo il paese.
+- **Uso**: il gesto Indietro chiude i pannelli e non l'app; dopo due rifiuti del permesso il pulsante apre le Impostazioni; l'autoscatto interrotto non blocca più lo scatto.
+- **Controlli automatici**: 29 test a ogni APK, controllo statico Android, collaudo su telefoni emulati, verifica dell'AAB per Google Play.
+
+## Novità v6.09
 
 - **CameraX 1.7.0** (era 1.4.1): dalla 1.6 usa CameraPipe, lo stesso motore interno della Fotocamera Pixel. Aggiornati anche Android Gradle Plugin, Gradle, Kotlin e API 36.
 - **Scatto immediato**: prima di ogni foto CameraX rifaceva fuoco ed esposizione, aspettando fino a un secondo. Ora scatta subito e aspetta solo se il fuoco si sta ancora muovendo.
