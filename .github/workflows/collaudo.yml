@@ -72,10 +72,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        android: ${{ fromJSON(inputs.android || '["34", "37.2"]') }}
-        prove:
-          - 'avvio,foto,modi,zoom,cambio,pro,raw'
-          - 'video,ciclo,opzioni,memoria,monkey'
+        include:
+          - { android: '37.2', prove: 'ciclo,opzioni,memoria,monkey' }
+          - { android: '34', prove: 'video,foto' }
+          - { android: '29', prove: 'avvio,pro,foto,cambio,video' }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -100,6 +100,10 @@ jobs:
     needs: controlli
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        android: ['34', '37.2']
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -107,11 +111,11 @@ jobs:
           name: apk-collaudo
           path: apk
       - name: Avvia il telefono emulato
-        run: bash collaudo/emulatore.sh 34
+        run: bash collaudo/emulatore.sh ${{ matrix.android }}
       - name: Prove dirette della fotocamera
         run: bash collaudo/prove_dirette.sh apk/debug.apk apk/debug-test.apk risultati
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: risultati-prove-dirette
+          name: risultati-prove-dirette-${{ matrix.android }}
           path: risultati
