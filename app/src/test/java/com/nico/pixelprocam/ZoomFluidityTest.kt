@@ -515,6 +515,21 @@ class ZoomFluidityTest {
         assertFalse(m.found)
     }
 
+    @Test
+    fun `davanti a un muro la luce si confronta lo stesso`() {
+        val a = LensAligner(144, 192)
+        fun compare(light: Double, narrow: (Double, Double) -> Double, wide: (Double, Double) -> Double): LensAligner.Match =
+            a.match(picture(144, 192, 0.0, 0.0, light, narrow), picture(a.canvasW, a.canvasH, 0.0, 0.0, 1.0, wide))
+        // Un muro intero, e uno con un pezzo di cielo che nelle due immagini non sta nello stesso posto
+        for ((up, down) in listOf(-999.0 to -999.0, -75.0 to -40.0)) {
+            val m = compare(0.7, { _, y -> if (y < up) 230.0 else 150.0 }, { _, y -> if (y < down) 230.0 else 150.0 })
+            assertTrue("bordo a $up e $down", m.light)
+            if (!m.found) for (c in 0..2) assertEquals(0.7, (m.narrowRgb[c] / m.wideRgb[c]).toDouble(), 0.03)
+        }
+        // Scene ricche ma diverse: non c'è niente da confrontare
+        assertFalse(compare(1.0, ::texture) { x, y -> texture(y * 1.7 + 911, x * 1.3 - 403) }.light)
+    }
+
     // ------------------------------------------------------------------ passaggio da una lente all'altra
 
     @Test

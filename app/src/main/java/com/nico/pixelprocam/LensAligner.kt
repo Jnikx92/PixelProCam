@@ -61,6 +61,11 @@ class LensAligner(val windowW: Int, val windowH: Int) {
         val scaleError: Float,
         /** False se lungo una direzione la scena è sempre uguale: lì lo spostamento non si conosce, ed è lasciato a zero. */
         val whole: Boolean,
+        /**
+         * True se le due luminosità si possono confrontare: la posizione è nota, oppure la scena è quasi tutta di un colore
+         * (un muro, il cielo, il buio) e allora non serve.
+         */
+        val light: Boolean,
         /** Luminosità media rosso, verde, blu della zona in comune: finestra stretta e immagine ampia. */
         val narrowRgb: FloatArray,
         val wideRgb: FloatArray
@@ -130,17 +135,64 @@ class LensAligner(val windowW: Int, val windowH: Int) {
             easy = best.score >= 0.97f
         }
 
-        val narrowRgb = FloatArray(3)
-        val wideRgb = FloatArray(3)
-        averages(narrowRgba, wideRgba, best, narrowRgb, wideRgb)
         val sx = best.x / windowW
         val sy = best.y / windowH
         val distant = max(abs(sx), abs(sy)) > 0.20f
         val found = texture >= MIN_TEXTURE && best.seen > 0 && best.score >= (if (distant) 0.70f else 0.62f) &&
             (easy || best.score - second >= (if (distant) 0.07f else 0.04f))
+        val narrowRgb = FloatArray(3)
+        val wideRgb = FloatArray(3)
+        val light = if (found) {
+            averages(narrowRgba, wideRgba, best, narrowRgb, wideRgb)
+            true
+        } else {
+            plain(narrowRgba, windowW, windowH, narrowRgb) && plain(wideRgba, canvasW, canvasH, wideRgb) && sameHue(narrowRgb, wideRgb)
+        }
         return Match(
-            found, sx, sy, if (found) exp(best.s) else 1f, best.score, second, best.error, best.seen == 2, narrowRgb, wideRgb
+            found, sx, sy, if (found) exp(best.s) else 1f, best.score, second, best.error, best.seen == 2, light, narrowRgb, wideRgb
         )
+    }
+
+    /**
+     * Se la parte centrale dell'immagine, grande quanto la finestra, è quasi tutta dello stesso colore lo scrive in [out].
+     * Un bordo o un oggetto che ne occupa meno di metà non lo cambia.
+     */
+    private fun plain(rgba: ByteArray, w: Int, h: Int, out: FloatArray): Boolean {
+        val left = (w - windowW) / 2
+        val top = (h - windowH) / 2
+        val levels = Array(3) { IntArray(256) }
+        var n = 0
+        for (y in top until top + windowH step 2) for (x in left until left + windowW step 2) {
+            val i = (y * w + x) * 4
+            if ((rgba[i + 3].toInt() and 255) < 128) continue
+            for (c in 0..2) levels[c][rgba[i + c].toInt() and 255]++
+            n++
+        }
+        if (n < windowW * windowH / 8) return false
+        val usual = IntArray(3) { c ->
+            var before = 0
+            var v = 0
+            while (before + levels[c][v] <= n / 2) before += levels[c][v++]
+            v
+        }
+        val sum = LongArray(3)
+        var same = 0
+        for (y in top until top + windowH step 2) for (x in left until left + windowW step 2) {
+            val i = (y * w + x) * 4
+            if ((rgba[i + 3].toInt() and 255) < 128) continue
+            if ((0..2).any { c -> abs((rgba[i + c].toInt() and 255) - usual[c]) > 5 + usual[c] / 12 }) continue
+            for (c in 0..2) sum[c] += (rgba[i + c].toInt() and 255).toLong()
+            same++
+        }
+        if (same < n * 0.6f) return false
+        for (c in 0..2) out[c] = sum[c].toFloat() / same
+        return true
+    }
+
+    /** Un'esposizione diversa cambia i tre colori insieme; se cambiano ognuno per conto suo è un'altra superficie. */
+    private fun sameHue(a: FloatArray, b: FloatArray): Boolean {
+        val r = FloatArray(3) { c -> ln((a[c] + 4f) / (b[c] + 4f)) }
+        return maxOf(r[0], r[1], r[2]) - minOf(r[0], r[1], r[2]) < 0.4f
     }
 
     private fun apart(a: Pose, b: Pose) =

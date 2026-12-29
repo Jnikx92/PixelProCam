@@ -845,6 +845,7 @@ class ZoomCompositor(
         val old = c.old
         if (c.aside || old == null) {
             if (m != null && m.found) correct(fresh, old, m, c)
+            else if (m != null && m.light && old == null) mini.relight(c.index, toneOfWide(fresh, m))
             return
         }
         val turned = keepsWide && motion.moved(old.ts, fresh.ts, moved)
@@ -865,9 +866,7 @@ class ZoomCompositor(
             val moveX = m.shiftX * unit
             val moveY = m.shiftY * unit
             val move = max(abs(m.shiftX), abs(m.shiftY)).toDouble()
-            val from = if (c.narrowIsFresh) m.wideRgb else m.narrowRgb
-            val to = if (c.narrowIsFresh) m.narrowRgb else m.wideRgb
-            val ratio = DoubleArray(3) { k -> ln((to[k] + 4.0) / (from[k] + 4.0)) }
+            val ratio = lightStep(m, c)
             val tone = ratio.maxOf { abs(it) }
             changed = changed || abs(step) > SCALE_JUMP || move > max(MOVE_JUMP, usualMove * 4) ||
                 (c.crossing && (abs(step) > SCALE_JUMP_CROSSING || move > max(MOVE_JUMP_CROSSING, usualMove * 3) || tone > TONE_JUMP))
@@ -894,6 +893,12 @@ class ZoomCompositor(
             }
         } else {
             unclear++
+            if (m != null && m.light) {
+                // Un muro, il cielo, il buio: dove si è non si capisce, ma se è cambiata la luce sì
+                val ratio = lightStep(m, c)
+                for (k in 0..2) fresh.tone[k] += ratio[k]
+                if (ratio.maxOf { abs(it) } > TONE_JUMP) fresh.view = ++views
+            }
             if (turned && motionTrust > -0.5 && !otherLens) {
                 fresh.x += moved[0]
                 fresh.y += moved[1]
@@ -912,6 +917,17 @@ class ZoomCompositor(
         model.onMeasured(fresh.zoom, fresh.shift)
         keep(fresh, moving = true)
     }
+
+    /** Quanto è cambiata la luminosità dal fotogramma vecchio al nuovo, per rosso, verde e blu (ln). */
+    private fun lightStep(m: LensAligner.Match, c: Comparison): DoubleArray {
+        val from = if (c.narrowIsFresh) m.wideRgb else m.narrowRgb
+        val to = if (c.narrowIsFresh) m.narrowRgb else m.wideRgb
+        return DoubleArray(3) { k -> ln((to[k] + 4.0) / (from[k] + 4.0)) }
+    }
+
+    /** Luminosità dell'immagine ampia (ln), misurata confrontandola con [fresh]. */
+    private fun toneOfWide(fresh: Slot, m: LensAligner.Match): DoubleArray =
+        DoubleArray(3) { k -> fresh.tone[k] - ln((m.narrowRgb[k] + 4.0) / (m.wideRgb[k] + 4.0)) }
 
     /** Il sensore di rotazione dice [moved], le immagini [x], [y]: conta solo se il movimento è abbastanza grande. */
     private fun weigh(x: Double, y: Double, field: Double) {
@@ -934,7 +950,7 @@ class ZoomCompositor(
             // Se il cambio di lente non si era potuto misurare, anche l'ingrandimento del contorno può essere sbagliato
             val scale = ln(m.scale.toDouble())
             if (m.scaleError < SURE_SCALE && abs(scale) > 0.004) mini.nudge(c.index, 0.0, 0.0, scale * 0.5)
-            mini.confirm(c.index, fresh.ts, DoubleArray(3) { k -> fresh.tone[k] - ln((m.narrowRgb[k] + 4.0) / (m.wideRgb[k] + 4.0)) })
+            mini.confirm(c.index, fresh.ts, toneOfWide(fresh, m))
             return
         }
         val sign = if (c.narrowIsFresh) -1.0 else 1.0
@@ -943,9 +959,7 @@ class ZoomCompositor(
         if (motion.moved(old.ts, fresh.ts, moved)) weigh(moveX, moveY, field)
         val dx = old.x + moveX - fresh.x
         val dy = old.y + moveY - fresh.y
-        val from = if (c.narrowIsFresh) m.wideRgb else m.narrowRgb
-        val to = if (c.narrowIsFresh) m.narrowRgb else m.wideRgb
-        val light = DoubleArray(3) { k -> old.tone[k] + ln((to[k] + 4.0) / (from[k] + 4.0)) - fresh.tone[k] }
+        val light = lightStep(m, c).also { for (k in 0..2) it[k] += old.tone[k] - fresh.tone[k] }
         for (s in slots) if (s.filled && s.placed && s.ts >= fresh.ts) {
             s.x += dx
             s.y += dy

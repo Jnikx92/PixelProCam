@@ -344,8 +344,11 @@ class Phone:
         new = {}
         while time.time() < end:
             new = {k: v for k, v in self.media(kind).items() if k not in before and v.get("is_pending", "0") in ("0", "NULL")}
-            if len(new) >= count:
-                return list(new.values())
+            # Un video si vede in galleria già mentre si registra: è finito quando se ne conosce la durata. Guardarlo prima fa
+            # ricordare ad Android una misura del file vecchia, e la copia risulta monca
+            done = [v for v in new.values() if kind != "video" or v.get("duration", "NULL") not in ("NULL", "0", "")]
+            if len(done) >= count:
+                return done
             time.sleep(0.5)
         return list(new.values())
 
@@ -699,8 +702,12 @@ def t_miniature(p):
     n = p.find("btnOneHandZoom")
     if not n:
         raise Skip("cursore zoom non mostrato")
-    p.swipe(n.cx, n.cy, n.cx, 80, 1500)
-    time.sleep(2)
+    for _ in range(3):
+        # Un telefono emulato che si blocca per qualche secondo perde metà del gesto e si ferma prima di 15x
+        p.swipe(n.cx, n.cy, n.cx, 80, 1500)
+        time.sleep(2)
+        if p.find("zoomMinimapView"):
+            break
     # Il riquadro inquadra un quinto del campo a 1x. Margini, rettangolo giallo e tasto in basso a destra non contano
     w, h = wide.width / 5, wide.height / 5
     x, y = (wide.width - w) / 2, (wide.height - h) / 2

@@ -118,6 +118,8 @@ class ZoomMiniature {
         var ts = 0L
         /** Ultima volta che si è visto che combacia ancora con l'immagine dal vivo. */
         var goodTs = 0L
+        /** La sua luminosità è già stata confrontata con quella dal vivo. */
+        var lit = false
         var log = 0.0
         var x = 0.0
         var y = 0.0
@@ -204,6 +206,7 @@ class ZoomMiniature {
         hasWide = true
         k.ts = ts
         k.goodTs = ts
+        k.lit = false
         k.log = log - ln(span)
         k.x = x
         k.y = y
@@ -249,12 +252,18 @@ class ZoomMiniature {
      * (ln) misurata adesso.
      */
     fun confirm(index: Int, ts: Long, tone: DoubleArray) {
+        relight(index, tone)
+        for (i in 0..index) kept[i]?.let { it.goodTs = max(it.goodTs, ts) }
+    }
+
+    /** Come [confirm], ma solo per la luminosità: la scena è troppo uniforme per dire se combacia ancora. */
+    fun relight(index: Int, tone: DoubleArray) {
         val k = kept[index] ?: return
-        val d = DoubleArray(3) { c -> (tone[c] - k.tone[c]) * 0.35 }
-        for (i in 0..index) kept[i]?.let { q ->
-            q.goodTs = max(q.goodTs, ts)
-            for (c in 0..2) q.tone[c] += d[c]
-        }
+        // La prima volta tutta insieme, poi un po' per volta: una misura sola può essere imprecisa
+        val part = if (k.lit) 0.35 else 1.0
+        k.lit = true
+        val d = DoubleArray(3) { c -> (tone[c] - k.tone[c]) * part }
+        for (i in 0..index) kept[i]?.let { for (c in 0..2) it.tone[c] += d[c] }
     }
 
     /**

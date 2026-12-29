@@ -2933,11 +2933,20 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
         applyHybridZoom(wanted, allowMicroCrossfade = false, skipCameraDispatch = true)
         lastSentRearHwZoom = 1f
+        lastAeState = CaptureResult.CONTROL_AE_STATE_INACTIVE
         val until = SystemClock.elapsedRealtime() + 2_000L
         val look = object : Runnable {
+            var seenAt = 0L
             override fun run() {
                 if (wideLook !== this) return
-                if (follower.hasWide || SystemClock.elapsedRealtime() >= until) endWideLook() else mainHandler.postDelayed(this, 12L)
+                val now = SystemClock.elapsedRealtime()
+                if (seenAt == 0L && follower.hasWide) seenAt = now
+                // Le prime immagini possono essere bruciate o buie: si aspetta un attimo che l'esposizione si assesti
+                val settled = lastAeState == CaptureResult.CONTROL_AE_STATE_CONVERGED ||
+                    lastAeState == CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED ||
+                    lastAeState == CaptureResult.CONTROL_AE_STATE_LOCKED
+                val ready = seenAt != 0L && (settled || now - seenAt >= 400L)
+                if (ready || now >= until) endWideLook() else mainHandler.postDelayed(this, 12L)
             }
         }
         wideLook = look
