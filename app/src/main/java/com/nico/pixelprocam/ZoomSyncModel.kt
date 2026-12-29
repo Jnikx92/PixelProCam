@@ -51,6 +51,7 @@ class ZoomSyncModel {
         private const val CATCH_UP_RATE = 19.0      // 1/s, molla senza rimbalzo
         private const val BIAS_TAU_S = 0.150
         private const val STEADY_NS = 350_000_000L
+        private const val PAUSE_NS = 120_000_000L
         // Appena aperta la fotocamera i primi fotogrammi possono avere lo zoom di prima: niente animazione
         private const val OPENING_NS = 500_000_000L
 
@@ -225,11 +226,16 @@ class ZoomSyncModel {
 
     /**
      * Il fotogramma più recente, ripreso con lo zoom dichiarato [zoomLog], è davvero ingrandito [shift] in più (ln). Se
-     * all'inizio della corsa la differenza finale era già nota si aspetta di vedere un'immagine all'arrivo.
+     * all'inizio della corsa la differenza finale era già nota si aspetta di vedere un'immagine all'arrivo. A zoom fermo
+     * contano solo le immagini di quello zoom: con il dito appoggiato su un pulsante la fotocamera può già essersi
+     * allargata in anticipo, e il mirino non deve muoversi.
      */
     fun onMeasured(zoomLog: Double, shift: Double) = synchronized(lock) {
         val r = ramp
         if (driftExpected && r != null && abs(zoomLog - r.to) > 0.012) return@synchronized
+        if (r == null && !lastWant.isNaN() && abs(zoomLog - min(lastWant, topLog)) > 0.06 &&
+            lastVsyncNs - lastWantChangeNs > PAUSE_NS
+        ) return@synchronized
         driftExpected = false
         driftGoal = shift
     }

@@ -30,7 +30,7 @@ class ZoomMiniature {
         // Della vista ultra-grandangolare basta la parte centrale
         private val WIDEST = 0.0
         private const val REFRESH_NS = 400_000_000L
-        // Dopo qualche minuto la scena attorno può essere tutt'altra
+        // Dopo qualche minuto senza ritrovarci dentro ciò che si inquadra, la scena attorno può essere tutt'altra
         private const val OLD_NS = 180_000_000_000L
 
         private const val KEEP_FRAGMENT = """
@@ -116,6 +116,8 @@ class ZoomMiniature {
     private class Kept(val texture: Int, val fbo: Int, val width: Int, val height: Int) {
         var filled = false
         var ts = 0L
+        /** Ultima volta che si è visto che combacia ancora con l'immagine dal vivo. */
+        var goodTs = 0L
         var log = 0.0
         var x = 0.0
         var y = 0.0
@@ -134,8 +136,16 @@ class ZoomMiniature {
     private val kept = arrayOfNulls<Kept>(TOPS.size)
     private val nowMap = FloatArray(3)
 
-    /** Zoom (ln, scala vera) inquadrato dal riquadro in questo momento. */
+    /**
+     * Zoom scritto sui pulsanti (ln) quando la fotocamera dichiara 1x: diverso da zero solo se si apre da solo un
+     * teleobiettivo, il cui 1x è già un 3x o un 5x.
+     */
+    @Volatile var unitLog = 0.0
+    /** Zoom (ln, come sui pulsanti) inquadrato dal riquadro in questo momento. */
     @Volatile var windowLog = WINDOW_LOG
+        private set
+    /** C'è almeno un'immagine ampia da mettere attorno. */
+    @Volatile var hasWide = false
         private set
 
     fun setUp() {
@@ -152,6 +162,7 @@ class ZoomMiniature {
     /** Nuova sessione: le immagini di prima non hanno più una posizione nota. */
     fun forget() {
         for (k in kept) k?.filled = false
+        hasWide = false
     }
 
     /** La scala vera riparte da quella dichiarata: vedi ZoomSyncModel.settle. */
@@ -167,7 +178,7 @@ class ZoomMiniature {
         texture: Int, w: Int, h: Int, ts: Long, zoom: Double, log: Double, x: Double, y: Double, tone: DoubleArray, moving: Boolean,
         picture: (Int, Int) -> IntArray
     ) {
-        val i = TOPS.indexOfFirst { zoom <= it }
+        val i = TOPS.indexOfFirst { zoom + unitLog <= it }
         if (i < 0) return
         val kw = min(WIDTHS[i], w)
         val kh = (kw.toFloat() * h / w).roundToInt().coerceAtLeast(1)
@@ -190,7 +201,9 @@ class ZoomMiniature {
         ZoomCompositor.quad(keepPosition, keepTexCoord)
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
         k.filled = true
+        hasWide = true
         k.ts = ts
+        k.goodTs = ts
         k.log = log - ln(span)
         k.x = x
         k.y = y
@@ -211,12 +224,16 @@ class ZoomMiniature {
         }
     }
 
-    /** Luminosità dell'immagine di [reference] (ln), misurata adesso contro quella dal vivo. */
-    fun relight(tone: DoubleArray) {
+    /**
+     * L'immagine di [reference] combacia ancora con quella dal vivo, ripresa all'ora [ts]; [tone] = la sua luminosità (ln)
+     * misurata adesso.
+     */
+    fun confirm(ts: Long, tone: DoubleArray) {
         val k = kept.lastOrNull { it?.filled == true } ?: return
-        for (c in 0..2) {
-            val d = (tone[c] - k.tone[c]) * 0.35
-            for (q in kept) if (q != null) q.tone[c] += d
+        val d = DoubleArray(3) { c -> (tone[c] - k.tone[c]) * 0.35 }
+        for (q in kept) if (q != null) {
+            q.goodTs = max(q.goodTs, ts)
+            for (c in 0..2) q.tone[c] += d[c]
         }
     }
 
@@ -232,19 +249,22 @@ class ZoomMiniature {
         val pass = custom ?: plain ?: return
         var wide: Kept? = null
         var medium: Kept? = null
+        val usual = WINDOW_LOG - unitLog
         for (k in kept) {
             if (k == null || !k.filled) continue
             // Dove si trovava, in quell'immagine, il punto che adesso è al centro
             val z = exp(k.log)
             k.map[0] = (0.5 + (centerX + k.x - x) * z).toFloat()
             k.map[1] = (0.5 + (centerY + k.y - y) * z).toFloat()
-            if (ts - k.ts > OLD_NS) k.filled = false
+            if (ts - k.goodTs > OLD_NS) k.filled = false
             // Più lontana di così non si vedrebbe
-            if (!k.filled || max(abs(k.map[0] - 0.5f), abs(k.map[1] - 0.5f)) > 0.5 + exp(k.log - WINDOW_LOG) * 0.5) continue
+            if (!k.filled || max(abs(k.map[0] - 0.5f), abs(k.map[1] - 0.5f)) > 0.5 + exp(k.log - usual) * 0.5) continue
             if (wide == null) wide = k else if (medium == null) medium = k
         }
-        val window = max(WINDOW_LOG + shift, min(wide?.log ?: WINDOW_LOG, log - 0.2))
-        windowLog = window - shift
+        hasWide = kept.any { it?.filled == true }
+        // Senza niente da mettere attorno il riquadro si riempie con ciò che si inquadra: meglio che un bordo nero
+        val window = if (!hasWide) log + 0.035 else max(usual + shift, min(wide?.log ?: usual, log - 0.2))
+        windowLog = window - shift + unitLog
         val zoom = exp(log)
         nowMap[0] = (0.5 + centerX * zoom).toFloat()
         nowMap[1] = (0.5 + centerY * zoom).toFloat()
@@ -284,6 +304,7 @@ class ZoomMiniature {
         GLES20.glDeleteFramebuffers(1, intArrayOf(k.fbo), 0)
         GLES20.glDeleteTextures(1, intArrayOf(k.texture), 0)
         kept[i] = null
+        hasWide = kept.any { it?.filled == true }
     }
 
     fun release(programs: Boolean = true) {
@@ -303,7 +324,8 @@ class ZoomMiniature {
 class MotionTrack {
 
     private companion object {
-        private const val SIZE = 96
+        // Quasi cinque secondi: durante uno scatto lungo il mirino può restare fermo anche tre
+        private const val SIZE = 256
         private const val STALE_NS = 160_000_000L
     }
 

@@ -324,6 +324,8 @@ class ZoomCompositor(
     private var thumb: Picture? = null
     private var aligner: LensAligner? = null
     private var thumbBuffer: ByteBuffer? = null
+    private var spare: Array<Pair<ByteArray, ByteArray>> = emptyArray()
+    private var spareIndex = 0
     private val planTs = LongArray(RING)
     private val planArrived = LongArray(RING)
     private val planShift = DoubleArray(RING)
@@ -361,6 +363,7 @@ class ZoomCompositor(
     private var motionTrust = 0.0
     private var lastAnchorNs = 0L
     private var lastLookNs = 0L
+    private var keptTs = 0L
     private var nudgeX = 0.0
     private var nudgeY = 0.0
     /** Si può arrivare oltre 15x: le immagini ampie si mettono da parte, serviranno alla miniatura. */
@@ -410,6 +413,8 @@ class ZoomCompositor(
         val a = newAligner()
         thumb = picture(a.canvasW, a.canvasH + a.windowH)
         thumbBuffer = ByteBuffer.allocateDirect(a.canvasW * (a.canvasH + a.windowH) * 4).order(ByteOrder.nativeOrder())
+        // Tre coppie a turno: un confronto in ritardo può star ancora leggendo la sua
+        spare = Array(3) { Pair(ByteArray(a.windowW * a.windowH * 4), ByteArray(a.canvasW * a.canvasH * 4)) }
         aligner = a
         restart()
     }
@@ -422,6 +427,7 @@ class ZoomCompositor(
         mini.forget()
         nudgeX = 0.0
         nudgeY = 0.0
+        declared.clear()
         comparison = null
         trip = null
         watchUntil = 0L
@@ -659,6 +665,7 @@ class ZoomCompositor(
                 fresh.view = ++views
                 fresh.label = labelFor(fresh)
                 fresh.placed = true
+                keep(fresh, moving = false)
                 continue
             }
             if (fresh.ts < old.ts) {
@@ -667,7 +674,11 @@ class ZoomCompositor(
                 continue
             }
             val otherLens = fresh.lens != null && old.lens != null && fresh.lens != old.lens
-            if (otherLens || abs(fresh.zoom - old.zoom) > SCALE_NOISE) watchUntil = max(watchUntil, fresh.ts + WATCH_NS)
+            if (abs(fresh.zoom - old.zoom) > SCALE_NOISE) {
+                // L'ultima immagine prima di allontanarsi da uno zoom ampio è la più fresca che si avrà
+                if (old.ts != keptTs) keep(old, moving = true)
+                watchUntil = max(watchUntil, fresh.ts + WATCH_NS)
+            } else if (otherLens) watchUntil = max(watchUntil, fresh.ts + WATCH_NS)
             if (zoneOf(fresh.zoom) != zoneOf(old.zoom)) crossingUntil = fresh.ts + CROSSING_NS
             if (fresh.ts >= watchUntil || !model.isFed()) {
                 fresh.follow(old)
@@ -685,7 +696,7 @@ class ZoomCompositor(
                 continue
             }
             // Più fotogrammi di quanti se ne riesca a confrontare: si guarda il più recente
-            if (waiting > 2) {
+            if (waiting > 2 && fresh !== look.slot) {
                 fresh.filled = false
                 continue
             }
@@ -697,6 +708,7 @@ class ZoomCompositor(
     /** Se il fotogramma è ampio si mette da parte per la miniatura. */
     private fun keep(s: Slot, moving: Boolean) {
         if (!keepsWide) return
+        keptTs = s.ts
         mini.offer(s.picture.texture, width, height, s.ts, s.zoom, s.zoom + s.shift, s.x, s.y, s.tone, moving) { w, h ->
             picture(w, h).let { intArrayOf(it.texture, it.fbo) }
         }
@@ -864,7 +876,7 @@ class ZoomCompositor(
             // Rispetto all'immagine ampia: si sposta il contorno, un po' per volta
             nudgeX = m.shiftX * field
             nudgeY = m.shiftY * field
-            mini.relight(DoubleArray(3) { k -> fresh.tone[k] - ln((m.narrowRgb[k] + 4.0) / (m.wideRgb[k] + 4.0)) })
+            mini.confirm(fresh.ts, DoubleArray(3) { k -> fresh.tone[k] - ln((m.narrowRgb[k] + 4.0) / (m.wideRgb[k] + 4.0)) })
             return
         }
         val sign = if (c.narrowIsFresh) -1.0 else 1.0
@@ -904,8 +916,16 @@ class ZoomCompositor(
         )
     }
 
-    /** Zoom inquadrato dal riquadro della miniatura. */
+    /** Zoom inquadrato dal riquadro della miniatura, come sui pulsanti. */
     val miniatureZoom: Double get() = exp(mini.windowLog)
+    /** C'è un'immagine ampia da mettere attorno alla miniatura. */
+    val hasWide: Boolean get() = mini.hasWide
+    /** Zoom scritto sui pulsanti quando la fotocamera dichiara 1x. */
+    var zoomUnit: Double
+        get() = exp(mini.unitLog)
+        set(value) {
+            mini.unitLog = ln(value)
+        }
 
     /** Da questo fotogramma in poi la vista è un'altra. */
     private fun enter(s: Slot) {
@@ -1112,21 +1132,21 @@ class ZoomCompositor(
         GLES20.glPixelStorei(GLES20.GL_PACK_ALIGNMENT, 1)
         GLES20.glReadPixels(0, 0, a.canvasW, a.canvasH + a.windowH, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buffer)
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
-        val outWide = ByteArray(a.canvasW * a.canvasH * 4)
-        val outNarrow = ByteArray(a.windowW * a.windowH * 4)
+        spareIndex = (spareIndex + 1) % spare.size
+        val (outNarrow, outWide) = spare[spareIndex]
         buffer.rewind()
         buffer.get(outWide)
         for (y in 0 until a.windowH) {
             buffer.position((a.canvasH + y) * a.canvasW * 4)
             buffer.get(outNarrow, y * a.windowW * 4, a.windowW * 4)
         }
-        return Pair(outNarrow, outWide)
+        return spare[spareIndex]
     }
 
     /** Posto libero per un nuovo fotogramma: mai quello che si sta mostrando. */
     private fun freeSlot(): Slot? {
-        slots.firstOrNull { !it.filled }?.let { return it }
         val shown = look.slot
+        slots.firstOrNull { !it.filled && it !== shown }?.let { return it }
         val past = shown?.let { s -> slots.filter { it !== s && it.ts < s.ts }.minByOrNull { it.ts } }
         if (past != null) return past
         // Tutti in attesa del loro turno: si rinuncia al più recente, che somiglia di più a quello che sta arrivando

@@ -59,6 +59,7 @@ class ZoomMinimapView @JvmOverloads constructor(
 
     private var viewfinder: ZoomViewfinder? = null
     private var painted: PaintedSurface? = null
+    private var drawnFov = 0f
 
     /**
      * Da qui in poi il riquadro lo disegna [source], insieme al mirino e senza toccare la fotocamera. Null = non più.
@@ -79,11 +80,16 @@ class ZoomMinimapView @JvmOverloads constructor(
         source.showsMiniature = true
         pipTextureView.alpha = 1f
         isHardwareLiveStreamActive = true
-        painted = PaintedSurface(pipTextureView, source)
+        painted = PaintedSurface(pipTextureView, source) {
+            // Il campo inquadrato dal riquadro è cambiato: il rettangolo va ridisegnato della misura giusta
+            if (abs(source.miniatureZoom - drawnFov) > drawnFov * 0.01f) invalidate()
+        }
     }
 
     /** La superficie del riquadro, aperta e chiusa sul thread OpenGL del mirino. */
-    private class PaintedSurface(view: TextureView, private val source: ZoomViewfinder) : TextureView.SurfaceTextureListener {
+    private class PaintedSurface(
+        view: TextureView, private val source: ZoomViewfinder, private val onPainted: () -> Unit
+    ) : TextureView.SurfaceTextureListener {
         private var output: ZoomViewfinder.Output? = null
         private var surface: Surface? = null
 
@@ -118,7 +124,7 @@ class ZoomMinimapView @JvmOverloads constructor(
             return false
         }
 
-        override fun onSurfaceTextureUpdated(texture: SurfaceTexture) = Unit
+        override fun onSurfaceTextureUpdated(texture: SurfaceTexture) = onPainted()
     }
 
     var displayFovZoom: Float = 5.0f
@@ -352,6 +358,7 @@ class ZoomMinimapView @JvmOverloads constructor(
 
         // 2. Rettangolo giallo centrato proporzionale allo zoom reale (displayFovZoom / currentZoom)
         val fov = viewfinder?.miniatureZoom ?: displayFovZoom
+        drawnFov = fov
         val ratio = (fov / currentZoom.coerceAtLeast(1f)).coerceIn(0.11f, 0.78f)
         val boxW = (w * ratio).coerceAtLeast(14f * density)
         val boxH = (h * ratio).coerceAtLeast(18f * density)
@@ -369,9 +376,12 @@ class ZoomMinimapView @JvmOverloads constructor(
         reticleRect.set(boxCx - boxW * 0.5f, boxCy - boxH * 0.5f, boxCx + boxW * 0.5f, boxCy + boxH * 0.5f)
         val rCorner = 3.5f * density
 
-        canvas.drawRoundRect(reticleRect, rCorner, rCorner, reticleShadowPaint)
-        val strokePaint = if (isStabilized) reticleStablePaint else reticleYellowPaint
-        canvas.drawRoundRect(reticleRect, rCorner, rCorner, strokePaint)
+        // Se il riquadro mostra già tutto e solo ciò che si inquadra non c'è niente da delimitare
+        if (fov < currentZoom * 0.95f) {
+            canvas.drawRoundRect(reticleRect, rCorner, rCorner, reticleShadowPaint)
+            val strokePaint = if (isStabilized) reticleStablePaint else reticleYellowPaint
+            canvas.drawRoundRect(reticleRect, rCorner, rCorner, strokePaint)
+        }
 
         // Mirino a croce centrale su zoom spinti (>= 35x)
         if (currentZoom >= 35f) {

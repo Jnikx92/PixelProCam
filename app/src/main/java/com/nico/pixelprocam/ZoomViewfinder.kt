@@ -120,6 +120,14 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
         set(value) {
             compositor.keepsWide = value
         }
+    /** C'è già un'immagine ampia da mettere attorno alla miniatura. */
+    val hasWide: Boolean get() = compositor.hasWide
+    /** Zoom scritto sui pulsanti quando la fotocamera dichiara 1x: 5 se si apre da solo un teleobiettivo 5x. */
+    var zoomUnit: Float
+        get() = compositor.zoomUnit.toFloat()
+        set(value) {
+            compositor.zoomUnit = value.toDouble()
+        }
     /** La miniatura è sullo schermo: vedi [openMiniature]. */
     var showsMiniature: Boolean
         get() = compositor.showsMiniature
@@ -288,7 +296,7 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
         }
     }
 
-    /** Zoom inquadrato dal riquadro della miniatura: di solito 5x. */
+    /** Zoom inquadrato dal riquadro della miniatura, come sui pulsanti: di solito 5x. */
     val miniatureZoom: Float get() = compositor.miniatureZoom.toFloat()
 
     /** Superficie su cui la fotocamera scrive i fotogrammi. Solo dal thread di [executor]. */

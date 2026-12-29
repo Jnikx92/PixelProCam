@@ -1,3 +1,16 @@
+## Novità v6.14 (`versionCode = 128`)
+
+Zoom tra 0,5× e 1× e zoom oltre 15×, corretti guardando fotogramma per fotogramma una registrazione dello schermo della 6.13 sul Pixel 11 Pro XL.
+
+- **Perché tra 0,5× e 1× scattava ancora**: il telefono non dice quando cambia lente, e quando dice 1× inquadra l'8% in più del dovuto. La 6.13 si fidava: arrivava a 1× e in un solo fotogramma l'immagine si allargava, si spostava di lato e diventava nitida di colpo. Lo stesso, più piccolo, a 2× e a 5×.
+- **Ora** (`ZoomCompositor`, `LensAligner`): durante uno zoom ogni fotogramma si confronta con quello prima. Si scopre così se la lente è cambiata, quanto è davvero ingrandita l'immagine e di quanto è spostata, e la differenza si spalma sul movimento: lo zoom arriva dritto sull'immagine vera. Gli ingrandimenti veri si imparano; per il Pixel 11 Pro XL si parte da quelli misurati nel video.
+- **Ritardo della fotocamera** misurato giusto: veniva sempre stimato al massimo (320 ms invece di circa 230) e nei tocchi sui pulsanti le immagini nuove arrivavano tardi.
+- **Miniatura oltre 15×** (`ZoomMiniature`): prima si chiudeva la fotocamera e la si riapriva con due riprese; il mirino restava fermo quasi mezzo secondo, poi buio, poi sfocato, entrando e uscendo. Ora la fotocamera non si tocca: il riquadro lo disegna il mirino. Al centro c'è dal vivo ciò che si inquadra, attorno l'ultima vista ampia, che scorre con i movimenti del telefono. In **Impostazioni → Comandi e interfaccia → Miniatura oltre 15×** si può tornare alla seconda ripresa dal vivo, con la sua pausa.
+- **Stabilizzazione oltre 15×**: quella elettronica si accende solo con il suo pulsante. Accendendosi da sola a metà zoom fermava l'immagine.
+- **Oltre lo zoom massimo della fotocamera** (30×) ingrandisce il mirino, allo stesso passo del resto della corsa. Il tocco per mettere a fuoco lì cadeva nel punto sbagliato.
+- **Rientrando nell'app** con uno zoom diverso da 1× la fotocamera ripartiva da 1×: mirino sgranato e foto più larghe di ciò che si vedeva. Ora riprende zoom, esposizione e torcia di prima.
+- **Diagnostica**: aggiunge i confronti tra immagini, i cambi di lente visti e come è disegnata la miniatura.
+
 ## Novità v6.13 (`versionCode = 127`)
 
 Zoom senza scatti, in Foto e nei video. Punto di partenza: due registrazioni dello schermo fatte sul Pixel 11 Pro XL, misurate fotogramma per fotogramma (GcamPro e Fotocamera Pixel, che ha gli stessi difetti).
@@ -29,9 +42,9 @@ Comprende la 6.10 e la 6.11, uscite lo stesso giorno. Versione di sola revisione
 
 ### Controlli automatici
 
-- A ogni APK: 44 test sulle regole di fps, risoluzione, esposizione, fusione, EXIF e zoom fluido con i ritardi misurati sul Pixel (`app/src/test`).
+- A ogni APK: 50 test sulle regole di fps, risoluzione, esposizione, fusione, EXIF e zoom fluido con i ritardi misurati sul Pixel (`app/src/test`).
 - A ogni AAB: identità, versione, firma e librerie a 16 KB (`collaudo/controlla_aab.py`).
-- A richiesta, da Actions → "Collaudo su telefoni emulati": 49 prove dall'esterno (`collaudo/collaudo.py`) e 14 dall'interno per RAW, massima risoluzione, zoom oltre 15× e mirino con una fotocamera finta (`app/src/androidTest`).
+- A richiesta, da Actions → "Collaudo su telefoni emulati": 51 prove dall'esterno (`collaudo/collaudo.py`) e 16 dall'interno per RAW, massima risoluzione, zoom oltre 15× e mirino con una fotocamera finta (`app/src/androidTest`).
 
 Colori, nitidezza, fluidità, estensioni Google, 50 MP e zoom ottico si possono giudicare solo su un telefono vero.
 

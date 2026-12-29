@@ -623,6 +623,76 @@ def t_zoom_drag(p):
     return fmt(i)
 
 
+def asked_zoom(p):
+    v = p.last_request().get("control.zoomRatio", "").split()
+    return float(v[0]) if v else None
+
+
+@test("Rientro con lo zoom: la fotocamera riprende da dov'era", "zoom")
+def t_zoom_return(p):
+    """Quando l'app si nasconde CameraX riporta lo zoom a 1x: al rientro le foto uscivano più larghe di ciò che si vedeva."""
+    p.fresh()
+    n = p.find("btnLens2x")
+    if not n:
+        raise Skip("nessun pulsante 2x")
+    p.tap_xy(n.cx, n.cy)
+    time.sleep(1.8)
+    before = asked_zoom(p)
+    if not before or before < 1.5:
+        raise Skip(f"zoom chiesto alla fotocamera non leggibile ({before})")
+    p.sh("input keyevent HOME")
+    time.sleep(3)
+    p.start(3)
+    p.vf = None
+    p.check_live("rientro", 12)
+    after = asked_zoom(p)
+    good_photo(p, p.shoot()[0])
+    if not after or abs(after - before) > 0.05:
+        raise Fail(f"prima di uscire {before}x, al rientro {after}x")
+    return f"{before:.2f}x prima e dopo"
+
+
+@test("Miniatura oltre 15x: mostra la vista ampia, anche dopo un'uscita", "zoom")
+def t_miniature(p):
+    p.fresh(clear=True)
+    l, t, r, b = p.viewfinder()
+    wide = p.screen().crop((l, t, r, b))
+    n = p.find("btnOneHandZoom")
+    if not n:
+        raise Skip("cursore zoom non mostrato")
+    p.swipe(n.cx, n.cy, n.cx, 80, 1500)
+    time.sleep(2)
+    # Il riquadro inquadra un quinto del campo a 1x. Margini, rettangolo giallo e tasto in basso a destra non contano
+    w, h = wide.width / 5, wide.height / 5
+    x, y = (wide.width - w) / 2, (wide.height - h) / 2
+    good = np.asarray(wide.crop((int(x), int(y), int(x + w), int(y + h))).resize((30, 40), Image.BILINEAR), dtype=np.float32)
+    use = np.zeros((40, 30), bool)
+    use[4:36, 3:27] = True
+    use[11:29, 8:22] = False
+    use[29:, 18:] = False
+
+    def look(what):
+        m = p.find("zoomMinimapView")
+        if not m:
+            raise Skip(f"{what}: qui lo zoom non arriva a 15x")
+        p.snap("miniatura_" + re.sub(r"\W+", "_", what))
+        a = np.asarray(p.screen().crop((m.l, m.t, m.r, m.b)).resize((30, 40), Image.BILINEAR), dtype=np.float32)
+        light, off = float(a[use].mean()), float(np.abs(a - good)[use].mean())
+        if light < 15 or off > 40:
+            raise Fail(f"{what}: la miniatura non mostra la vista ampia (luce {light:.0f}, differenza {off:.0f})")
+        return f"{what} luce {light:.0f}, differenza {off:.0f}"
+
+    out = [look("aperta")]
+    p.sh("input keyevent HOME")
+    time.sleep(3)
+    p.start(4)
+    p.vf = None
+    p.check_live("rientro", 12, flat=True)
+    out.append(look("dopo il rientro"))
+    good_photo(p, p.shoot(sec=30)[0], flat=True)
+    return "; ".join(out)
+
+
 @test("Fotocamera frontale: foto e ritorno", "cambio")
 def t_front(p):
     p.fresh()
@@ -1376,6 +1446,7 @@ def t_toggles(p):
     out = []
     for rid in ("btnSettingsBurstOff", "btnSettingsZoomSyncOff", "btnSettingsUhdrOff", "btnSettingsQualityStd",
                 "btnSettingsUhdrOn", "btnSettingsZoomSyncOn", "btnSettingsBurstOn", "btnSettingsQualityMax",
+                "btnSettingsMiniatureLive", "btnSettingsMiniatureFluid",
                 "btnSettingsShadowBoostOn", "btnSettingsColorHarmonyLock", "btnSettingsAfTouch", "btnSettingsOisOff"):
         try:
             setting(p, rid)

@@ -25,9 +25,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Il mirino a zoom fluido con OpenGL vero e una fotocamera finta lenta quanto quella del Pixel: 150 ms per obbedire a un
- * comando, di più per accendere un'altra lente, e lenti che guardano punti un po' diversi. Dalla scena (il rosso dice
- * quanto si è a destra, il verde quanto si è in basso) si misura che zoom e che centro ha ogni immagine disegnata.
+ * Il mirino a zoom fluido con OpenGL vero e una fotocamera finta che si comporta come quella del Pixel 11 Pro XL: 150 ms
+ * per obbedire a un comando, di più per accendere un'altra lente, lenti che guardano punti un po' diversi e, soprattutto,
+ * che inquadrano l'8% in più di quanto il telefono dichiara, senza dire che la lente è cambiata. Dalla scena (il rosso
+ * dice quanto si è a destra, il verde quanto si è in basso) si misura che zoom e che centro ha ogni immagine disegnata.
  */
 @RunWith(AndroidJUnit4::class)
 class ZoomViewfinderTest {
@@ -45,6 +46,8 @@ class ZoomViewfinderTest {
         /** Centro di ogni lente nella scena, in larghezze inquadrate a 1x. */
         val CENTER_X = doubleArrayOf(0.0, 0.045, 0.010)
         val CENTER_Y = doubleArrayOf(0.0, -0.020, 0.012)
+        /** Zoom vero diviso per quello dichiarato. */
+        val TRUTH = doubleArrayOf(1.0, 0.925, 0.915)
     }
 
     private class Shot(val t: Long, val ts: Long, val zoom: Double, val x: Double, val y: Double, val edge: Double)
@@ -61,9 +64,13 @@ class ZoomViewfinderTest {
     private fun note(text: String) = Log.i("GcamProTest", text)
 
     /** Macchie casuali, senza motivi che si ripetono: servono ad allineare le lenti. */
-    private val spots = IntArray(TABLE * TABLE).also { out ->
-        val random = Random(5)
-        for ((cell, weight) in listOf(26 to 100, 9 to 80)) {
+    private val spots = scatter(5, 26 to 70, 9 to 60)
+    /** Quelle piccole, che si distinguono solo a zoom spinto. */
+    private val grains = scatter(6, 3 to 90)
+
+    private fun scatter(seed: Long, vararg layers: Pair<Int, Int>) = IntArray(TABLE * TABLE).also { out ->
+        val random = Random(seed)
+        for ((cell, weight) in layers) {
             val n = TABLE / cell + 2
             val grid = DoubleArray(n * n) { random.nextDouble() }
             for (y in 0 until TABLE) for (x in 0 until TABLE) {
@@ -87,6 +94,9 @@ class ZoomViewfinderTest {
         private val red = IntArray(W)
         private val column = IntArray(W)
         @Volatile private var running = true
+        /** Quanto la mano ha spostato il telefono, in larghezze inquadrate a 1x. */
+        @Volatile var handX = 0.0
+        @Volatile var handY = 0.0
         val sent: MutableList<Long> = Collections.synchronizedList(ArrayList<Long>())
         val lastAsked: Double get() = synchronized(commands) { commands.last().second }
 
@@ -120,7 +130,7 @@ class ZoomViewfinderTest {
                 val image = writer.dequeueInputImage()
                 draw(image, zoom, lens)
                 image.timestamp = ts
-                view.onFrameResult(ts, zoom.toFloat(), "lente$lens/1")
+                view.onFrameResult(ts, zoom.toFloat(), "/6.9")
                 sent.add(ts)
                 writer.queueInputImage(image)
                 next += 1_000_000_000L / fps
@@ -129,22 +139,27 @@ class ZoomViewfinderTest {
             }
         }.apply { start() }
 
-        private fun draw(image: Image, zoom: Double, lens: Int) {
+        private fun draw(image: Image, declared: Double, lens: Int) {
+            val zoom = declared * TRUTH[lens]
+            val atX = CENTER_X[lens] + handX
+            val atY = CENTER_Y[lens] + handY
             for (x in 0 until W) {
-                val wx = ((x + 0.5) / W - 0.5) / zoom + CENTER_X[lens]
+                val wx = ((x + 0.5) / W - 0.5) / zoom + atX
                 red[x] = ((128 + GAIN * wx) * 4).toInt()
                 column[x] = ((wx + 1.1) / 2.2 * TABLE).toInt().coerceIn(0, TABLE - 1)
             }
+            val fine = declared > 6.5
             var i = 0
             for (y in 0 until H) {
-                val wy = ((y + 0.5) / H - 0.5) / zoom + CENTER_Y[lens]
+                val wy = ((y + 0.5) / H - 0.5) / zoom + atY
                 val green = ((128 + GAIN * wy) * 4).toInt()
                 val row = ((wy + 1.1) / 2.2 * TABLE).toInt().coerceIn(0, TABLE - 1) * TABLE
                 for (x in 0 until W) {
                     // I quarti di livello si distribuiscono tra i pixel vicini: in media il colore è esatto
                     pixels[i] = ((red[x] + (y and 3)) shr 2).toByte()
                     pixels[i + 1] = ((green + (x and 3)) shr 2).toByte()
-                    pixels[i + 2] = (30 + spots[row + column[x]]).toByte()
+                    val at = row + column[x]
+                    pixels[i + 2] = (30 + spots[at] + (if (fine) grains[at] else 0)).toByte()
                     pixels[i + 3] = -1
                     i += 4
                 }
@@ -327,7 +342,7 @@ class ZoomViewfinderTest {
         // Su un telefono emulato la misura può non arrivare in tempo: allora la lente nuova appare al suo posto, come prima
         if (view.lensAligned == view.lensChanges) assertTrue("$name: di lato del ${side * 100}%", side < 0.05)
         assertTrue("$name: bordo o immagine deformata ($edge)", edge < 8.0)
-        assertEquals("$name: zoom finale", to, end.zoom, to * 0.015)
+        assertEquals("$name: zoom finale", to * TRUTH[lens], end.zoom, to * 0.015)
         assertEquals("$name: centro finale", CENTER_X[lens], end.x, 0.012 / to + 0.002)
         assertEquals("$name: centro finale in verticale", CENTER_Y[lens], end.y, 0.012 / to + 0.002)
     }
@@ -345,10 +360,71 @@ class ZoomViewfinderTest {
             screen.upTo(System.nanoTime() + 1_300_000_000L)
             check(name, view, screen, since, to)
         }
-        note("cambi di lente ${view.lensChanges}, allineati ${view.lensAligned}; ${view.diary.lines().joinToString(" | ")}")
-        assertTrue("nessun cambio di lente visto", view.lensChanges >= 5)
+        note("cambi di lente ${view.lensChanges}, allineati ${view.lensAligned}, ${view.comparisons}; ${view.diary.lines().joinToString(" | ")}")
+        assertTrue("nessun cambio di lente visto, anche se il telefono non lo dice", view.lensChanges >= 5)
         assertTrue("allineati ${view.lensAligned} su ${view.lensChanges}", view.lensAligned >= view.lensChanges / 2)
-        assertTrue("memoria delle lenti vuota: ${view.lensMemory.save()}", view.lensMemory.save().contains("m;"))
+        val learned = view.lensMemory.save()
+        note("imparato: $learned")
+        assertTrue("di quanto il dichiarato sbaglia non è stato imparato: $learned", learned.contains("s;"))
+    }
+
+    // ------------------------------------------------------------------------------------------------ miniatura oltre 15x
+
+    @Test
+    fun miniatureFollowsThePhoneWithoutTouchingTheCamera() = miniature(null) { it }
+
+    @Test
+    fun miniatureFollowsThePhoneInVideosToo() =
+        miniature(VideoGradePainter().apply { updateParameters(null, 0f, 0f, 0f, 0f) }, ::uncurve)
+
+    private fun miniature(painter: VideoGradePainter?, undo: (Double) -> Double) {
+        val screen = Screen(undo = undo)
+        val frame = Screen(undo = undo)
+        val (view, camera) = open(painter, listOf(screen to false), 1.0)
+        view.keepsWide = true
+        SystemClock.sleep(900L) // l'immagine ampia si mette da parte
+        tap(view, camera, 2.0)
+        SystemClock.sleep(900L)
+        val began = System.nanoTime()
+        tap(view, camera, 16.0)
+        screen.upTo(began + 1_500_000_000L)
+        // A 15x compare il riquadro: nel mirino non deve cambiare niente
+        val opened = System.nanoTime()
+        val output = onGl(view) { view.openMiniature(frame.reader.surface) }
+        assertTrue("la miniatura non si apre", output != null)
+        view.showsMiniature = true
+        fun compare(where: String, x: Double, y: Double) {
+            frame.upTo(System.nanoTime() + 900_000_000L)
+            val m = synchronized(frame.shots) { frame.shots.last() }
+            val v = synchronized(screen.shots) { screen.shots.last() }
+            note(
+                "miniatura %s: zoom %.2fx, centro %+.4f %+.4f, mirino %.2fx %+.4f %+.4f, bordi %.1f".format(
+                    java.util.Locale.US, where, m.zoom, m.x, m.y, v.zoom, v.x, v.y, m.edge
+                )
+            )
+            assertEquals("$where: zoom della miniatura", 5.0 * TRUTH[2], m.zoom, 0.35)
+            // Il riquadro è largo un quinto del campo a 1x: qui un errore di 0.02 è il 10% del riquadro. La posizione si
+            // legge dai colori, e un colore sbagliato dell'1% vale già metà di questo
+            assertEquals("$where: centro della miniatura", CENTER_X[2] + x, m.x, 0.02)
+            assertEquals("$where: centro della miniatura in verticale", CENTER_Y[2] + y, m.y, 0.02)
+            assertEquals("$where: centro del mirino", CENTER_X[2] + x, v.x, 0.004)
+            assertTrue("$where: contorno e centro non combaciano (${m.edge})", m.edge < 9.0)
+        }
+        compare("appena aperta", 0.0, 0.0)
+        // La mano si sposta piano, di quasi metà riquadro
+        repeat(60) { i ->
+            camera.handX = 0.07 * (i + 1) / 60
+            camera.handY = -0.04 * (i + 1) / 60
+            SystemClock.sleep(33L)
+        }
+        compare("dopo uno spostamento", 0.07, -0.04)
+        val gaps = synchronized(screen.shots) { screen.shots.filter { it.t >= opened }.zipWithNext { a, b -> (b.t - a.t) / 1e6 } }
+        val lines = view.diary.lines()
+        note("miniatura: pausa più lunga del mirino ${gaps.max()} ms, ${view.comparisons}; ${lines.lastOrNull()}")
+        assertTrue("errori durante il disegno: $lines", lines.none { it.startsWith("errori del disegno") })
+        assertTrue("il mirino si è fermato ${gaps.max()} ms", gaps.max() < 700.0)
+        onGl(view) { view.closeOutput(output!!) }
+        view.showsMiniature = false
     }
 
     @Test

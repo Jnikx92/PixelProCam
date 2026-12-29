@@ -674,6 +674,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
      */
     private var secondCameraMiniature: Boolean = false
     private var needsRebindOnResume: Boolean = false
+    /** L'app è stata nascosta: la fotocamera si è spenta. */
+    private var cameraWasStopped: Boolean = false
+    /** Attesa della prima immagine ampia, quando la fotocamera parte con uno zoom oltre 15x: vedi [sendZoomAfterStart]. */
+    private var wideLook: Runnable? = null
     /**
      * Sessione semplice: solo mirino e foto o video, senza effetti GPU, fps forzati, stabilizzazione e Ultra HDR.
      * Si usa da sola quando quella completa non dà immagini. Vale per un aggancio soltanto: al successivo si riprova la
@@ -2842,6 +2846,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     override fun onStop() {
         unregisterMediaStoreObserver()
+        cameraWasStopped = true
         super.onStop()
     }
 
@@ -2871,13 +2876,68 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         } else {
             // Al rientro un'altra app potrebbe tenersi ancora la fotocamera: si controlla anche qui
             camera?.let { watchViewfinder(it) }
+            if (cameraWasStopped) restoreCameraAfterReturn()
         }
+        cameraWasStopped = false
         needsRebindOnResume = false
         if (currentLensTextRotationDeg != 0f && lensNumbersRotationAnimator?.isRunning != true) {
             setLensNumbersRotationImmediate(0f)
         }
         registerOrientationSensor(highRate = isZoomMinimapVisible)
         verifyOrRefreshLastSavedMedia()
+    }
+
+    /**
+     * Uscendo dall'app la fotocamera si spegne, e CameraX dimentica zoom, esposizione e torcia: al rientro ripartiva da
+     * 1x, con il mirino sgranato e le foto più larghe di ciò che si vedeva. Qui le si ridà tutto.
+     */
+    private fun restoreCameraAfterReturn() {
+        val bound = camera ?: return
+        if (isDualStreamZoomActive || dualStreamController?.isOpening == true || directCaptureRunning) return
+        zoomFollower?.restart()
+        tuneZoomFollower()
+        sendZoomAfterStart()
+        applyCamera2ProControls()
+        bound.cameraControl.enableTorch(flashMode == FlashMode.TORCH)
+    }
+
+    /**
+     * La fotocamera è appena partita, e parte sempre da 1x: le si chiede lo zoom che c'era. Oltre 15x prima si lascia
+     * passare un'immagine ampia: è il contorno della miniatura, che altrimenti non ci sarebbe.
+     */
+    private fun sendZoomAfterStart() {
+        dropWideLook()
+        val follower = zoomFollower
+        val wanted = desiredZoomRatio
+        if (follower == null || wanted < 14.5f || !viewfinderDrawsMiniature()) {
+            applyHybridZoom(wanted, allowMicroCrossfade = false)
+            return
+        }
+        applyHybridZoom(wanted, allowMicroCrossfade = false, skipCameraDispatch = true)
+        lastSentRearHwZoom = 1f
+        val until = SystemClock.elapsedRealtime() + 2_000L
+        val look = object : Runnable {
+            override fun run() {
+                if (wideLook !== this) return
+                if (follower.hasWide || SystemClock.elapsedRealtime() >= until) endWideLook() else mainHandler.postDelayed(this, 12L)
+            }
+        }
+        wideLook = look
+        // Solo dopo che il mirino ha dimenticato le immagini di prima
+        follower.executor.execute { mainHandler.post(look) }
+    }
+
+    /** Fine dello sguardo ampio: la fotocamera va allo zoom scelto. Lo chiede anche chi sta per scattare o registrare. */
+    private fun endWideLook() {
+        if (wideLook == null) return
+        dropWideLook()
+        // Se intanto si è toccato lo zoom, ci ha già pensato quel tocco
+        if (zoomAnimator?.isRunning != true && !isSmoothZoomLoopRunning) applyHybridZoom(desiredZoomRatio, allowMicroCrossfade = false)
+    }
+
+    private fun dropWideLook() {
+        wideLook?.let { mainHandler.removeCallbacks(it) }
+        wideLook = null
     }
 
     /**
@@ -4997,7 +5057,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             tuneZoomFollower()
 
             // Applica zoom iniziale coerente con la modalità scelta
-            applyHybridZoom(desiredZoomRatio, allowMicroCrossfade = false)
+            sendZoomAfterStart()
             boundCamera.cameraControl.enableTorch(flashMode == FlashMode.TORCH)
 
             val boundRes = imageCapture?.resolutionInfo?.resolution
@@ -6322,6 +6382,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         follower.setLensStarts(lensStarts())
         follower.model.topLog = if (viewfinderMagnifies()) ln(maxHardwareZoomRatio.toDouble()) else Double.POSITIVE_INFINITY
         follower.keepsWide = !isFrontCamera && !secondCameraMiniature && getEffectiveMaxDisplayZoom() >= 15f
+        follower.zoomUnit = if (isBoundDirectlyToPhysicalSensor) directSensorOpticalFactor.coerceAtLeast(0.1f) else 1f
         if (follower.keepsWide) tuneMotionTrack(follower)
         val stored = if (photo) lensMemory.ifEmpty { LensMemory.measuredOn(Build.MODEL) } else lensMemoryVideo
         if (stored.isNotEmpty() && follower.lensMemory.save().isEmpty()) {
@@ -7369,6 +7430,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             isZoomStabilizationActive = true
             val drawn = viewfinderDrawsMiniature()
             binding.zoomMinimapView.follow(if (drawn) zoomFollower else null)
+            if (drawn && isMinimapLiveFeedRunning) stopMinimapLiveFeed()
             if (drawn && !hasZoomMapRefOrientation) snapshotCurrentOrientationAsZoomRef(silentViewReset = true)
 
             // Se manca un riferimento ampio o il telefono si è spostato prima di riaprire il PiP, ricattura al volo
@@ -10271,6 +10333,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun capturePhoto() {
+        if (wideLook != null) {
+            // La fotocamera è appena partita ed è ancora a 1x: prima lo zoom, poi lo scatto
+            endWideLook()
+            mainHandler.postDelayed({ if (!isCapturing && !isVideoMode && imageCapture != null && hasWindowFocus()) capturePhoto() }, 380L)
+            return
+        }
         settleCameraZoom()
         if (currentPhotoMode == PhotoMode.ADD_ME && !isVideoMode) {
             captureAddMeShot()
@@ -11079,6 +11147,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         if (isVideoMode || isMagicCaptureMode || isDualStreamZoomActive || externalCaptureAction != null) return null
         if (rawDngEnabled || flashMode != FlashMode.OFF) return null
         if ((manualShutterNs ?: 0L) > 250_000_000L) return null
+        // Oltre 15x in modalità Foto resta lo scatto singolo, come nelle versioni prima
+        if (currentPhotoMode == PhotoMode.STANDARD && !isFrontCamera && zoom >= 14.8f) return null
         val night = currentPhotoMode == PhotoMode.NIGHT
         if (!night && currentPhotoMode != PhotoMode.STANDARD && currentPhotoMode != PhotoMode.PORTRAIT &&
             currentPhotoMode != PhotoMode.MACRO
@@ -12199,6 +12269,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     @SuppressLint("MissingPermission")
     private fun startVideoRecordingInternal(isQuickVideo: Boolean = false) {
         val vCapture = videoCapture ?: return
+        endWideLook()
         val sessionMagic = isMagicCaptureMode && !isQuickVideo
         val sessionQuick = isQuickVideo
         val prefix = when {
