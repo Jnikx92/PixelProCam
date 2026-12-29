@@ -1829,6 +1829,75 @@
                     android:layout_marginVertical="2dp"
                     android:background="#18FFFFFF" />
 
+    <!-- Miniatura oltre 15x: disegnata dal mirino (senza pause) o con una seconda ripresa -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingVertical="7dp">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginEnd="8dp"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Miniatura oltre 15×"
+                            android:textColor="@color/white"
+                            android:textSize="12.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvSettingsMiniatureSub"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Senza pause: dal vivo al centro, attorno l'ultima vista ampia"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="10sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="36dp"
+                        android:background="@drawable/bg_mode_switch_track"
+                        android:gravity="center"
+                        android:orientation="horizontal"
+                        android:padding="2.5dp">
+
+                        <TextView
+                            android:id="@+id/btnSettingsMiniatureFluid"
+                            android:layout_width="58dp"
+                            android:layout_height="match_parent"
+                            android:background="@drawable/bg_pill_active"
+                            android:gravity="center"
+                            android:text="Fluida"
+                            android:textColor="@color/ink_dark"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnSettingsMiniatureLive"
+                            android:layout_width="58dp"
+                            android:layout_height="match_parent"
+                            android:gravity="center"
+                            android:text="Dal vivo"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginVertical="2dp"
+                    android:background="#18FFFFFF" />
+
     <!-- Rapporto tecnico della fotocamera da condividere -->
                 <LinearLayout
                     android:layout_width="match_parent"

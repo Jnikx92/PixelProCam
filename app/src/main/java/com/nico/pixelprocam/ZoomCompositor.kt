@@ -17,6 +17,10 @@ import kotlin.math.roundToInt
  * Tiene in memoria video gli ultimi fotogrammi e compone l'immagine da mostrare: il fotogramma scelto da
  * [ZoomSyncModel], ingrandito quanto serve, più la vecchia lente che si dissolve durante un cambio ([LensBridge]).
  *
+ * Durante uno zoom ogni fotogramma si confronta con quello prima ([LensAligner]) e si scopre dove va messo davvero:
+ * quanto è ingrandito, di quanto è spostato, se è di un'altra lente. Non ci si fida di ciò che il telefono dichiara: il
+ * Pixel 11 Pro XL non segnala il cambio di lente e a 1x inquadra l'8% in più del dovuto (video girato sul telefono).
+ *
  * Va usato da un solo thread, quello con il contesto OpenGL attivo. Non sa nulla di CameraX né di superfici: chi lo usa
  * gli passa i fotogrammi con [store] e gli chiede di disegnare con [draw].
  */
@@ -32,10 +36,23 @@ class ZoomCompositor(
         /** Lato massimo dei fotogrammi in memoria video: di più, sullo schermo di un telefono, non si vedrebbe. */
         private const val MAX_SIDE = 1600
         private const val THUMB_W = 144
-        private const val ALIGN_TIMEOUT_NS = 90_000_000L
-        private const val REALIGN_NS = 220_000_000L
+        private const val COMPARE_TIMEOUT_NS = 90_000_000L
+        // Dopo l'ultimo cambio di zoom si continua a guardare per un po': la lente nuova può arrivare in ritardo
+        private const val WATCH_NS = 700_000_000L
+        private const val CROSSING_NS = 600_000_000L
+        private const val HELD_NS = 90_000_000L
         private const val SHARP_SPAN = 0.85f
         private const val SOFT_SPAN = 0.72
+        // Oltre queste differenze tra due fotogrammi di fila la vista è cambiata: lente o modo di ripresa diverso
+        private const val SCALE_JUMP = 0.025
+        private const val SCALE_JUMP_CROSSING = 0.012
+        private const val MOVE_JUMP = 0.08
+        private const val MOVE_JUMP_CROSSING = 0.012
+        private const val TONE_JUMP_CROSSING = 0.05
+        private const val SCALE_NOISE = 0.0015
+        private const val MAX_SHIFT_STEP = 0.18
+        // Ogni quanto, con la miniatura sullo schermo, si ricontrolla dove si è rispetto all'immagine ampia
+        private const val ANCHOR_NS = 450_000_000L
 
         const val VERTEX = """
             attribute vec4 aPosition;
@@ -63,9 +80,10 @@ class ZoomCompositor(
             varying vec2 vTex;
             uniform sampler2D uNow;
             uniform float uSpan;
+            uniform vec2 uCenter;
             uniform vec2 uTap;
             void main() {
-                vec2 p = (vTex - 0.5) * uSpan + 0.5;
+                vec2 p = (vTex - 0.5) * uSpan + uCenter;
                 vec3 s = vec3(0.0);
                 for (int j = 0; j < 4; j++) {
                     for (int i = 0; i < 4; i++) {
@@ -218,24 +236,55 @@ class ZoomCompositor(
         var ts = 0L
         var arrivedNs = 0L
         var filled = false
-        var lens: String? = null
-        var lensKnown = false
         val matrix = FloatArray(16)
+
+        /** Zoom (ln) e lente dichiarati dal telefono, quando i dati sono arrivati. */
+        var known = false
+        var zoom = 0.0
+        var lens: String? = null
+
+        /** True quando si sa dove va messo rispetto a quelli prima. */
+        var placed = false
+        /** Ingrandimento vero meno dichiarato (ln). */
+        var shift = 0.0
+        /** Dove si trova uno stesso punto della scena, in campi a 1x. Conta solo la differenza tra due fotogrammi. */
+        var x = 0.0
+        var y = 0.0
+        /** Luminosità di rosso, verde e blu (ln). Anche qui conta solo la differenza. */
+        val tone = DoubleArray(3)
+        /** Cambia ogni volta che cambia la lente o il modo di riprendere. */
+        var view = 0
+        var label = ""
+        /** La posizione viene da un confronto tra immagini, non da una stima. */
+        var seen = false
+
+        fun follow(other: Slot) {
+            shift = other.shift
+            x = other.x
+            y = other.y
+            other.tone.copyInto(tone)
+            view = other.view
+            label = other.label
+            seen = false
+        }
     }
 
-    private class Alignment(val lens: String, val startedNs: Long) {
-        var done = false
-        var moveX = 0.0
-        var moveY = 0.0
-        var scaleLog = 0.0
-        var ratio: FloatArray? = null
-        var found = false
+    /**
+     * Confronto in corso tra un fotogramma e uno precedente di cui si conosce già la posizione. Se [aside] il fotogramma
+     * si mostra lo stesso, e il risultato serve solo alla miniatura; [old] assente = si confronta con l'immagine ampia.
+     */
+    private class Comparison(val fresh: Slot, val old: Slot?, val askedNs: Long, val crossing: Boolean, val aside: Boolean = false) {
+        val freshTs = fresh.ts
+        var started = false
+        var narrowIsFresh = true
+        var windowLog = 0.0
     }
 
     /** Tutto ciò che serve per ridisegnare la stessa immagine. */
     private class Look {
         var slot: Slot? = null
         var shownLog = 0.0
+        var frameLog = 0.0
         var x = 0.0
         var y = 0.0
         val nowMap = FloatArray(3)
@@ -267,6 +316,7 @@ class ZoomCompositor(
     private var thumbMatrix = 0
     private var thumbNow = 0
     private var thumbSpan = 0
+    private var thumbCenter = 0
     private var thumbTap = 0
     private var plain: Pass? = null
     private var oldPictures = arrayOfNulls<Picture>(2)
@@ -276,23 +326,55 @@ class ZoomCompositor(
     private var thumbBuffer: ByteBuffer? = null
     private val planTs = LongArray(RING)
     private val planArrived = LongArray(RING)
+    private val planShift = DoubleArray(RING)
     private val planSlots = arrayOfNulls<Slot>(RING)
 
-    private var shownLens: String? = null
-    private var alignment: Alignment? = null
+    private var comparison: Comparison? = null
+    private var views = 0
+    private var watchUntil = 0L
+    private var crossingUntil = 0L
+    private var usualMove = 0.01
     private var generation = 0
     private var lastSignature = 0
 
-    /** Cambi di lente visti e, tra questi, quelli in cui le due immagini sono state allineate. */
+    // Ultima corsa verso un pulsante: a immagine ferma si impara di quanto l'arrivo si scosta dal dichiarato
+    @Volatile private var trip: DoubleArray? = null
+
+    /** Cambi di lente o di ripresa visti e, tra questi, quelli in cui le due immagini sono state allineate. */
     @Volatile var lensChanges = 0
         private set
     @Volatile var lensAligned = 0
         private set
+    /** Immagini confrontate e, tra queste, quelle troppo buie o uniformi per capirne la posizione. */
+    @Volatile var compared = 0
+        private set
+    @Volatile var unclear = 0
+        private set
+    /** Lenti dichiarate dal telefono nei dati dei fotogrammi: se è sempre la stessa, non segnala i cambi. */
+    val declared = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
 
-    val animating: Boolean get() = bridge.active || alignment?.done == false
-    val shownLog: Double get() = look.shownLog
+    private val mini = ZoomMiniature()
+    /** Movimenti del telefono, per la miniatura. */
+    val motion = MotionTrack()
+    private val moved = DoubleArray(2)
+    // Quanto sensore e immagini vanno d'accordo: se si contraddicono il sensore non si usa
+    private var motionTrust = 0.0
+    private var lastAnchorNs = 0L
+    private var nudgeX = 0.0
+    private var nudgeY = 0.0
+    /** Si può arrivare oltre 15x: le immagini ampie si mettono da parte, serviranno alla miniatura. */
+    @Volatile var keepsWide = false
+    /** La miniatura è sullo schermo: la posizione si segue anche a zoom fermo. */
+    @Volatile var showsMiniature = false
+
+    val animating: Boolean get() = bridge.active || comparison?.aside == false
+    /** C'è un confronto da avviare: vedi [compare]. */
+    val comparing: Boolean get() = comparison != null
+    val shownLog: Double get() = plan.shownZoom
     val upscale: Double get() = if (look.nowMap[2] > 0f) 1.0 / look.nowMap[2] else 1.0
     val known: Boolean get() = plan.known
+    /** Ora dello scatto dell'immagine mostrata. */
+    val shownTs: Long get() = look.slot?.ts ?: 0L
 
     fun isSetFor(w: Int, h: Int): Boolean = w == bufferW && h == bufferH && slots.isNotEmpty()
 
@@ -310,8 +392,10 @@ class ZoomCompositor(
             thumbMatrix = GLES20.glGetUniformLocation(thumbProgram, "uTexMatrix")
             thumbNow = GLES20.glGetUniformLocation(thumbProgram, "uNow")
             thumbSpan = GLES20.glGetUniformLocation(thumbProgram, "uSpan")
+            thumbCenter = GLES20.glGetUniformLocation(thumbProgram, "uCenter")
             thumbTap = GLES20.glGetUniformLocation(thumbProgram, "uTap")
             plain = Pass(buildProgram(VERTEX, PLAIN_FRAGMENT))
+            mini.setUp()
         }
         if (isSetFor(w, h)) return
         freePictures()
@@ -323,8 +407,8 @@ class ZoomCompositor(
         repeat(RING) { slots.add(Slot(picture(width, height))) }
         for (i in 0..1) oldPictures[i] = picture(width, height)
         val a = newAligner()
-        thumb = picture(a.canvasW, a.canvasH)
-        thumbBuffer = ByteBuffer.allocateDirect(a.canvasW * a.canvasH * 4).order(ByteOrder.nativeOrder())
+        thumb = picture(a.canvasW, a.canvasH + a.windowH)
+        thumbBuffer = ByteBuffer.allocateDirect(a.canvasW * (a.canvasH + a.windowH) * 4).order(ByteOrder.nativeOrder())
         aligner = a
         restart()
     }
@@ -332,16 +416,29 @@ class ZoomCompositor(
     /** Nuova sessione della fotocamera: i fotogrammi di prima non valgono più. */
     fun restart() {
         generation++
-        for (s in slots) {
-            s.filled = false
-            s.lens = null
-            s.lensKnown = false
-        }
+        for (s in slots) s.filled = false
         look.slot = null
-        shownLens = null
-        alignment = null
+        mini.forget()
+        nudgeX = 0.0
+        nudgeY = 0.0
+        comparison = null
+        trip = null
+        watchUntil = 0L
+        crossingUntil = 0L
+        usualMove = 0.01
         bridge.clear()
         lastSignature = 0
+    }
+
+    /**
+     * Sta per partire una corsa tra due zoom dichiarati (ln). Ritorna di quanto, le altre volte, l'immagine di arrivo si
+     * scostava dal dichiarato: così la corsa punta subito nel posto giusto. [still] = si parte da fermi: solo allora il
+     * risultato insegna qualcosa. Da qualsiasi thread.
+     */
+    fun startTrip(from: Double, to: Double, still: Boolean): Double {
+        tripFrames = 0
+        trip = if (still) doubleArrayOf(from, to, model.driftTarget) else null
+        return if (still) memory.scale(from, to) else 0.0
     }
 
     private fun newAligner() =
@@ -367,7 +464,13 @@ class ZoomCompositor(
             }
             paint(narrow, a.windowW, a.windowH, (a.canvasW - a.windowW) / 2 + 5, (a.canvasH - a.windowH) / 2 - 4)
             paint(wide, a.canvasW, a.canvasH, 0, 0)
-            repeat(6) { a.match(narrow, wide) }
+            repeat(5) { a.match(narrow, wide) }
+            // Anche la strada breve, quella di quasi tutti i confronti: due immagini già sovrapposte
+            for (y in 0 until a.windowH) for (x in 0 until a.windowW) for (k in 0..3) {
+                narrow[(y * a.windowW + x) * 4 + k] =
+                    wide[((y + (a.canvasH - a.windowH) / 2) * a.canvasW + x + (a.canvasW - a.windowW) / 2) * 4 + k]
+            }
+            repeat(16) { a.match(narrow, wide) }
         }
         Thread(job, "GcamPro-Lenti-prova").apply { priority = Thread.MIN_PRIORITY }.start()
     }
@@ -381,8 +484,18 @@ class ZoomCompositor(
      */
     fun warmThumbnail() {
         val slot = look.slot ?: return
-        val a = aligner ?: return
-        thumbnail(slot, 1f, a.windowW, a.windowH)
+        thumbnails(slot, slot.picture.texture, LensAligner.CANVAS, 0.5f, 0.5f)
+    }
+
+    /** Disegna una volta la miniatura dove non si vede: il primo uso di un programma è lento. */
+    fun warmMiniature(custom: ZoomMiniature.Pass?) {
+        val slot = look.slot ?: return
+        val target = oldPictures[1 - oldIndex] ?: return
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, target.fbo)
+        GLES20.glViewport(0, 0, 64, 64)
+        custom?.let { GLES20.glUseProgram(it.program) }
+        mini.draw(custom, IDENTITY, 64, 64, slot.picture.texture, slot.ts, look.frameLog, slot.shift, slot.x, slot.y, slot.tone, 0.0, 0.0)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
     }
 
     fun warmDrawing() {
@@ -412,11 +525,13 @@ class ZoomCompositor(
         quad(copyPosition, copyTexCoord)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0)
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        if (comparison?.let { it.fresh === slot || it.old === slot } == true) comparison = null
         slot.ts = ts
         slot.arrivedNs = nowNs
         slot.filled = true
+        slot.known = false
+        slot.placed = false
         slot.lens = null
-        slot.lensKnown = false
         matrix.copyInto(slot.matrix)
     }
 
@@ -426,43 +541,42 @@ class ZoomCompositor(
      */
     fun prepare(nowNs: Long): Boolean {
         if (slots.isEmpty()) return false
-        for (s in slots) {
-            if (s.filled && !s.lensKnown && model.isResolved(s.ts)) {
-                s.lens = model.lensOf(s.ts)
-                s.lensKnown = true
-            }
-        }
-        watchLensChange(nowNs)
+        place(nowNs)
+        settle(nowNs)
 
-        val going = alignment
+        val last = newest { it.placed } ?: look.slot
         var n = 0
         for (s in slots) {
-            if (!s.filled) continue
-            // Le immagini della lente nuova aspettano di sapere dove vanno messe
-            val foreign = s.lens != null && shownLens != null && s.lens != shownLens
-            if (foreign && !(going != null && going.done && going.lens == s.lens)) continue
+            // I fotogrammi appena arrivati aspettano di sapere dove vanno messi; quelli senza dati si mettono come gli altri
+            if (!s.filled || (s.known && !s.placed)) continue
+            if (!s.placed) {
+                if (last == null) s.x = 0.0 else s.follow(last)
+            }
             planTs[n] = s.ts
             planArrived[n] = s.arrivedNs
+            planShift[n] = s.shift
             planSlots[n++] = s
         }
         if (n == 0) return false
-        model.plan(nowNs, planTs, planArrived, n, plan)
+        model.plan(nowNs, planTs, planArrived, n, plan, planShift)
         val slot = if (plan.index >= 0) planSlots[plan.index] else null
         slot ?: return false
 
         val before = look.slot
-        if (slot.lens != null && slot.lens != shownLens) {
-            if (shownLens != null && before != null && plan.known) crossTo(slot, nowNs)
-            shownLens = slot.lens
-            alignment = null
-        } else if (before != null && before !== slot && plan.known && bridge.oldAlpha < 0.02f &&
-            look.nowMap[2] > SHARP_SPAN && exp(plan.frameLog - plan.shownLog) < SOFT_SPAN
-        ) {
-            // Stessa lente ma campo molto più largo: la nuova immagine, ingrandita, è di colpo più morbida. Quella nitida
-            // di prima resta sopra un attimo e si dissolve mentre lo zoom prende velocità
-            crossTo(slot, nowNs)
+        if (before != null && before !== slot && plan.known) {
+            val span = exp(plan.frameLog - plan.shownLog)
+            val free = bridge.oldAlpha < 0.02f
+            when {
+                slot.view != before.view ->
+                    crossTo(slot, nowNs, if (plan.frameLog < look.shownLog - 0.10) LensBridge.FADE_WIDER_S else LensBridge.FADE_S)
+                // Stessa lente ma campo molto più largo: la nuova immagine, ingrandita, è di colpo più morbida. Quella
+                // nitida di prima resta sopra un attimo e si dissolve mentre lo zoom prende velocità
+                free && look.nowMap[2] > SHARP_SPAN && span < SOFT_SPAN -> crossTo(slot, nowNs, LensBridge.FADE_WIDER_S)
+                // Il contrario: per un po' si è ingrandita la stessa immagine, e quella nuova è di colpo più nitida
+                free && span > look.nowMap[2] * 1.22f && slot.ts - before.ts > HELD_NS -> crossTo(slot, nowNs, LensBridge.FADE_SHARPER_S)
+            }
         }
-        steer(nowNs)
+        steer(nowNs, slot)
         bridge.fit(plan.shownLog, plan.frameLog)
         compose(look, slot, plan.shownLog, plan.frameLog, bridge.visibleX, bridge.visibleY)
 
@@ -476,11 +590,334 @@ class ZoomCompositor(
         return changed
     }
 
+    private inline fun newest(test: (Slot) -> Boolean): Slot? {
+        var best: Slot? = null
+        for (s in slots) if (s.filled && test(s) && (best == null || s.ts > best.ts)) best = s
+        return best
+    }
+
+    /** Immagine ferma e passaggi finiti: la scala vera riparte da quella dichiarata. */
+    private fun settle(nowNs: Long) {
+        learnTrip()
+        if (bridge.oldValid || comparison != null || nowNs < lastSettleNs + 100_000_000L) return
+        lastSettleNs = nowNs
+        if (model.drift == 0.0 || !model.isIdle(nowNs) || newest { true }?.let { it.placed && it.ts >= watchUntil } != true) return
+        val d = model.settle()
+        for (s in slots) s.shift -= d
+        mini.rebase(d)
+    }
+
+    /** Arrivati a un pulsante, e con la stessa vista da qualche fotogramma: si impara di quanto il dichiarato sbagliava. */
+    private fun learnTrip() {
+        val t = trip ?: return
+        val s = newest { it.placed } ?: return
+        if (s.ts == tripTs) return
+        tripTs = s.ts
+        if (abs(s.zoom - t[1]) > 0.01 || s.view != tripView) {
+            tripView = s.view
+            tripFrames = 0
+        } else if (++tripFrames == 6) {
+            trip = null
+            memory.learnScale(t[0], t[1], s.shift - t[2])
+        }
+    }
+
+    private var tripTs = 0L
+    private var tripView = -1
+    private var tripFrames = 0
+    private var lastSettleNs = 0L
+
+    /** Prende i dati dei fotogrammi arrivati e, in ordine di tempo, decide dove va messo ognuno. */
+    private fun place(nowNs: Long) {
+        for (s in slots) if (s.filled && !s.known && model.isResolved(s.ts)) {
+            s.zoom = model.zoomLogOf(s.ts)
+            s.lens = model.lensOf(s.ts)
+            s.known = true
+            s.lens?.let { if (declared.size < 8) declared.add(it) }
+        }
+        comparison?.let {
+            val late = nowNs - it.askedNs > COMPARE_TIMEOUT_NS
+            if (it.aside) {
+                if (late) comparison = null
+            } else if (late) conclude(it, null) else return
+        }
+        while (true) {
+            var s: Slot? = null
+            var waiting = 0
+            for (q in slots) if (q.filled && q.known && !q.placed) {
+                waiting++
+                if (s == null || q.ts < s.ts) s = q
+            }
+            val fresh = s ?: return
+            val old = newest { it.placed && it.ts < fresh.ts } ?: look.slot?.takeIf { it.placed && it !== fresh }
+            if (old == null) {
+                fresh.shift = model.drift
+                fresh.x = 0.0
+                fresh.y = 0.0
+                fresh.tone.fill(0.0)
+                fresh.view = ++views
+                fresh.label = labelFor(fresh)
+                fresh.placed = true
+                continue
+            }
+            if (fresh.ts < old.ts) {
+                // Più vecchio di quello già mostrato: non serve più
+                fresh.filled = false
+                continue
+            }
+            val otherLens = fresh.lens != null && old.lens != null && fresh.lens != old.lens
+            if (otherLens || abs(fresh.zoom - old.zoom) > SCALE_NOISE) watchUntil = max(watchUntil, fresh.ts + WATCH_NS)
+            if (zoneOf(fresh.zoom) != zoneOf(old.zoom)) crossingUntil = fresh.ts + CROSSING_NS
+            if (fresh.ts >= watchUntil || !model.isFed()) {
+                fresh.follow(old)
+                fresh.placed = true
+                if (keepsWide) {
+                    if (motionTrust > -0.5 && motion.moved(old.ts, fresh.ts, moved)) {
+                        fresh.x += moved[0]
+                        fresh.y += moved[1]
+                    }
+                    keep(fresh, moving = false)
+                    if (showsMiniature && comparison == null) lookAround(fresh, old, nowNs)
+                }
+                continue
+            }
+            // Più fotogrammi di quanti se ne riesca a confrontare: si guarda il più recente
+            if (waiting > 2) {
+                fresh.filled = false
+                continue
+            }
+            comparison = Comparison(fresh, old, nowNs, fresh.ts < crossingUntil)
+            return
+        }
+    }
+
+    /** Se il fotogramma è ampio si mette da parte per la miniatura. */
+    private fun keep(s: Slot, moving: Boolean) {
+        if (!keepsWide) return
+        mini.offer(s.picture.texture, width, height, s.ts, s.zoom, s.zoom + s.shift, s.x, s.y, s.tone, moving) { w, h ->
+            picture(w, h).let { intArrayOf(it.texture, it.fbo) }
+        }
+    }
+
+    /** A zoom fermo, con la miniatura sullo schermo: segue i movimenti confrontando le immagini, senza farle aspettare. */
+    private fun lookAround(fresh: Slot, last: Slot, nowNs: Long) {
+        if (nowNs - lastAnchorNs > ANCHOR_NS && mini.reference() != null) {
+            lastAnchorNs = nowNs
+            comparison = Comparison(fresh, null, nowNs, crossing = false, aside = true)
+        } else {
+            val seen = newest { it.placed && it.seen && it.ts < fresh.ts } ?: last
+            comparison = Comparison(fresh, seen, nowNs, crossing = false, aside = true)
+        }
+    }
+
+    /** Nei video: mette a posto subito il fotogramma appena arrivato, perché il filmato lo aspetta. */
+    fun placeNow(nowNs: Long) {
+        if (slots.isEmpty()) return
+        place(nowNs)
+        compare(nowNs)
+    }
+
+    /**
+     * Da chiamare quando c'è tempo, dopo aver disegnato: prepara le miniature del confronto in attesa e lo avvia. Senza
+     * un thread di lavoro (nei video) lo fa sul posto, fino all'ultimo fotogramma arrivato.
+     */
+    fun compare(nowNs: Long) {
+        while (true) {
+            val c = comparison ?: return
+            if (c.started) return
+            c.started = true
+            try {
+                start(c)
+            } catch (_: Throwable) {
+                conclude(c, null)
+            }
+            if (worker != null || comparison === c) return
+            place(nowNs)
+        }
+    }
+
+    private fun start(c: Comparison) {
+        val a = aligner ?: return conclude(c, null)
+        val old = c.old
+        val (narrow, wide) = if (old != null) {
+            val freshLog = c.fresh.zoom + old.shift
+            val oldLog = old.zoom + old.shift
+            c.narrowIsFresh = freshLog >= oldLog
+            c.windowLog = max(freshLog, oldLog)
+            val span = exp(min(freshLog, oldLog) - c.windowLog) * LensAligner.CANVAS
+            thumbnails(
+                if (c.narrowIsFresh) c.fresh else old, (if (c.narrowIsFresh) old else c.fresh).picture.texture, span.toFloat(), 0.5f, 0.5f
+            )
+        } else {
+            // La parte dell'immagine ampia in cui il fotogramma dovrebbe trovarsi
+            val ref = mini.reference() ?: return conclude(c, null)
+            c.windowLog = c.fresh.zoom + c.fresh.shift
+            val zoom = exp(ref[1])
+            thumbnails(
+                c.fresh, ref[0].toInt(), (exp(ref[1] - c.windowLog) * LensAligner.CANVAS).toFloat(),
+                (0.5 + (ref[2] - c.fresh.x) * zoom).toFloat(), (0.5 + (ref[3] - c.fresh.y) * zoom).toFloat()
+            )
+        }
+        val born = generation
+        val job = Runnable {
+            val m = try {
+                a.match(narrow, wide)
+            } catch (_: Throwable) {
+                null
+            }
+            val finish = Runnable { if (born == generation && comparison === c) conclude(c, m) }
+            if (worker != null) onAligned(finish) else finish.run()
+        }
+        if (worker != null) worker.execute(job) else job.run()
+    }
+
+    /** Il fotogramma si mette dove dice l'immagine, o accanto a quello prima se la scena non basta per capirlo. */
+    private fun conclude(c: Comparison, m: LensAligner.Match?) {
+        comparison = null
+        val fresh = c.fresh
+        if (!fresh.filled || fresh.ts != c.freshTs) return
+        val old = c.old
+        if (c.aside || old == null) {
+            if (m != null && m.found) correct(fresh, old, m, c)
+            return
+        }
+        val turned = keepsWide && motion.moved(old.ts, fresh.ts, moved)
+        fresh.follow(old)
+        fresh.placed = true
+        compared++
+        val otherLens = fresh.lens != null && old.lens != null && fresh.lens != old.lens
+        val crossedNow = zoneOf(fresh.zoom) != zoneOf(old.zoom)
+        var changed = otherLens
+        if (m != null && m.found) {
+            val sign = if (c.narrowIsFresh) -1.0 else 1.0
+            val unit = exp(-c.windowLog) * sign
+            var step = if (m.scaleError < 0.012f) (ln(m.scale.toDouble()) * sign).coerceIn(-MAX_SHIFT_STEP, MAX_SHIFT_STEP) else 0.0
+            if (abs(step) < SCALE_NOISE) step = 0.0
+            val moveX = m.shiftX * unit
+            val moveY = m.shiftY * unit
+            val move = max(abs(m.shiftX), abs(m.shiftY)).toDouble()
+            val from = if (c.narrowIsFresh) m.wideRgb else m.narrowRgb
+            val to = if (c.narrowIsFresh) m.narrowRgb else m.wideRgb
+            val ratio = DoubleArray(3) { k -> ln((to[k] + 4.0) / (from[k] + 4.0)) }
+            val tone = ratio.maxOf { abs(it) }
+            changed = changed || abs(step) > SCALE_JUMP || move > max(MOVE_JUMP, usualMove * 4) ||
+                (c.crossing && (abs(step) > SCALE_JUMP_CROSSING || move > max(MOVE_JUMP_CROSSING, usualMove * 3) || tone > TONE_JUMP_CROSSING))
+            fresh.shift = old.shift + step
+            fresh.x = old.x + moveX
+            fresh.y = old.y + moveY
+            fresh.seen = true
+            for (k in 0..2) fresh.tone[k] = old.tone[k] + ratio[k]
+            if (turned && !changed) weigh(moveX, moveY, exp(-c.windowLog))
+            if (changed) {
+                enter(fresh)
+                lensAligned++
+                if (old.label != fresh.label) memory.learn(old.label, fresh.label, moveX, moveY)
+                onCrossing(
+                    "%.1fx scala %+.1f%% spostata %+.0f%% %+.0f%% luce %+.0f%% (%.2f)".format(
+                        java.util.Locale.US, exp(fresh.zoom), (exp(step) - 1) * 100, moveX * exp(c.windowLog) * 100,
+                        moveY * exp(c.windowLog) * 100, (exp(ratio[1]) - 1) * 100, m.score
+                    )
+                )
+            } else {
+                usualMove += (min(move, 0.06) - usualMove) * 0.2
+            }
+        } else {
+            unclear++
+            if (turned && motionTrust > -0.5 && !otherLens) {
+                fresh.x += moved[0]
+                fresh.y += moved[1]
+            }
+            if (changed || crossedNow) {
+                // Troppo buio o uniforme per confrontare: si usa ciò che si è imparato le altre volte, se c'è
+                val from = old.label
+                enter(fresh)
+                if (from != fresh.label) memory.expected(from, fresh.label)?.let {
+                    fresh.x += it[0]
+                    fresh.y += it[1]
+                }
+                onCrossing("%.1fx non confrontabile".format(java.util.Locale.US, exp(fresh.zoom)))
+            }
+        }
+        model.onMeasured(fresh.zoom, fresh.shift)
+        keep(fresh, moving = true)
+    }
+
+    /** Il sensore di rotazione dice [moved], le immagini [x], [y]: conta solo se il movimento è abbastanza grande. */
+    private fun weigh(x: Double, y: Double, field: Double) {
+        val a = kotlin.math.hypot(x, y)
+        val b = kotlin.math.hypot(moved[0], moved[1])
+        if (min(a, b) < 0.012 * field) return
+        val same = (x * moved[0] + y * moved[1]) / (a * b)
+        motionTrust += (same - motionTrust) * 0.08
+    }
+
+    /** Risultato di un confronto fatto per la miniatura: aggiusta la posizione stimata di questo fotogramma e dei seguenti. */
+    private fun correct(fresh: Slot, old: Slot?, m: LensAligner.Match, c: Comparison) {
+        val field = exp(-c.windowLog)
+        if (old == null) {
+            // Rispetto all'immagine ampia: si sposta il contorno, un po' per volta
+            nudgeX = m.shiftX * field
+            nudgeY = m.shiftY * field
+            mini.relight(DoubleArray(3) { k -> fresh.tone[k] - ln((m.narrowRgb[k] + 4.0) / (m.wideRgb[k] + 4.0)) })
+            return
+        }
+        val sign = if (c.narrowIsFresh) -1.0 else 1.0
+        val moveX = m.shiftX * field * sign
+        val moveY = m.shiftY * field * sign
+        if (motion.moved(old.ts, fresh.ts, moved)) weigh(moveX, moveY, field)
+        val dx = old.x + moveX - fresh.x
+        val dy = old.y + moveY - fresh.y
+        val from = if (c.narrowIsFresh) m.wideRgb else m.narrowRgb
+        val to = if (c.narrowIsFresh) m.narrowRgb else m.wideRgb
+        val light = DoubleArray(3) { k -> old.tone[k] + ln((to[k] + 4.0) / (from[k] + 4.0)) - fresh.tone[k] }
+        for (s in slots) if (s.filled && s.placed && s.ts >= fresh.ts) {
+            s.x += dx
+            s.y += dy
+            for (k in 0..2) s.tone[k] += light[k]
+        }
+        fresh.seen = true
+    }
+
+    /**
+     * Disegna la miniatura nella superficie attiva, grande [w] x [h]. [matrix] come in [draw]; [custom] = programma con i
+     * propri colori, già attivo.
+     */
+    fun drawMiniature(matrix: FloatArray, w: Int, h: Int, custom: ZoomMiniature.Pass? = null) {
+        val slot = look.slot ?: return
+        if (nudgeX != 0.0 || nudgeY != 0.0) {
+            mini.nudge(nudgeX * 0.3, nudgeY * 0.3)
+            nudgeX *= 0.7
+            nudgeY *= 0.7
+            if (abs(nudgeX) + abs(nudgeY) < 1e-5) {
+                nudgeX = 0.0
+                nudgeY = 0.0
+            }
+        }
+        mini.draw(
+            custom, matrix, w, h, slot.picture.texture, slot.ts, look.frameLog, slot.shift, slot.x, slot.y, slot.tone, look.x, look.y
+        )
+    }
+
+    /** Zoom inquadrato dal riquadro della miniatura. */
+    val miniatureZoom: Double get() = exp(mini.windowLog)
+
+    /** Da questo fotogramma in poi la vista è un'altra. */
+    private fun enter(s: Slot) {
+        s.view = ++views
+        s.label = labelFor(s)
+        crossingUntil = 0L
+        lensChanges++
+    }
+
+    /** Nome della lente: quello dichiarato, se il telefono ne dichiara più d'una, altrimenti la fascia di zoom. */
+    private fun labelFor(s: Slot): String = s.lens?.takeIf { declared.size > 1 } ?: "fascia${zoneOf(s.zoom)}"
+
     /** Riassunto di ciò che si vede adesso, per diagnostica e prove. */
     fun describe(): String {
         val s = look.slot ?: return "niente"
-        return "lente ${s.lens ?: "?"} ripresa a %.2fx, ingrandita %.2f volte, spostata %.1f%% %.1f%%%s".format(
-            java.util.Locale.US, exp(plan.frameLog), 1f / look.nowMap[2], look.x * exp(look.shownLog) * 100, look.y * exp(look.shownLog) * 100,
+        return "${s.label} vista ${s.view} ripresa a %.2fx (vera %.2fx), ingrandita %.2f volte, spostata %.1f%% %.1f%%%s".format(
+            java.util.Locale.US, exp(plan.frameZoom), exp(plan.frameLog), 1f / look.nowMap[2],
+            look.x * exp(look.shownLog) * 100, look.y * exp(look.shownLog) * 100,
             if (bridge.oldValid) ", passaggio %.0f%%".format(java.util.Locale.US, bridge.oldAlpha * 100) else ""
         )
     }
@@ -488,17 +925,13 @@ class ZoomCompositor(
     private fun zoneOf(log: Double): Int = model.lensStarts.count { it <= log + 0.003 }
 
     /** Dice al passaggio tra lenti dove deve andare il centro del mirino, e in quanto tempo. */
-    private fun steer(nowNs: Long) {
-        val lens = shownLens
+    private fun steer(nowNs: Long, slot: Slot) {
+        val lens = slot.label
         val going = plan.toTarget
         if (going || !plan.known || bridge.oldAlpha > 0f) stillSinceNs = nowNs
-        if (lens == null) {
-            bridge.update(nowNs, 0.0, 0.0, 0.0, plan.shownLog)
-            return
-        }
         // Zoom fermo da un po': è questa la lente che il telefono usa qui. La frontale ne ha una sola: niente da ricordare
         val several = model.lensStarts.isNotEmpty()
-        if (several && nowNs - stillSinceNs > 400_000_000L) memory.seen(zoneOf(plan.shownLog), lens)
+        if (several && nowNs - stillSinceNs > 400_000_000L) memory.seen(zoneOf(plan.shownZoom), lens)
         // Con il dito, verso il campo largo: il margine del fotogramma, o la vecchia immagine che copre, si consuma
         // allargando. Se finirà presto lo spostamento deve rientrare insieme a lui
         val covered = if (bridge.oldValid) plan.shownLog - bridge.oldZoomLog + 0.13 else 0.0
@@ -508,7 +941,7 @@ class ZoomCompositor(
         val home = if (going && several) memory.home(zone) else null
         val within = if (going) max(0.26, plan.remainingS) else 0.0
         when {
-            !going || home == lens || (home == null && zoneOf(plan.frameLog) == zone) ->
+            !going || home == lens || (home == null && zoneOf(plan.frameZoom) == zone) ->
                 bridge.update(nowNs, 0.0, 0.0, within, plan.shownLog, shrink)
             else -> {
                 val ahead = home?.let { memory.expected(lens, it) }
@@ -536,11 +969,12 @@ class ZoomCompositor(
      * prossimo aggiornamento comincia il passaggio.
      */
     fun prepareRecording(ts: Long): Boolean {
-        val wanted = model.recordedLog(ts).let { if (it.isNaN()) look.shownLog else it }
-        val fresh = slots.firstOrNull { it.filled && it.ts == ts }
-        val zoom = if (fresh != null) model.zoomLogOf(ts) else Double.NaN
+        val shown = model.recordedLog(ts)
+        val wanted = if (shown.isNaN()) look.shownLog else shown + model.drift
+        val fresh = slots.firstOrNull { it.filled && it.ts == ts && it.known && it.placed }
+        val zoom = if (fresh != null) fresh.zoom + fresh.shift else Double.NaN
         val sudden = look.nowMap[2] > SHARP_SPAN && exp(zoom - wanted) < SOFT_SPAN && bridge.oldAlpha < 0.02f
-        if (fresh != null && !zoom.isNaN() && (fresh.lens == null || fresh.lens == shownLens) && zoom <= wanted + 0.004 && !sudden) {
+        if (fresh != null && fresh.view == look.slot?.view && zoom <= wanted + 0.004 && !sudden) {
             film(fresh, if (abs(wanted - zoom) < 0.0004) zoom else max(wanted, zoom), zoom)
             return true
         }
@@ -558,12 +992,14 @@ class ZoomCompositor(
 
     /** Libera la memoria video dei fotogrammi: si ricrea da sola al prossimo [setUp]. */
     fun trim() {
+        mini.release(programs = false)
         freePictures()
         bufferW = 0
         bufferH = 0
     }
 
     fun release() {
+        mini.release()
         freePictures()
         if (copyProgram != 0) GLES20.glDeleteProgram(copyProgram)
         if (thumbProgram != 0) GLES20.glDeleteProgram(thumbProgram)
@@ -573,120 +1009,33 @@ class ZoomCompositor(
         plain = null
     }
 
-    /** Prima immagine di una lente diversa da quella mostrata: misura subito di quanto è spostata. */
-    private fun watchLensChange(nowNs: Long) {
-        val current = shownLens ?: return
-        val old = look.slot ?: return
-        var fresh: Slot? = null
-        for (s in slots) {
-            if (s.filled && s.lens != null && s.lens != current && s.ts > old.ts && (fresh == null || s.ts > fresh.ts)) fresh = s
-        }
-        val going = alignment
-        val waited = if (going == null) 0L else nowNs - going.startedNs
-        if (fresh == null) {
-            // La lente nuova non c'è più: era un'esitazione del telefono
-            if (going != null && (going.done || waited > ALIGN_TIMEOUT_NS)) alignment = null
-            return
-        }
-        val lens = fresh.lens ?: return
-        if (going != null && going.lens == lens) {
-            if (!going.done && waited > ALIGN_TIMEOUT_NS) going.done = true
-            // Se la lente nuova deve aspettare a lungo il suo turno, la misura si rifà: intanto la mano si è mossa
-            if (!going.done || waited < REALIGN_NS) return
-        }
-        // La vecchia lente più recente, non quella mostrata: tra le due immagini passa meno tempo
-        var last = old
-        for (s in slots) if (s.filled && s.lens == current && s.ts > last.ts && s.ts < fresh.ts) last = s
-        val next = Alignment(lens, nowNs)
-        alignment = next
-        try {
-            align(last, fresh, next)
-        } catch (_: Throwable) {
-            next.done = true
-        }
-    }
-
-    private fun align(old: Slot, new: Slot, result: Alignment) {
-        val a = aligner
-        val oldLog = model.zoomLogOf(old.ts)
-        val newLog = model.zoomLogOf(new.ts)
-        if (a == null || oldLog.isNaN() || newLog.isNaN()) {
-            result.done = true
-            return
-        }
-        val newIsNarrow = newLog >= oldLog
-        val window = max(oldLog, newLog)
-        val narrow = thumbnail(if (newIsNarrow) new else old, 1f, a.windowW, a.windowH)
-        val wideSlot = if (newIsNarrow) old else new
-        val wideLog = min(oldLog, newLog)
-        val wide = thumbnail(wideSlot, (exp(wideLog - window) * LensAligner.CANVAS).toFloat(), a.canvasW, a.canvasH)
-        val born = generation
-        val job = Runnable {
-            val m = try {
-                a.match(narrow, wide)
-            } catch (_: Throwable) {
-                null
-            }
-            val finish = Runnable {
-                if (born != generation) return@Runnable
-                if (m != null && m.found) {
-                    val unit = exp(-window) * (if (newIsNarrow) -1.0 else 1.0)
-                    result.moveX = m.shiftX * unit
-                    result.moveY = m.shiftY * unit
-                    result.scaleLog = ln(m.scale.toDouble()) * (if (newIsNarrow) -1.0 else 1.0)
-                    val from = if (newIsNarrow) m.wideRgb else m.narrowRgb
-                    val to = if (newIsNarrow) m.narrowRgb else m.wideRgb
-                    result.ratio = FloatArray(3) { c -> (from[c] + 4f) / (to[c] + 4f) }
-                    result.found = true
-                }
-                result.done = true
-            }
-            if (worker != null) onAligned(finish) else finish.run()
-        }
-        if (worker != null) worker.execute(job) else job.run()
-    }
-
-    /** Congela ciò che si vede adesso e parte con la lente nuova, già allineata. */
-    private fun crossTo(slot: Slot, nowNs: Long) {
+    /** Congela ciò che si vede adesso e passa a [slot], già al posto giusto: la vecchia immagine si dissolve sopra. */
+    private fun crossTo(slot: Slot, nowNs: Long, seconds: Double) {
         val target = oldPictures[1 - oldIndex] ?: return
         val pass = plain ?: return
-        val newLens = slot.lens != shownLens
-        val done = if (newLens) alignment?.takeIf { it.done && it.lens == slot.lens } else null
-        if (newLens) lensChanges++
-        if (done?.found == true) {
-            lensAligned++
-            onCrossing(
-                "%s>%s spostata %.0f%% %.0f%%".format(
-                    java.util.Locale.US, shownLens?.substringBefore('/').orEmpty(), slot.lens?.substringBefore('/').orEmpty(),
-                    done.moveX * exp(look.shownLog) * 100, done.moveY * exp(look.shownLog) * 100
-                )
-            )
-            val from = shownLens
-            val to = slot.lens
-            if (from != null && to != null) memory.learn(from, to, done.moveX, done.moveY)
-        }
+        val before = look.slot ?: return
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, target.fbo)
         GLES20.glViewport(0, 0, width, height)
         bind(pass, IDENTITY, look)
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
         oldIndex = 1 - oldIndex
         bridge.begin(
-            nowNs, look.x, look.y, done?.moveX ?: 0.0, done?.moveY ?: 0.0, done?.scaleLog ?: 0.0,
-            done?.ratio, look.shownLog, wider = plan.frameLog < look.shownLog - 0.10
+            nowNs, look.x, look.y, slot.x - before.x, slot.y - before.y,
+            FloatArray(3) { k -> exp(before.tone[k] - slot.tone[k]).toFloat() }, look.shownLog, seconds
         )
     }
 
     private fun compose(l: Look, slot: Slot, shown: Double, frameLog: Double, x: Double, y: Double) {
         val b = bridge
-        val frame = frameLog + b.scaleLog
-        val zoom = exp(frame)
+        val zoom = exp(frameLog)
         l.slot = slot
         l.shownLog = shown
+        l.frameLog = frameLog
         l.x = x
         l.y = y
         l.nowMap[0] = (0.5 + x * zoom).toFloat()
         l.nowMap[1] = (0.5 + y * zoom).toFloat()
-        l.nowMap[2] = exp(frame - shown).toFloat()
+        l.nowMap[2] = exp(frameLog - shown).toFloat()
         for (c in 0..2) {
             l.nowGain[c] = b.gain[c]
             l.oldGain[c] = b.oldGain[c]
@@ -729,27 +1078,42 @@ class ZoomCompositor(
         if (camera > 0) GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0)
     }
 
-    private fun thumbnail(slot: Slot, span: Float, w: Int, h: Int): ByteArray {
-        val target = thumb ?: return ByteArray(w * h * 4)
-        val buffer = thumbBuffer ?: return ByteArray(w * h * 4)
+    /**
+     * Le due miniature di un confronto: [narrow] intera; della texture [wide] un riquadro largo [span] volte il suo lato
+     * con il centro in ([centerX], [centerY]). Una sola lettura dalla memoria video.
+     */
+    private fun thumbnails(narrow: Slot, wide: Int, span: Float, centerX: Float, centerY: Float): Pair<ByteArray, ByteArray> {
+        val a = aligner ?: throw IllegalStateException()
+        val target = thumb ?: throw IllegalStateException()
+        val buffer = thumbBuffer ?: throw IllegalStateException()
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, target.fbo)
-        GLES20.glViewport(0, 0, w, h)
         GLES20.glUseProgram(thumbProgram)
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, slot.picture.texture)
         GLES20.glUniform1i(thumbNow, 0)
-        GLES20.glUniform1f(thumbSpan, span)
-        GLES20.glUniform2f(thumbTap, span / w / 4f, span / h / 4f)
         GLES20.glUniformMatrix4fv(thumbMatrix, 1, false, IDENTITY, 0)
-        quad(thumbPosition, thumbTexCoord)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        fun draw(texture: Int, extent: Float, u: Float, v: Float, y: Int, w: Int, h: Int) {
+            GLES20.glViewport(0, y, w, h)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture)
+            GLES20.glUniform1f(thumbSpan, extent)
+            GLES20.glUniform2f(thumbCenter, u, v)
+            GLES20.glUniform2f(thumbTap, extent / w / 4f, extent / h / 4f)
+            quad(thumbPosition, thumbTexCoord)
+        }
+        draw(wide, span, centerX, centerY, 0, a.canvasW, a.canvasH)
+        draw(narrow.picture.texture, 1f, 0.5f, 0.5f, a.canvasH, a.windowW, a.windowH)
         buffer.clear()
         GLES20.glPixelStorei(GLES20.GL_PACK_ALIGNMENT, 1)
-        GLES20.glReadPixels(0, 0, w, h, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buffer)
+        GLES20.glReadPixels(0, 0, a.canvasW, a.canvasH + a.windowH, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buffer)
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
-        val out = ByteArray(w * h * 4)
+        val outWide = ByteArray(a.canvasW * a.canvasH * 4)
+        val outNarrow = ByteArray(a.windowW * a.windowH * 4)
         buffer.rewind()
-        buffer.get(out)
-        return out
+        buffer.get(outWide)
+        for (y in 0 until a.windowH) {
+            buffer.position((a.canvasH + y) * a.canvasW * 4)
+            buffer.get(outNarrow, y * a.windowW * 4, a.windowW * 4)
+        }
+        return Pair(outNarrow, outWide)
     }
 
     /** Posto libero per un nuovo fotogramma: mai quello che si sta mostrando. */

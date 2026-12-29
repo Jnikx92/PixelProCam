@@ -441,6 +441,8 @@ class DualStreamZoomController(
             }
         }
 
+        // Il riquadro conserva l'ultima immagine della volta prima: si mostra solo quando arriva quella nuova
+        pipView.alpha = 0f
         pipView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
                 if (gen != sessionGeneration) return
@@ -454,7 +456,9 @@ class DualStreamZoomController(
             }
 
             override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean = true
-            override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
+            override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
+                if (gen == sessionGeneration && isActive && pipView.alpha < 1f) pipView.alpha = 1f
+            }
         }
     }
 

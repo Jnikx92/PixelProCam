@@ -18,6 +18,10 @@ import kotlin.math.min
  *   poi si parte piano, invece di saltarci sopra;
  * - i fotogrammi già più stretti del dovuto restano in coda finché la curva non li raggiunge;
  * - tra due fotogrammi validi vince il più recente, a meno che non sia molto più sgranato.
+ *
+ * Lo zoom dichiarato non basta: una lente può inquadrare l'8% in più o in meno del dovuto. Chi confronta le immagini
+ * ([ZoomCompositor]) dice di quanto ogni fotogramma è davvero ingrandito rispetto al dichiarato; qui la differenza si
+ * spalma sul movimento ([drift]), così lo zoom arriva dritto sull'immagine vera invece di arrivare e poi assestarsi.
  */
 class ZoomSyncModel {
 
@@ -65,17 +69,26 @@ class ZoomSyncModel {
         // Dal comando all'immagine più ampia pronta da mostrare: stessa lente, oppure lente da accendere
         private const val DEFAULT_WIDE_NS = 170_000_000.0
         private const val DEFAULT_WIDE_LENS_NS = 250_000_000.0
-        private const val DEFAULT_LATENCY_NS = 150_000_000.0
+        private const val DEFAULT_LATENCY_NS = 170_000_000.0
         private const val MIN_LATENCY_NS = 45_000_000.0
         private const val MAX_LATENCY_NS = 320_000_000.0
+
+        // In quanto tempo si assorbe la differenza tra zoom dichiarato e vero scoperta a metà corsa, oppure da fermi
+        private const val DRIFT_RAMP_S = 0.20
+        private const val DRIFT_S = 0.32
+        private const val MAX_DRIFT = 0.40
     }
 
     /** Cosa disegnare in questo istante. */
     class Plan {
         /** Posizione, nell'elenco passato a [plan], del fotogramma da mostrare (-1 = nessuno). */
         var index = -1
+        /** Ingrandimento vero di ciò che si mostra e del fotogramma, nella stessa scala per tutte le lenti. */
         var shownLog = 0.0
         var frameLog = 0.0
+        /** Gli stessi due come li dichiara il telefono: quelli scritti sui pulsanti. */
+        var shownZoom = 0.0
+        var frameZoom = 0.0
         /** Punto di arrivo del movimento in corso, e secondi che mancano (0 = fermo). */
         var targetLog = 0.0
         var remainingS = 0.0
@@ -113,6 +126,19 @@ class ZoomSyncModel {
     /** Zoom (ln) a cui il telefono passa alla lente successiva, in ordine crescente. */
     @Volatile var lensStarts = DoubleArray(0)
 
+    /**
+     * Zoom massimo (ln) della fotocamera: oltre, l'immagine si ingrandisce soltanto. Infinito = ci pensa qualcun altro.
+     */
+    @Volatile var topLog = Double.POSITIVE_INFINITY
+
+    // Differenza tra ingrandimento vero e dichiarato di ciò che si mostra, e valore verso cui sta andando. Durante una
+    // corsa avanza in proporzione a lei: tutto il movimento ha una forma sola, dall'inizio alla fine
+    private var driftLog = 0.0
+    private var driftGoal = 0.0
+    private var driftFrom = 0.0
+    private var driftAim = 0.0
+    private var driftAimSpeed = 0.0
+    private var driftExpected = false
     private var shown = Double.NaN
     private var shownVelocity = 0.0
     private var residual = 0.0
@@ -126,6 +152,7 @@ class ZoomSyncModel {
     private var lastWantChangeNs = 0L
     private var frameIntervalNs = 33_300_000.0
     private var latencyNs = DEFAULT_LATENCY_NS
+    private var latencySamples = 0
     private var lastLatchedTs = 0L
     private var lastLatchedNs = 0L
     private var pipelineNs = 80_000_000.0
@@ -159,6 +186,16 @@ class ZoomSyncModel {
         latencyPending = false
         startedNs = 0L
         shownCount = 0
+        stillDrift()
+    }
+
+    private fun stillDrift() {
+        driftLog = 0.0
+        driftGoal = 0.0
+        driftFrom = 0.0
+        driftAim = 0.0
+        driftAimSpeed = 0.0
+        driftExpected = false
     }
 
     /** La fotocamera si è riaperta: gli orari dei fotogrammi di prima non valgono più, lo zoom desiderato sì. */
@@ -178,6 +215,33 @@ class ZoomSyncModel {
         latencyPending = false
         startedNs = 0L
         shownCount = 0
+        stillDrift()
+    }
+
+    /** Differenza, adesso, tra ingrandimento vero e dichiarato. */
+    val drift: Double get() = synchronized(lock) { driftLog }
+    /** La stessa differenza per il fotogramma più recente: è lì che [drift] sta andando. */
+    val driftTarget: Double get() = synchronized(lock) { driftGoal }
+
+    /**
+     * Il fotogramma più recente, ripreso con lo zoom dichiarato [zoomLog], è davvero ingrandito [shift] in più (ln). Se
+     * all'inizio della corsa la differenza finale era già nota si aspetta di vedere un'immagine all'arrivo.
+     */
+    fun onMeasured(zoomLog: Double, shift: Double) = synchronized(lock) {
+        val r = ramp
+        if (driftExpected && r != null && abs(zoomLog - r.to) > 0.012) return@synchronized
+        driftExpected = false
+        driftGoal = shift
+    }
+
+    /** Tutto fermo: la scala vera riparte da quella dichiarata. Ritorna quanto togliere ai fotogrammi in memoria. */
+    fun settle(): Double = synchronized(lock) {
+        val d = driftLog
+        driftGoal -= d
+        driftFrom -= d
+        driftAim -= d
+        driftLog = 0.0
+        d
     }
 
     /** Zoom che l'utente deve vedere in questo istante (thread UI, a ogni passo di pinch e slider). */
@@ -189,6 +253,8 @@ class ZoomSyncModel {
                 // La conferma del punto di arrivo non interrompe la transizione in corso
                 if (abs(it.to - v) < 0.002) return
                 ramp = null
+                driftAim = driftLog
+                driftAimSpeed = 0.0
                 carryOver(v)
             }
             if (wantCount > 0) {
@@ -206,8 +272,11 @@ class ZoomSyncModel {
         }
     }
 
-    /** Transizione verso [zoom] in [seconds]: riparte da ciò che si vede adesso, alla velocità che c'è adesso. */
-    fun startRamp(zoom: Float, seconds: Double, nowNs: Long) {
+    /**
+     * Transizione verso [zoom] in [seconds]: riparte da ciò che si vede adesso, alla velocità che c'è adesso. [shift] =
+     * di quanto, le altre volte, l'immagine di arrivo era più ingrandita del dichiarato rispetto a questa (0 = non si sa).
+     */
+    fun startRamp(zoom: Float, seconds: Double, nowNs: Long, shift: Double = 0.0) {
         if (zoom <= 0f || seconds <= 0.0) return
         val target = ln(zoom.toDouble())
         synchronized(lock) {
@@ -228,6 +297,11 @@ class ZoomSyncModel {
             rampClock = 0.0
             rampRate = 1.0
             wideMissing = false
+            driftExpected = shift != 0.0
+            if (driftExpected) driftGoal = (driftGoal + shift).coerceIn(-MAX_DRIFT, MAX_DRIFT)
+            driftFrom = driftLog
+            driftAim = driftGoal
+            driftAimSpeed = 0.0
         }
     }
 
@@ -305,6 +379,9 @@ class ZoomSyncModel {
         if (cmdCount < 2 || frameCount < LENS_STEADY || frame != (frameCount - 1) % FRAME_RING) return
         for (k in 2..LENS_STEADY) if (frameLens[(frameCount - k) % FRAME_RING] != frameLens[frame]) return
         val actual = frameLog[frame]
+        // Conta solo il primo fotogramma con lo zoom nuovo: i successivi, uguali, arrivano sempre più tardi del comando
+        val previous = frameLog[(frameCount - 2) % FRAME_RING]
+        if (abs(previous - actual) < 0.002 || lensStarts.any { (it <= previous + 0.003) != (it <= actual + 0.003) }) return
         val oldest = max(1, cmdCount - CMD_RING + 1)
         var k = cmdCount - 1
         while (k >= oldest) {
@@ -313,7 +390,9 @@ class ZoomSyncModel {
             if (abs(cmdLog[i] - cmdLog[p]) > 0.004 && abs(cmdLog[i] - actual) < 0.004) {
                 val sample = (lastLatchedNs - cmdTs[i]).toDouble()
                 if (sample in 15_000_000.0..450_000_000.0) {
-                    latencyNs = (latencyNs + (sample - latencyNs) * 0.15).coerceIn(MIN_LATENCY_NS, MAX_LATENCY_NS)
+                    latencySamples++
+                    latencyNs = (latencyNs + (sample - latencyNs) * max(0.15, 1.0 / (latencySamples + 1)))
+                        .coerceIn(MIN_LATENCY_NS, MAX_LATENCY_NS)
                 }
                 return
             }
@@ -321,15 +400,29 @@ class ZoomSyncModel {
         }
     }
 
+    /** Ritardo della fotocamera misurato nelle aperture precedenti dell'app: si parte da lì. */
+    var usualLatencyNs: Long
+        get() = synchronized(lock) { if (latencySamples > 2) latencyNs.toLong() else 0L }
+        set(value) = synchronized(lock) {
+            if (value > 0L && latencySamples == 0) {
+                latencyNs = value.toDouble().coerceIn(MIN_LATENCY_NS, MAX_LATENCY_NS)
+                latencySamples = 2
+            }
+        }
+
     /**
      * Decide zoom e fotogramma per l'aggiornamento dello schermo [nowNs]. [ts] e [arrivedNs] descrivono i primi [count]
-     * fotogrammi disponibili in memoria video, in qualsiasi ordine.
+     * fotogrammi disponibili in memoria video, in qualsiasi ordine; [shift] = quanto ognuno è davvero più ingrandito
+     * (ln) di ciò che dichiara.
      */
-    fun plan(nowNs: Long, ts: LongArray, arrivedNs: LongArray, count: Int, out: Plan): Plan = synchronized(lock) {
+    fun plan(
+        nowNs: Long, ts: LongArray, arrivedNs: LongArray, count: Int, out: Plan, shift: DoubleArray? = null
+    ): Plan = synchronized(lock) {
         // Il tempo non torna mai indietro, anche se chi chiama alterna l'ora esatta e quella dell'ultimo aggiornamento
         val dt = if (lastVsyncNs == 0L) 0.0 else ((nowNs - lastVsyncNs) / 1e9).coerceIn(0.0, 0.050)
         lastVsyncNs = max(lastVsyncNs, nowNs)
         if (slotLog.size < count) slotLog = DoubleArray(count)
+        followDrift(dt)
 
         val patience = if (resultDelayNs > LATE_RESULTS_NS && ramp == null && nowNs - lastWantChangeNs > STEADY_NS) 0L else RESULT_WAIT_NS
         var newest = -1
@@ -337,7 +430,8 @@ class ZoomSyncModel {
         var last = -1
         for (i in 0 until count) {
             if (last < 0 || ts[i] > ts[last]) last = i
-            val v = if (ts[i] < lastShownTs) Double.NaN else resolve(ts[i], arrivedNs[i], nowNs, patience)
+            val v = if (ts[i] < lastShownTs) Double.NaN else
+                resolve(ts[i], arrivedNs[i], nowNs, patience) + (if (shift != null) shift[i] - driftLog else 0.0)
             slotLog[i] = v
             if (v.isNaN()) continue
             wall = min(wall, v)
@@ -379,8 +473,10 @@ class ZoomSyncModel {
         lastShownTs = ts[pick]
         lastScaleLog = max(0.0, shown - slotLog[pick])
         out.index = pick
-        out.shownLog = shown
-        out.frameLog = if (lastScaleLog < 0.0004) shown else slotLog[pick]
+        out.shownZoom = shown
+        out.frameZoom = slotLog[pick] - (if (shift != null) shift[pick] - driftLog else 0.0)
+        out.shownLog = shown + driftLog
+        out.frameLog = (if (lastScaleLog < 0.0004) shown else slotLog[pick]) + driftLog
         val r = ramp
         out.targetLog = r?.to ?: if (abs(residual) > 0.02) lastWant - biasLog else shown
         out.remainingS = if (r != null) max(0.02, r.seconds - rampClock) else if (abs(residual) > 0.02) 0.20 else 0.0
@@ -423,7 +519,32 @@ class ZoomSyncModel {
 
     /** True quando non serve più ridisegnare a ogni vsync. */
     fun isIdle(nowNs: Long): Boolean = synchronized(lock) {
-        ramp == null && residual == 0.0 && lastScaleLog < 0.0008 && !hasWaiting && nowNs - lastWantChangeNs > STEADY_NS
+        ramp == null && residual == 0.0 && lastScaleLog < 0.0008 + beyondTop() && !hasWaiting &&
+            abs(driftGoal - driftLog) < 0.0003 && nowNs - lastWantChangeNs > STEADY_NS
+    }
+
+    /** Quanto del valore richiesto supera ciò che la fotocamera sa fare: è solo ingrandimento. */
+    private fun beyondTop(): Double = if (lastWant.isNaN()) 0.0 else max(0.0, lastWant - topLog)
+
+    /** Avvicina [driftLog] al valore misurato: durante una corsa ci arriva insieme a lei, da fermo in un attimo. */
+    private fun followDrift(dt: Double) {
+        val r = ramp
+        if (r == null) driftExpected = false
+        if (dt > 0.0 && (driftAim != driftGoal || driftAimSpeed != 0.0)) {
+            // Molla senza rimbalzo: parte dalla velocità che c'è, arriva piano
+            val w = 5.2 / (if (r == null) DRIFT_S else DRIFT_RAMP_S)
+            val e = exp(-w * dt)
+            val a = driftAim - driftGoal
+            val k = driftAimSpeed + w * a
+            driftAim = driftGoal + (a + k * dt) * e
+            driftAimSpeed = (k - w * (a + k * dt)) * e
+            if (abs(driftAim - driftGoal) < 0.0002 && abs(driftAimSpeed) < 0.004) {
+                driftAim = driftGoal
+                driftAimSpeed = 0.0
+            }
+        }
+        driftLog = if (r == null) driftAim else
+            driftFrom + (driftAim - driftFrom) * ((r.at(rampClock) - r.from) / (r.to - r.from)).coerceIn(0.0, 1.0)
     }
 
     /** Di quanto i dati di un fotogramma arrivano dopo la sua immagine, in media (millisecondi). */
@@ -478,13 +599,15 @@ class ZoomSyncModel {
     /** Fa avanzare la transizione. Ritorna false se è finita proprio adesso. */
     private fun advanceRamp(r: ZoomRamp, dt: Double, wall: Double, count: Int, nowNs: Long): Boolean {
         val here = r.at(rampClock)
+        // Il campo più largo pronto, contato come sarà quando la differenza tra le lenti sarà assorbita
+        val widest = wall + driftLog - driftGoal
         var goal = 1.0
         if (r.zoomingIn) {
             var best = Double.NEGATIVE_INFINITY
             for (i in 0 until count) if (!slotLog[i].isNaN() && slotLog[i] <= here + FIT_TOLERANCE) best = max(best, slotLog[i])
             val upscale = here - best
             if (upscale > SOFT_UPSCALE) goal = (1.0 - (upscale - SOFT_UPSCALE) / UPSCALE_RANGE).coerceIn(0.25, 1.0)
-        } else if (wall > r.to + 0.004) {
+        } else if (widest > r.to + 0.004) {
             wideMissing = true
             val room = here - wall
             // Lo spazio che resta deve bastare finché arriva il campo più largo: un passo costante, invece di una corsa e
@@ -502,7 +625,7 @@ class ZoomSyncModel {
             else -> goal
         }
         var next = rampClock + dt * rampRate
-        if (!r.zoomingIn && wall > r.to + 0.004) {
+        if (!r.zoomingIn && widest > r.to + 0.004) {
             // Un passo può coprire al massimo una parte di ciò che resta: il muro si sfiora, non si urta
             var tries = 0
             while (r.at(next) < wall + (here - wall) * 0.55 && next > rampClock + 1e-6 && tries++ < 6) next = rampClock + (next - rampClock) * 0.5
@@ -558,7 +681,7 @@ class ZoomSyncModel {
         if (steady && isFrameZoomSteady()) {
             // A zoom fermo il mirino deve coincidere con la foto: riassorbe eventuali arrotondamenti dell'HAL
             val actual = frameLog[(frameCount - 1) % FRAME_RING]
-            biasLog += ((want - actual) - biasLog) * (1.0 - exp(-dt / BIAS_TAU_S))
+            biasLog += ((min(want, topLog) - actual) - biasLog) * (1.0 - exp(-dt / BIAS_TAU_S))
         } else if (abs(want - lastWant) > 1e-6) {
             biasLog *= exp(-dt / 0.08)
         }
@@ -595,6 +718,8 @@ class ZoomSyncModel {
         if (index >= 0) lastShownTs = max(lastShownTs, ts[index])
         out.shownLog = if (shown.isNaN()) 0.0 else shown
         out.frameLog = out.shownLog
+        out.shownZoom = out.shownLog
+        out.frameZoom = out.shownLog
         out.targetLog = out.shownLog
         out.remainingS = 0.0
         out.toTarget = false

@@ -253,6 +253,155 @@ class ZoomFluidityTest {
         }
     }
 
+    // ------------------------------------------------------------------ ingrandimento vero diverso dal dichiarato
+
+    /**
+     * Corsa da [a] a [b] su un telefono in cui i fotogrammi di arrivo sono davvero ingranditi [shift] in più (ln) del
+     * dichiarato. Ritorna l'ingrandimento vero sullo schermo, a ogni aggiornamento.
+     */
+    private fun trueZoom(a: Double, b: Double, shift: Double, expected: Double, arrives: Double): List<Double> {
+        val model = ZoomSyncModel()
+        fun ns(t: Double) = ((t + 1e6) * 1e6).toLong()
+        val plan = ZoomSyncModel.Plan()
+        val frames = ArrayList<Triple<Double, Double, Double>>() // ora, zoom dichiarato, differenza vera
+        val out = ArrayList<Double>()
+        model.onDesiredZoom(a.toFloat(), ns(-400.0))
+        var t = -400.0
+        var next = t
+        var started = false
+        while (t < 1200) {
+            if (t >= 0 && !started) {
+                started = true
+                model.startRamp(b.toFloat(), ZoomRamp.secondsFor(ln(a), ln(b)), ns(t), expected)
+            }
+            if (t >= next) {
+                next += 33.3
+                val there = t >= arrives
+                val f = Triple(t - 60, ln(if (there) b else a), if (there) shift else 0.0)
+                frames.add(f)
+                model.onFrameResult(ns(f.first), exp(f.second).toFloat(), "unica", ns(t))
+                model.onMeasured(f.second, f.third)
+            }
+            val ring = frames.takeLast(6)
+            model.plan(
+                ns(t), LongArray(ring.size) { ns(ring[it].first) }, LongArray(ring.size) { ns(ring[it].first + 60) }, ring.size, plan,
+                DoubleArray(ring.size) { ring[it].third }
+            )
+            if (t >= -20) {
+                out.add(plan.shownLog)
+                assertTrue("mai bordi neri", plan.frameLog <= plan.shownLog + 0.002)
+            }
+            t += 1000.0 / 60
+        }
+        assertEquals("a riposo si vede l'immagine così com'è", plan.frameLog, plan.shownLog, 0.0006)
+        assertEquals(ln(b) + shift, plan.shownLog, 0.001)
+        assertTrue(model.isIdle(ns(t)))
+        return out
+    }
+
+    @Test
+    fun `lo zoom arriva dritto sull'immagine vera anche se il telefono ne dichiara un'altra`() {
+        for ((a, b, shift) in listOf(Triple(0.5, 1.0, -0.08), Triple(1.0, 0.5, 0.08), Triple(1.0, 2.0, 0.087), Triple(2.0, 5.0, -0.10), Triple(5.0, 2.0, 0.10))) {
+            // Già visto altre volte: un movimento solo, senza tornare indietro
+            val steps = trueZoom(a, b, shift, shift, 230.0).zipWithNext { p, q -> (q - p) / ln(2.0) * (if (b > a) 1 else -1) }
+            assertTrue("$a > $b torna indietro di ${steps.min()}", steps.min() > -0.002)
+            assertTrue("$a > $b strappo ${steps.zipWithNext { p, q -> abs(q - p) }.max()}", steps.zipWithNext { p, q -> abs(q - p) }.max() < 0.055)
+            // La prima volta, anche se l'immagine arriva a corsa finita: nessun salto
+            val first = trueZoom(a, b, shift, 0.0, 420.0).zipWithNext { p, q -> abs(q - p) / ln(2.0) }
+            assertTrue("$a > $b la prima volta: passo ${first.max()}", first.max() < 0.13)
+        }
+    }
+
+    @Test
+    fun `il ritardo della fotocamera si misura solo dal primo fotogramma con lo zoom nuovo`() {
+        // Contando anche i fotogrammi dopo, uguali al primo, risultava sempre il massimo e la fotocamera correva avanti
+        val model = ZoomSyncModel()
+        fun ns(t: Double) = ((t + 1e6) * 1e6).toLong()
+        val commands = arrayListOf(-1e9 to 1.0)
+        var next = 0.0
+        var t = 0.0
+        while (t < 16_000) {
+            val k = (t / 1000).toInt()
+            val zoom = if (k % 2 == 0) 1.0 else 1.0 + 2.0 * ((t % 1000) / 300).coerceAtMost(1.0)
+            if (zoom != commands.last().second && t - commands.last().first >= 16) {
+                commands.add(t to zoom)
+                model.onCameraCommand(zoom.toFloat(), ns(t))
+            }
+            if (t >= next) {
+                next += 33.3
+                val seen = commands.last { it.first <= t - 230 }.second
+                model.onFrameResult(ns(t - 80), seen.toFloat(), "unica", ns(t))
+                model.onFrameLatched(ns(t - 80), ns(t))
+            }
+            t += 1
+        }
+        assertEquals(245.0, model.latencyMs().toDouble(), 25.0)
+        assertTrue(model.usualLatencyNs in 210_000_000L..280_000_000L)
+    }
+
+    @Test
+    fun `oltre lo zoom massimo della fotocamera l'immagine si ingrandisce soltanto`() {
+        val model = ZoomSyncModel()
+        model.topLog = ln(30.0)
+        fun ns(t: Double) = ((t + 1e6) * 1e6).toLong()
+        val plan = ZoomSyncModel.Plan()
+        val ring = ArrayList<Double>()
+        var before = Double.NaN
+        var t = 0.0
+        while (t < 2500) {
+            // Il dito va da 20x a 80x in mezzo secondo e si ferma
+            val want = 20.0 * exp(ln(4.0) * (t / 500).coerceIn(0.0, 1.0))
+            model.onDesiredZoom(want.toFloat(), ns(t))
+            if (ring.isEmpty() || t - ring.last() > 33) {
+                ring.add(t)
+                val w = 20.0 * exp(ln(4.0) * ((t - 200) / 500).coerceIn(0.0, 1.0))
+                model.onFrameResult(ns(t), w.coerceAtMost(30.0).toFloat(), "unica", ns(t))
+            }
+            val r = ring.takeLast(6)
+            model.plan(ns(t), LongArray(r.size) { ns(r[it]) }, LongArray(r.size) { ns(r[it]) }, r.size, plan)
+            if (!before.isNaN()) assertTrue("passo ${plan.shownZoom - before} a $t", abs(plan.shownZoom - before) < 0.09)
+            before = plan.shownZoom
+            t += 1000.0 / 60
+        }
+        assertEquals(80.0, exp(plan.shownLog), 0.5)
+        assertEquals(30.0, exp(plan.frameLog), 0.1)
+        assertTrue("fermo: non serve ridisegnare di continuo", model.isIdle(ns(t)))
+    }
+
+    // ------------------------------------------------------------------ movimenti del telefono
+
+    /** Telefono dritto che guarda verso l'orizzonte, girato a destra di [yaw] e in su di [pitch] (radianti). */
+    private fun turn(yaw: Double, pitch: Double): FloatArray {
+        val look = doubleArrayOf(kotlin.math.sin(yaw) * cos(pitch), cos(yaw) * cos(pitch), kotlin.math.sin(pitch))
+        val right = doubleArrayOf(cos(yaw), -kotlin.math.sin(yaw), 0.0)
+        val up = doubleArrayOf(
+            right[1] * look[2] - right[2] * look[1], right[2] * look[0] - right[0] * look[2], right[0] * look[1] - right[1] * look[0]
+        )
+        // Colonne = assi del telefono (destra, su, verso chi guarda) nel mondo
+        return FloatArray(9) { i -> (if (i % 3 == 0) right[i / 3] else if (i % 3 == 1) up[i / 3] else -look[i / 3]).toFloat() }
+    }
+
+    @Test
+    fun `girando il telefono la scena si sposta dalla parte opposta`() {
+        val out = DoubleArray(2)
+        val angle = 0.05
+        // Sensore girato di 90 gradi: a destra nel fotogramma c'è il basso del telefono, in basso la sua sinistra
+        val back = MotionTrack().apply { setField(1.44f, 1.08f, 90) }
+        for (i in 0..10) back.add(1_000_000_000L + i * 20_000_000L, turn(angle * i / 10, 0.0))
+        assertTrue(back.moved(1_000_000_000L, 1_200_000_000L, out))
+        assertEquals(0.0, out[0], 1e-3)
+        assertEquals("a destra: la scena va a sinistra, cioè in basso nel fotogramma", kotlin.math.tan(angle) / 1.08, out[1], 1e-3)
+        val raised = MotionTrack().apply { setField(1.44f, 1.08f, 90) }
+        for (i in 0..10) raised.add(1_000_000_000L + i * 20_000_000L, turn(0.0, angle * i / 10))
+        assertTrue(raised.moved(1_000_000_000L, 1_200_000_000L, out))
+        assertEquals("in su: la scena scende, cioè va a destra nel fotogramma", kotlin.math.tan(angle) / 1.44, out[0], 1e-3)
+        assertEquals(0.0, out[1], 1e-3)
+        // A metà strada, tra una lettura del sensore e l'altra
+        assertTrue(raised.moved(1_000_000_000L, 1_110_000_000L, out))
+        assertEquals(kotlin.math.tan(angle * 0.55) / 1.44, out[0], 1e-3)
+        assertFalse("orari di un altro orologio", raised.moved(5_000_000_000L, 5_100_000_000L, out))
+    }
+
     // ------------------------------------------------------------------ curva
 
     @Test
@@ -321,6 +470,22 @@ class ZoomFluidityTest {
     }
 
     @Test
+    fun `si scopre quando una lente ingrandisce più o meno del dichiarato`() {
+        // Sul Pixel 11 Pro XL il quadro a 1x e a 5x è più largo dell'8-9% rispetto a quello che dovrebbe essere
+        val a = LensAligner(144, 108)
+        val wide = picture(a.canvasW, a.canvasH, 0.0, 0.0, 1.0, ::texture)
+        for (scale in listOf(0.88, 0.92, 1.0, 1.06, 1.11)) for ((dx, dy) in listOf(0.0 to 0.0, 3.0 to -2.0, -15.0 to 9.0)) {
+            val narrow = picture(144, 108, 0.0, 0.0, 0.8) { x, y -> texture(x * scale + dx, y * scale + dy) }
+            val m = a.match(narrow, wide)
+            assertTrue("scala $scale spostamento $dx $dy: punteggio ${m.score}", m.found)
+            assertEquals("scala", scale, m.scale.toDouble(), 0.006)
+            assertEquals("spostamento", dx / 144, m.shiftX.toDouble(), 0.008)
+            assertEquals("spostamento", dy / 108, m.shiftY.toDouble(), 0.008)
+            assertTrue("sicuro della misura: ${m.scaleError}", m.scaleError < 0.012f)
+        }
+    }
+
+    @Test
     fun `davanti a un muro bianco non si inventa uno spostamento`() {
         val a = LensAligner(144, 192)
         val m = a.match(picture(144, 192, 0.0, 0.0, 1.0) { _, _ -> 180.0 }, picture(a.canvasW, a.canvasH, 0.0, 0.0, 1.0) { _, _ -> 180.0 })
@@ -335,7 +500,7 @@ class ZoomFluidityTest {
         val zoom = ln(5.0)
         // La lente nuova vede tutto spostato del 25% dello schermo e più scuro del 20%
         val move = 0.25 / 5
-        bridge.begin(1_000_000_000L, 0.0, 0.0, move, 0.0, 0.01, floatArrayOf(1.25f, 1.25f, 1.25f), zoom, wider = false)
+        bridge.begin(1_000_000_000L, 0.0, 0.0, move, 0.0, floatArrayOf(1.25f, 1.25f, 1.25f), zoom, LensBridge.FADE_S)
         assertEquals("parte esattamente dov'era", move, bridge.offsetX, 1e-9)
         assertEquals(1f, bridge.oldAlpha, 0f)
         assertEquals(1.25f, bridge.gain[1], 0.001f)
@@ -399,7 +564,26 @@ class ZoomFluidityTest {
             assertEquals(0.014, through[1], 1e-6)
             assertNull(m.expected("uw/2.2", "frontale"))
         }
-        LensMemory().restore("robaccia|m;x|z;;|m;a>b;NaN?;1")
+        LensMemory().restore("robaccia|m;x|z;;|m;a>b;NaN?;1|s;x|s;1.0>2.0;ciao|l;x")
+    }
+
+    @Test
+    fun `di quanto il dichiarato sbaglia si ricorda per ogni coppia di zoom`() {
+        val memory = LensMemory()
+        assertEquals("mai visto", 0.0, memory.scale(ln(0.5), ln(1.0)), 0.0)
+        repeat(5) { memory.learnScale(ln(0.5), ln(1.0), -0.08) }
+        memory.learnScale(ln(1.0), ln(2.0), 0.9) // assurdo: si ignora
+        memory.latencyNs = 230_000_000L
+        val restored = LensMemory().apply { restore(memory.save()) }
+        for (m in listOf(memory, restored)) {
+            assertEquals(-0.08, m.scale(ln(0.5), ln(1.0)), 1e-6)
+            assertEquals("al ritorno è il contrario", 0.08, m.scale(ln(1.0), ln(0.5)), 1e-6)
+            assertEquals(0.0, m.scale(ln(1.0), ln(2.0)), 0.0)
+            assertEquals(230_000_000L, m.latencyNs)
+        }
+        val pixel = LensMemory().apply { restore(LensMemory.measuredOn("Pixel 11 Pro XL")) }
+        assertTrue(pixel.scale(ln(0.5), ln(1.0)) < -0.05)
+        assertEquals("", LensMemory.measuredOn("Pixel 10"))
     }
 
     // ------------------------------------------------------------------ appunti per la Diagnostica
