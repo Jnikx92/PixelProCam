@@ -115,6 +115,8 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
             compositor.compared, compositor.unclear, compositor.readNs / 1e6, compositor.longestReadNs / 1e6,
             synchronized(compositor.declared) { compositor.declared.joinToString(" ").ifEmpty { "nessuna" } }
         )
+    /** Che cosa si vede adesso. Solo dal thread di [executor]. */
+    fun describe(): String = compositor.describe()
     /** Movimenti del telefono: servono alla miniatura quando le immagini non bastano. */
     val motion: MotionTrack get() = compositor.motion
     /** Si può arrivare oltre 15x: le immagini ampie si mettono da parte per la miniatura. */

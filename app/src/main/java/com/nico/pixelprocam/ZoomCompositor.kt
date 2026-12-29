@@ -50,6 +50,7 @@ class ZoomCompositor(
         private const val MOVE_JUMP_CROSSING = 0.012
         private const val TONE_JUMP_CROSSING = 0.05
         private const val SCALE_NOISE = 0.0015
+        private const val SURE_SCALE = 0.012f
         private const val MAX_SHIFT_STEP = 0.18
         // Ogni quanto, con la miniatura sullo schermo, si ricontrolla dove si è rispetto all'immagine ampia
         private const val ANCHOR_NS = 450_000_000L
@@ -829,13 +830,16 @@ class ZoomCompositor(
         fresh.follow(old)
         fresh.placed = true
         compared++
+        val scaleIsKnown = m != null && m.found && m.scaleError < SURE_SCALE
+        // Con una misura mancante non si può dire di quanto il dichiarato sbagliava: meglio tenersi ciò che si sapeva
+        if (!scaleIsKnown) trip = null
         val otherLens = fresh.lens != null && old.lens != null && fresh.lens != old.lens
         val crossedNow = zoneOf(fresh.zoom) != zoneOf(old.zoom)
         var changed = otherLens
         if (m != null && m.found) {
             val sign = if (c.narrowIsFresh) -1.0 else 1.0
             val unit = exp(-c.windowLog) * sign
-            var step = if (m.scaleError < 0.012f) (ln(m.scale.toDouble()) * sign).coerceIn(-MAX_SHIFT_STEP, MAX_SHIFT_STEP) else 0.0
+            var step = if (scaleIsKnown) (ln(m.scale.toDouble()) * sign).coerceIn(-MAX_SHIFT_STEP, MAX_SHIFT_STEP) else 0.0
             if (abs(step) < SCALE_NOISE) step = 0.0
             val moveX = m.shiftX * unit
             val moveY = m.shiftY * unit
@@ -855,7 +859,7 @@ class ZoomCompositor(
             if (changed) {
                 enter(fresh)
                 lensAligned++
-                if (old.label != fresh.label) memory.learn(old.label, fresh.label, moveX, moveY, System.nanoTime())
+                if (old.label != fresh.label && m.whole) memory.learn(old.label, fresh.label, moveX, moveY, System.nanoTime())
                 onCrossing(
                     "%.1fx scala %+.1f%% spostata %+.0f%% %+.0f%% luce %+.0f%% (%.2f)".format(
                         java.util.Locale.US, exp(fresh.zoom), (exp(step) - 1) * 100, moveX * exp(c.windowLog) * 100,
@@ -967,9 +971,9 @@ class ZoomCompositor(
     /** Riassunto di ciò che si vede adesso, per diagnostica e prove. */
     fun describe(): String {
         val s = look.slot ?: return "niente"
-        return "${s.label} vista ${s.view} ripresa a %.2fx (vera %.2fx), ingrandita %.2f volte, spostata %.1f%% %.1f%%%s".format(
+        return "${s.label} vista ${s.view} ripresa a %.2fx (vera %.2fx), ingrandita %.2f volte, spostata %.1f%% %.1f%%, luce %.2f, scala %+.3f verso %+.3f%s".format(
             java.util.Locale.US, exp(plan.frameZoom), exp(plan.frameLog), 1f / look.nowMap[2],
-            look.x * exp(look.shownLog) * 100, look.y * exp(look.shownLog) * 100,
+            look.x * exp(look.shownLog) * 100, look.y * exp(look.shownLog) * 100, look.nowGain[1], model.drift, model.driftTarget,
             if (bridge.oldValid) ", passaggio %.0f%%".format(java.util.Locale.US, bridge.oldAlpha * 100) else ""
         )
     }

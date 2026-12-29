@@ -486,6 +486,29 @@ class ZoomFluidityTest {
     }
 
     @Test
+    fun `con un bordo solo si misura attraverso il bordo e non si inventa niente lungo di esso`() {
+        // Un tetto contro il cielo, lo stipite di una porta: spostarsi lungo il bordo non cambia l'immagine
+        val a = LensAligner(144, 108)
+        val grain = java.util.Random(4)
+        fun edge(w: Int, h: Int, dx: Double, dy: Double, slope: Double) = picture(w, h, dx, dy, 1.0) { x, y ->
+            val d = (y - slope * x) / kotlin.math.sqrt(1 + slope * slope)
+            90 + 70 / (1 + exp(d * 1.6)) + grain.nextGaussian() * 1.5
+        }
+        for (slope in listOf(0.0, 0.4)) for ((dx, dy) in listOf(0.0 to 0.0, 4.0 to 3.0, 17.0 to -11.0)) {
+            val m = a.match(edge(144, 108, dx, dy, slope), edge(a.canvasW, a.canvasH, 0.0, 0.0, slope))
+            val n = kotlin.math.sqrt(1 + slope * slope)
+            val x = m.shiftX * 144.0
+            val y = m.shiftY * 108.0
+            val name = "pendenza $slope, spostamento $dx $dy: trovato $x $y"
+            assertTrue(name, m.found)
+            assertFalse(name, m.whole)
+            assertEquals("$name, attraverso il bordo", (dy - slope * dx) / n, (y - slope * x) / n, 0.8)
+            assertEquals("$name, lungo il bordo", 0.0, (x + slope * y) / n, 0.8)
+            assertTrue("$name: l'ingrandimento da qui non si vede (${m.scaleError})", m.scaleError > 0.012f || abs(m.scale - 1f) < 0.004f)
+        }
+    }
+
+    @Test
     fun `davanti a un muro bianco non si inventa uno spostamento`() {
         val a = LensAligner(144, 192)
         val m = a.match(picture(144, 192, 0.0, 0.0, 1.0) { _, _ -> 180.0 }, picture(a.canvasW, a.canvasH, 0.0, 0.0, 1.0) { _, _ -> 180.0 })

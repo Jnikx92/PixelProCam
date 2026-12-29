@@ -1,10 +1,13 @@
 package com.nico.pixelprocam
 
 import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
@@ -17,6 +20,9 @@ import kotlin.math.sqrt
  *
  * Prima si prova da vicino (due fotogrammi di fila quasi sempre combaciano già), poi si cerca lontano e a ingrandimenti
  * diversi su immagini piccolissime, infine si rifinisce fino a una frazione di pixel.
+ *
+ * Se la scena ha un bordo solo (un tetto contro il cielo, lo stipite di una porta) si può dire di quanto si è spostata
+ * attraverso il bordo, non lungo di esso: ciò che non si vede si lascia a zero, invece di inventarlo.
  */
 class LensAligner(val windowW: Int, val windowH: Int) {
 
@@ -33,6 +39,11 @@ class LensAligner(val windowW: Int, val windowH: Int) {
         private const val MIN_OVERLAP = 0.40f
         private const val MIN_TEXTURE = 1.1f
         private const val EASY = 0.93f
+        // Quanto può essere incerta una misura, in frazioni della finestra, prima di considerarla inventata
+        private const val DOUBT = 0.008f
+        private const val SPREAD = 0.11
+        /** A parità di somiglianza (righe ripetute) vince lo spostamento più piccolo. */
+        private const val DISTANCE_COST = 0.02f
     }
 
     /**
@@ -48,6 +59,8 @@ class LensAligner(val windowW: Int, val windowH: Int) {
         val second: Float,
         /** Errore probabile dell'ingrandimento: sopra l'1% la scena non basta per misurarlo. */
         val scaleError: Float,
+        /** False se lungo una direzione la scena è sempre uguale: lì lo spostamento non si conosce, ed è lasciato a zero. */
+        val whole: Boolean,
         /** Luminosità media rosso, verde, blu della zona in comune: finestra stretta e immagine ampia. */
         val narrowRgb: FloatArray,
         val wideRgb: FloatArray
@@ -73,8 +86,13 @@ class LensAligner(val windowW: Int, val windowH: Int) {
     private var templateW = 0
     private var templateH = 0
 
-    /** Posizione cercata: spostamento in pixel della finestra intera e ingrandimento in logaritmo. */
-    private class Pose(var x: Float = 0f, var y: Float = 0f, var s: Float = 0f, var score: Float = -2f, var error: Float = 1f)
+    /**
+     * Posizione cercata: spostamento in pixel della finestra intera e ingrandimento in logaritmo. [score] = somiglianza;
+     * [seen] = in quante direzioni la scena permette di misurare lo spostamento (0, 1 o 2).
+     */
+    private class Pose(
+        var x: Float = 0f, var y: Float = 0f, var s: Float = 0f, var score: Float = -2f, var error: Float = 1f, var seen: Int = 0
+    )
 
     /**
      * Miniature RGBA. Nell'immagine ampia alfa = 0 vuol dire "fuori da ciò che la lente vede". [far] = le due immagini
@@ -102,7 +120,7 @@ class LensAligner(val windowW: Int, val windowH: Int) {
             detail(wideLow, 3)
             val tries = search(if (far) FAR_SHIFT else NEAR_SHIFT)
             for (p in tries) polish(p)
-            tries.sortByDescending { it.score }
+            tries.sortByDescending { it.score - DISTANCE_COST * max(abs(it.x) / windowW, abs(it.y) / windowH) }
             val top = tries.firstOrNull()
             if (top != null && top.score > best.score + 0.004f) {
                 second = max(second, if (apart(top, best)) best.score else -2f)
@@ -118,10 +136,10 @@ class LensAligner(val windowW: Int, val windowH: Int) {
         val sx = best.x / windowW
         val sy = best.y / windowH
         val distant = max(abs(sx), abs(sy)) > 0.20f
-        val found = texture >= MIN_TEXTURE && best.score >= (if (distant) 0.70f else 0.62f) &&
+        val found = texture >= MIN_TEXTURE && best.seen > 0 && best.score >= (if (distant) 0.70f else 0.62f) &&
             (easy || best.score - second >= (if (distant) 0.07f else 0.04f))
         return Match(
-            found, sx, sy, if (found) exp(best.s) else 1f, best.score, second, best.error, narrowRgb, wideRgb
+            found, sx, sy, if (found) exp(best.s) else 1f, best.score, second, best.error, best.seen == 2, narrowRgb, wideRgb
         )
     }
 
@@ -202,7 +220,58 @@ class LensAligner(val windowW: Int, val windowH: Int) {
     private fun polish(p: Pose) {
         descend(narrowMid, wideMid, MID.toFloat(), 1, 7, p)
         descend(narrow, wide, 1f, 2, 5, p)
+        if (p.score >= EASY && !scaleIsSeen()) {
+            // Le immagini combaciano, ma ingrandimento e spostamento non si distinguono: tutto si spiega con lo spostamento
+            p.s = 0f
+            descend(narrowMid, wideMid, MID.toFloat(), 1, 5, p, scaling = false)
+            descend(narrow, wide, 1f, 2, 5, p, scaling = false)
+            p.error = 1f
+        }
+        if (p.score > -1f) keepSeen(p)
         if (abs(p.s) > MAX_SCALE_LOG || abs(p.x) > windowW * 0.5f || abs(p.y) > windowH * 0.5f) p.score = -2f
+    }
+
+    /**
+     * Quanto dettaglio c'è, in comune alle due immagini, per misurare spostamento x, y e ingrandimento: xx, xy, yy, xs, ys,
+     * ss. Si moltiplicano le pendenze dell'una per quelle dell'altra: la grana, diversa in ogni immagine, si annulla.
+     */
+    private val grip = DoubleArray(6)
+    /** Sotto questo valore una direzione non si misura. */
+    private var gripFloor = 0.0
+
+    /** True se l'ingrandimento si misura per conto suo, tolto ciò che si spiega con uno spostamento. */
+    private fun scaleIsSeen(): Boolean {
+        val floor = gripFloor
+        if (grip[5] < floor) return false
+        // Direzioni in cui lo spostamento si misura: autovettori della parte x, y
+        val (big, small, c, s) = axes()
+        var rest = grip[5]
+        val alongBig = grip[3] * c + grip[4] * s
+        val alongSmall = -grip[3] * s + grip[4] * c
+        if (big > floor) rest -= alongBig * alongBig / big
+        if (small > floor) rest -= alongSmall * alongSmall / small
+        // Un bordo solo ha un minimo di larghezza, e pare misurare qualcosa: servono dettagli distanti tra loro
+        return rest > floor && rest > SPREAD * (grip[0] + grip[2])
+    }
+
+    /** Toglie dallo spostamento la parte lungo una direzione in cui la scena non cambia. */
+    private fun keepSeen(p: Pose) {
+        val (big, small, c, s) = axes()
+        val a = if (big > gripFloor) p.x * c + p.y * s else 0.0
+        val b = if (small > gripFloor) -p.x * s + p.y * c else 0.0
+        p.seen = (if (big > gripFloor) 1 else 0) + (if (small > gripFloor) 1 else 0)
+        if (p.seen == 2) return
+        p.x = (a * c - b * s).toFloat()
+        p.y = (a * s + b * c).toFloat()
+    }
+
+    /** Dettaglio nella direzione che ne ha di più e in quella che ne ha di meno; coseno e seno della prima. */
+    private fun axes(): DoubleArray {
+        val mean = (grip[0] + grip[2]) / 2
+        val half = (grip[0] - grip[2]) / 2
+        val r = sqrt(half * half + grip[1] * grip[1])
+        val angle = if (r < 1e-9) 0.0 else 0.5 * atan2(grip[1], half)
+        return doubleArrayOf(mean + r, mean - r, cos(angle), sin(angle))
     }
 
     // Accumulatori della rifinitura: 5 incognite = spostamento x, y, ingrandimento, contrasto, luminosità
@@ -215,7 +284,7 @@ class LensAligner(val windowW: Int, val windowH: Int) {
      * Gauss-Newton: cerca spostamento, ingrandimento, contrasto e luminosità per cui la finestra stretta coincide con
      * l'immagine ampia. I punti che non tornano (oggetti in movimento, riflessi) contano poco.
      */
-    private fun descend(a: Plane, b: Plane, unit: Float, step: Int, rounds: Int, p: Pose) {
+    private fun descend(a: Plane, b: Plane, unit: Float, step: Int, rounds: Int, p: Pose, scaling: Boolean = true) {
         var tx = p.x / unit
         var ty = p.y / unit
         var s = p.s
@@ -226,8 +295,12 @@ class LensAligner(val windowW: Int, val windowH: Int) {
         val cy = (a.h - 1) / 2f
         val dx = (b.w - 1) / 2f
         val dy = (b.h - 1) / 2f
+        val arm = a.w / 4f
         for (round in 0..rounds) {
             val last = round == rounds
+            if (last) grip.fill(0.0)
+            // Il giudizio finale guarda ogni punto: un bordo netto è largo un punto solo
+            val stride = if (last) 1 else step
             h.fill(0.0)
             g.fill(0.0)
             val k = exp(s)
@@ -275,12 +348,26 @@ class LensAligner(val windowW: Int, val windowH: Int) {
                             sbb += weight * w * w
                             sab += weight * m * w
                             se += weight
-                            if (!last) {
-                                val gu = (right - left).toDouble()
-                                val gv = ((c01 - c00) + ((c11 - c10) - (c01 - c00)) * fu).toDouble()
+                            val gu = (right - left).toDouble()
+                            val gv = ((c01 - c00) + ((c11 - c10) - (c01 - c00)) * fu).toDouble()
+                            if (last) {
+                                if (x > 0 && y > 0 && x < a.w - 1 && y < a.h - 1) {
+                                    val i = y * a.w + x
+                                    val au = (a.d[i + 1] - a.d[i - 1]) * 0.5 * gain / k
+                                    val av = (a.d[i + a.w] - a.d[i - a.w]) * 0.5 * gain / k
+                                    val bs = (gu * nx + gv * ny) * k / arm
+                                    val az = (au * nx + av * ny) * k / arm
+                                    grip[0] += weight * gu * au
+                                    grip[1] += weight * (gu * av + gv * au) * 0.5
+                                    grip[2] += weight * gv * av
+                                    grip[3] += weight * (gu * az + bs * au) * 0.5
+                                    grip[4] += weight * (gv * az + bs * av) * 0.5
+                                    grip[5] += weight * bs * az
+                                }
+                            } else {
                                 j[0] = gu
                                 j[1] = gv
-                                j[2] = (gu * nx + gv * ny) * k
+                                j[2] = if (scaling) (gu * nx + gv * ny) * k else 0.0
                                 j[3] = -m
                                 j[4] = -1.0
                                 for (r1 in 0..4) {
@@ -291,9 +378,9 @@ class LensAligner(val windowW: Int, val windowH: Int) {
                             }
                         }
                     }
-                    x += step
+                    x += stride
                 }
-                y += step
+                y += stride
             }
             if (n < seen * MIN_OVERLAP) {
                 p.score = -2f
@@ -303,6 +390,9 @@ class LensAligner(val windowW: Int, val windowH: Int) {
                 val va = saa - sa * sa / se
                 val vb = sbb - sb * sb / se
                 p.score = if (va < se * 0.4 || vb < se * 0.4) -1.2f else ((sab - sa * sb / se) / sqrt(va * vb)).toFloat()
+                // Grana e differenze tra le due immagini: sotto un certo dettaglio la misura è un caso
+                val noise = 1.25 * off / n
+                gripFloor = noise * noise * (3 * sqrt(n.toDouble()) + 9 / (DOUBT * a.w).let { it * it })
                 break
             }
             // All'inizio tutti i punti contano: contrasto e luminosità non si conoscono ancora

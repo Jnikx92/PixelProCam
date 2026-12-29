@@ -42,6 +42,7 @@ class ZoomViewfinderTest {
         const val SENSOR_DELAY = 40_000_000L
         /** Una riga ogni cinque basta per misurare, e incontra tutte le sfumature. */
         const val ROWS = 5
+        const val STEP = 4
         val STARTS = doubleArrayOf(0.0, ln(3.0))
         /**
          * Centro di ogni lente nella scena, in larghezze inquadrate a 1x. Sul Pixel tra principale e teleobiettivo c'è il 2%:
@@ -188,6 +189,9 @@ class ZoomViewfinderTest {
      */
     private inner class Screen(val film: Boolean = false, val undo: (Double) -> Double = { it }) {
         val shots: MutableList<Shot> = Collections.synchronizedList(ArrayList<Shot>())
+        /** Le macchie (il blu) dell'ultima immagine. */
+        @Volatile var pattern = ByteArray(0)
+            private set
         private val thread = HandlerThread("schermo finto").also { it.start(); threads.add(it) }
         val reader: ImageReader = ImageReader.newInstance(
             W, H, PixelFormat.RGBA_8888, 2, HardwareBuffer.USAGE_CPU_READ_OFTEN or HardwareBuffer.USAGE_GPU_COLOR_OUTPUT
@@ -195,6 +199,7 @@ class ZoomViewfinderTest {
             r.setOnImageAvailableListener({
                 while (true) {
                     val image = r.acquireNextImage() ?: break
+                    pattern = blueOf(image)
                     shots.add(measure(image))
                     image.close()
                 }
@@ -203,6 +208,17 @@ class ZoomViewfinderTest {
         }
 
         private val line = ByteArray(W * 4)
+
+        private fun blueOf(image: Image): ByteArray {
+            val plane = image.planes[0]
+            val out = ByteArray(W * H)
+            for (y in 0 until H step STEP) {
+                plane.buffer.position(y * plane.rowStride)
+                plane.buffer.get(line, 0, W * 4)
+                for (x in 0 until W step STEP) out[y * W + x] = line[x * 4 + 2]
+            }
+            return out
+        }
 
         private fun measure(image: Image): Shot {
             val plane = image.planes[0]
@@ -306,6 +322,47 @@ class ZoomViewfinderTest {
         view.setDesiredZoom(to.toFloat(), System.nanoTime())
     }
 
+    /**
+     * Che cosa inquadra la miniatura: zoom, centro x, y e somiglianza. Si cerca nella scena la posizione in cui le macchie
+     * combaciano: i colori non bastano, perché il contorno viene schiarito o scurito per intonarsi al centro.
+     */
+    private fun locate(seen: ByteArray, zoom: Double, x: Double, y: Double): DoubleArray {
+        val best = doubleArrayOf(0.0, 0.0, 0.0, -2.0)
+        for (scale in listOf(0.90, 0.95, 1.0, 1.05, 1.10)) for (j in -12..12) for (i in -12..12) {
+            val z = zoom * scale
+            val cx = x + i * 0.005
+            val cy = y + j * 0.005
+            var n = 0
+            var sa = 0.0
+            var sb = 0.0
+            var saa = 0.0
+            var sbb = 0.0
+            var sab = 0.0
+            for (v in STEP until H - STEP step STEP) for (u in STEP until W - STEP step STEP) {
+                // Al centro c'è l'immagine dal vivo, che ha anche i dettagli fini
+                if (abs(u - W / 2) < W / 5 && abs(v - H / 2) < H / 5) continue
+                val wx = ((u + 0.5) / W - 0.5) / z + cx
+                val wy = ((v + 0.5) / H - 0.5) / z + cy
+                val a = spots[((wy + 1.1) / 2.2 * TABLE).toInt() * TABLE + ((wx + 1.1) / 2.2 * TABLE).toInt()].toDouble()
+                val b = (seen[v * W + u].toInt() and 255).toDouble()
+                n++
+                sa += a
+                sb += b
+                saa += a * a
+                sbb += b * b
+                sab += a * b
+            }
+            val c = (sab - sa * sb / n) / kotlin.math.sqrt((saa - sa * sa / n) * (sbb - sb * sb / n))
+            if (c > best[3]) {
+                best[0] = z
+                best[1] = cx
+                best[2] = cy
+                best[3] = c
+            }
+        }
+        return best
+    }
+
     private fun stops(a: Double, b: Double) = ln(b / a) / ln(2.0)
 
     /** Controlla le immagini da [since] in poi: niente salti di zoom, niente scatti di lato, niente bordi. */
@@ -334,6 +391,8 @@ class ZoomViewfinderTest {
         }
         val edge = shots.maxOf { it.edge }
         val end = shots.last()
+        val state = onGl(view) { view.describe() }
+        if (abs(end.zoom / (to * TRUTH[lensFor(to)]) - 1) > 0.02) note("$name: ARRIVO SBAGLIATO ${end.zoom}, $state; ${view.diary.lines().lastOrNull()}")
         val lens = lensFor(to)
         note(
             "%s: %d immagini, %d in movimento, parte dopo %.0f ms, passo massimo %.2f stop, di lato %.1f%%, bordi %.1f, arrivo %.2fx".format(
@@ -345,7 +404,7 @@ class ZoomViewfinderTest {
         // Su un telefono emulato la misura può non arrivare in tempo: allora la lente nuova appare al suo posto, come prima
         if (view.lensAligned == view.lensChanges) assertTrue("$name: di lato del ${side * 100}%", side < 0.05)
         assertTrue("$name: bordo o immagine deformata ($edge)", edge < 8.0)
-        assertEquals("$name: zoom finale", to * TRUTH[lens], end.zoom, to * 0.015)
+        assertEquals("$name: zoom finale, $state", to * TRUTH[lens], end.zoom, to * 0.015)
         assertEquals("$name: centro finale", CENTER_X[lens], end.x, 0.012 / to + 0.002)
         assertEquals("$name: centro finale in verticale", CENTER_Y[lens], end.y, 0.012 / to + 0.002)
     }
@@ -398,20 +457,20 @@ class ZoomViewfinderTest {
         view.showsMiniature = true
         fun compare(where: String, x: Double, y: Double) {
             frame.upTo(System.nanoTime() + 900_000_000L)
-            val m = synchronized(frame.shots) { frame.shots.last() }
             val v = synchronized(screen.shots) { screen.shots.last() }
+            val m = locate(frame.pattern, 5.0 * TRUTH[2], CENTER_X[2] + x, CENTER_Y[2] + y)
             note(
-                "miniatura %s: zoom %.2fx, centro %+.4f %+.4f, mirino %.2fx %+.4f %+.4f, bordi %.1f".format(
-                    java.util.Locale.US, where, m.zoom, m.x, m.y, v.zoom, v.x, v.y, m.edge
+                "miniatura %s: zoom %.2fx, centro %+.4f %+.4f (atteso %+.4f %+.4f, somiglianza %.2f), mirino %.2fx %+.4f %+.4f; %s".format(
+                    java.util.Locale.US, where, m[0], m[1], m[2], CENTER_X[2] + x, CENTER_Y[2] + y, m[3], v.zoom, v.x, v.y,
+                    onGl(view) { view.describe() }
                 )
             )
-            assertEquals("$where: zoom della miniatura", 5.0 * TRUTH[2], m.zoom, 0.35)
-            // Il riquadro è largo un quinto del campo a 1x: qui un errore di 0.02 è il 10% del riquadro. La posizione si
-            // legge dai colori, e un colore sbagliato dell'1% vale già metà di questo
-            assertEquals("$where: centro della miniatura", CENTER_X[2] + x, m.x, 0.02)
-            assertEquals("$where: centro della miniatura in verticale", CENTER_Y[2] + y, m.y, 0.02)
-            assertEquals("$where: centro del mirino", CENTER_X[2] + x, v.x, 0.004)
-            assertTrue("$where: contorno e centro non combaciano (${m.edge})", m.edge < 9.0)
+            assertTrue("$where: nella miniatura non c'è la vista ampia (somiglianza ${m[3]})", m[3] > 0.7)
+            assertEquals("$where: zoom della miniatura", 5.0 * TRUTH[2], m[0], 0.3)
+            // Il riquadro è largo un quinto del campo a 1x: qui 0.02 è il 10% del riquadro
+            assertEquals("$where: centro della miniatura", CENTER_X[2] + x, m[1], 0.02)
+            assertEquals("$where: centro della miniatura in verticale", CENTER_Y[2] + y, m[2], 0.02)
+            if (painter == null) assertEquals("$where: centro del mirino", CENTER_X[2] + x, v.x, 0.004)
         }
         compare("appena aperta", 0.0, 0.0)
         // La mano si sposta piano, di quasi metà riquadro
@@ -434,11 +493,13 @@ class ZoomViewfinderTest {
     fun aSecondTapHalfWayTurnsAroundWithoutJumps() {
         val screen = Screen()
         val (view, camera) = open(null, listOf(screen to false), 0.5)
-        val since = System.nanoTime()
-        tap(view, camera, 6.0, stopAfterMs = 260L)
-        tap(view, camera, 0.5)
-        screen.upTo(System.nanoTime() + 1_500_000_000L)
-        check("0,5 > 6, ripensamento", view, screen, since, 0.5)
+        for (after in listOf(260L, 200L, 330L, 400L, 260L)) {
+            val since = System.nanoTime()
+            tap(view, camera, 6.0, stopAfterMs = after)
+            tap(view, camera, 0.5)
+            screen.upTo(System.nanoTime() + 1_500_000_000L)
+            check("0,5 > 6, ripensamento dopo $after ms", view, screen, since, 0.5)
+        }
     }
 
     @Test

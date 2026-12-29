@@ -26,6 +26,7 @@ import numpy as np
 from PIL import Image
 
 ACTIVITY = "com.nico.pixelprocam.MainActivity"
+PREFS = "gcampro_prefs"
 
 
 class Fail(Exception):
@@ -105,8 +106,10 @@ class FastScreen:
         if self.proc:
             self.proc.kill()
             self.proc = None
+        # Nel telefono resterebbe acceso, e Android accetta un lettore dello schermo alla volta
+        run(["adb", "shell", "pkill -f Schermo"], 15)
 
-    def read(self, timeout=20):
+    def read(self, timeout=30):
         if self.proc is None or self.proc.poll() is not None:
             self.open()
         self.proc.stdin.write(b"d\n")
@@ -172,16 +175,22 @@ class Phone:
 
     def read_screen(self, tries):
         last = ""
-        for _ in range(3 if self.fast else 0):
+        end = time.time() + 25
+        for k in range(40 if self.fast else 0):
+            if k > 2 and time.time() > end:
+                break
             try:
+                # Con lo schermo che cambia, o un'app che si sta aprendo, può non esserci ancora niente da leggere
                 rows = [Row(x) for x in self.fast.read() if x.count("\t") == 9]
                 if rows:
                     return rows
+                last = "schermo vuoto"
             except (Fail, OSError) as e:
                 last = str(e)
-            time.sleep(0.4)
+            time.sleep(0.5)
         if self.fast:
             print("  lettura veloce non riuscita, passo a uiautomator:", last[:300], flush=True)
+            self.fast.close()
             self.fast = None
         for _ in range(tries):
             last = self.sh("uiautomator dump /sdcard/ui.xml 2>&1; cat /sdcard/ui.xml", 60)
@@ -235,14 +244,40 @@ class Phone:
         self.sh(f"am force-stop {self.pkg}")
         time.sleep(0.8)
 
+    # Il mirino a zoom fluido lo disegna la scheda grafica, che qui è il processore: ogni immagine costa cento volte più
+    # che su un telefono e l'app risponde in ritardo. Lo si prova a parte (gruppo "zoom"); il resto usa quello classico
+    fluid = True
+
     def fresh(self, clear=False):
         """Riparte da capo, con le impostazioni predefinite se [clear]."""
         self.stop()
         if clear:
             self.sh(f"pm clear {self.pkg}")
             self.grant()
+        self.viewfinder_kind()
         self.start()
         self.vf = None
+        if self.fluid and self.api >= 30:
+            time.sleep(9)  # la prima volta la scheda grafica finta prepara i programmi per diversi secondi
+
+    def viewfinder_kind(self):
+        """Accende o spegne lo zoom sincronizzato nelle impostazioni salvate. Serve adb root, che sull'emulatore c'è."""
+        d = f"/data/data/{self.pkg}/shared_prefs"
+        f = f"{d}/{PREFS}.xml"
+        old = self.sh(f"cat {f} 2>/dev/null")
+        line = f'<boolean name="zoom_sync_enabled" value="{"true" if self.fluid else "false"}" />'
+        if line in old:
+            return
+        body = re.sub(r'\s*<boolean name="zoom_sync_enabled"[^>]*/>', "", old) if "<map>" in old else \
+            "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n</map>\n"
+        body = body.replace("<map>", "<map>\n    " + line, 1)
+        tmp = os.path.join(self.out, "prefs.xml")
+        with open(tmp, "w") as fh:
+            fh.write(body)
+        run(["adb", "push", tmp, "/data/local/tmp/prefs.xml"], 30)
+        os.remove(tmp)
+        self.sh(f"mkdir -p {d}; cp /data/local/tmp/prefs.xml {f}; U=$(stat -c %u /data/data/{self.pkg}); "
+                f"chown $U:$U {d} {f}; chmod 771 {d}; chmod 660 {f}; restorecon -R {d}")
 
     def grant(self, names=("CAMERA", "RECORD_AUDIO")):
         """Concede i permessi come fa la pagina Impostazioni di Android."""
@@ -676,9 +711,14 @@ def t_miniature(p):
     use[29:, 18:] = False
 
     def look(what):
+        end = time.time() + 10
         m = p.find("zoomMinimapView")
+        while not m and time.time() < end:
+            time.sleep(0.8)
+            m = p.find("zoomMinimapView")
         if not m:
-            raise Skip(f"{what}: qui lo zoom non arriva a 15x")
+            raise Fail(f"{what}: la miniatura non compare")
+        time.sleep(1.5)
         p.snap("miniatura_" + re.sub(r"\W+", "_", what))
         a = np.asarray(p.screen().crop((m.l, m.t, m.r, m.b)).resize((30, 40), Image.BILINEAR), dtype=np.float32)
         light, off = float(a[use].mean()), float(np.abs(a - good)[use].mean())
@@ -1602,6 +1642,8 @@ def main():
     ap.add_argument("--monkey", type=int, default=0)
     ap.add_argument("--titolo", default="")
     ap.add_argument("--max-min", type=float, default=45)
+    ap.add_argument("--mirino", default="auto", choices=("auto", "classico", "fluido"),
+                    help="auto = zoom fluido solo nel gruppo zoom: su un telefono emulato è troppo lento per il resto")
     ap.add_argument("--schermo", help="schermo.jar per leggere lo schermo in fretta (vedi Schermo.java)")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
@@ -1638,6 +1680,7 @@ def main():
             results.append({"prova": name, "gruppo": group, "esito": "NON ESEGUITA", "nota": "tempo scaduto"})
             continue
         t = time.time()
+        p.fluid = a.mirino == "fluido" or (a.mirino == "auto" and group == "zoom")
         try:
             note = fn(p) or ""
             state = "OK"
