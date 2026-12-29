@@ -53,6 +53,12 @@ class ZoomCompositor(
         private const val MAX_SHIFT_STEP = 0.18
         // Ogni quanto, con la miniatura sullo schermo, si ricontrolla dove si è rispetto all'immagine ampia
         private const val ANCHOR_NS = 450_000_000L
+        // Rileggere due miniature dalla scheda grafica dovrebbe costare pochi millesimi; se su un telefono costa di più i
+        // confronti si diradano: meglio qualche fotogramma in meno che un mirino che si ferma ad aspettarli
+        private const val SLOW_READ_NS = 8_000_000.0
+        private const val SLOW_READ_REST = 5
+        private const val USUAL_READ_NS = 2_500_000.0
+        private const val READ_STEP_NS = 700_000.0
 
         const val VERTEX = """
             attribute vec4 aPosition;
@@ -352,6 +358,17 @@ class ZoomCompositor(
         private set
     @Volatile var unclear = 0
         private set
+    /**
+     * Quanto resta fermo il disegno per rileggere le due immagini di un confronto, di solito e al massimo (nanosecondi).
+     * Il primo valore si muove a piccoli passi: una lettura lenta ogni tanto non lo cambia.
+     */
+    @Volatile var readNs = USUAL_READ_NS
+        private set
+    @Volatile var longestReadNs = 0L
+        private set
+    /** L'orologio con cui si misura quel costo: le prove su un PC ne usano uno finto. */
+    var clock: () -> Long = System::nanoTime
+    private var lastReadNs = 0L
     /** Lenti dichiarate dal telefono nei dati dei fotogrammi: se è sempre la stessa, non segnala i cambi. */
     val declared = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
 
@@ -492,6 +509,9 @@ class ZoomCompositor(
     fun warmThumbnail() {
         val slot = look.slot ?: return
         thumbnails(slot, slot.picture.texture, LensAligner.CANVAS, 0.5f, 0.5f)
+        // La prima volta conta anche la preparazione del programma: non è il costo normale
+        readNs = USUAL_READ_NS
+        longestReadNs = 0L
     }
 
     /** Disegna una volta la miniatura dove non si vede: il primo uso di un programma è lento. */
@@ -696,10 +716,12 @@ class ZoomCompositor(
                 continue
             }
             // Più fotogrammi di quanti se ne riesca a confrontare: si guarda il più recente
-            if (waiting > 2 && fresh !== look.slot) {
+            val rest = resting(nowNs)
+            if (waiting > (if (rest) 1 else 2) && fresh !== look.slot) {
                 fresh.filled = false
                 continue
             }
+            if (rest) return
             comparison = Comparison(fresh, old, nowNs, fresh.ts < crossingUntil)
             return
         }
@@ -717,7 +739,7 @@ class ZoomCompositor(
     /** A zoom fermo, con la miniatura sullo schermo: segue i movimenti confrontando le immagini, senza farle aspettare. */
     private fun lookAround(fresh: Slot, last: Slot, nowNs: Long) {
         // Nei video il confronto si fa sul posto: uno ogni tanto basta, in mezzo c'è il sensore
-        if (worker == null && nowNs - lastLookNs < 90_000_000L) return
+        if ((worker == null && nowNs - lastLookNs < 90_000_000L) || resting(nowNs)) return
         lastLookNs = nowNs
         if (nowNs - lastAnchorNs > ANCHOR_NS && mini.reference() != null) {
             lastAnchorNs = nowNs
@@ -727,6 +749,10 @@ class ZoomCompositor(
             comparison = Comparison(fresh, seen, nowNs, crossing = false, aside = true)
         }
     }
+
+    /** Su questo telefono rileggere le immagini è lento e l'ultima lettura è appena finita. Nei video non si può aspettare. */
+    private fun resting(nowNs: Long): Boolean =
+        worker != null && readNs > SLOW_READ_NS && nowNs - lastReadNs < (readNs * SLOW_READ_REST).toLong()
 
     /** Nei video: mette a posto subito il fotogramma appena arrivato, perché il filmato lo aspetta. */
     fun placeNow(nowNs: Long) {
@@ -1113,6 +1139,7 @@ class ZoomCompositor(
         val a = aligner ?: throw IllegalStateException()
         val target = thumb ?: throw IllegalStateException()
         val buffer = thumbBuffer ?: throw IllegalStateException()
+        val began = clock()
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, target.fbo)
         GLES20.glUseProgram(thumbProgram)
         GLES20.glUniform1i(thumbNow, 0)
@@ -1132,6 +1159,10 @@ class ZoomCompositor(
         GLES20.glPixelStorei(GLES20.GL_PACK_ALIGNMENT, 1)
         GLES20.glReadPixels(0, 0, a.canvasW, a.canvasH + a.windowH, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buffer)
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        lastReadNs = clock()
+        val cost = lastReadNs - began
+        readNs += (cost - readNs).coerceIn(-READ_STEP_NS, READ_STEP_NS)
+        longestReadNs = max(longestReadNs, cost)
         spareIndex = (spareIndex + 1) % spare.size
         val (outNarrow, outWide) = spare[spareIndex]
         buffer.rewind()

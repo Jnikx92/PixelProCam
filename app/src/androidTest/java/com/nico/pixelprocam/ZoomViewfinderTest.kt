@@ -43,9 +43,12 @@ class ZoomViewfinderTest {
         /** Una riga ogni cinque basta per misurare, e incontra tutte le sfumature. */
         const val ROWS = 5
         val STARTS = doubleArrayOf(0.0, ln(3.0))
-        /** Centro di ogni lente nella scena, in larghezze inquadrate a 1x. */
-        val CENTER_X = doubleArrayOf(0.0, 0.045, 0.010)
-        val CENTER_Y = doubleArrayOf(0.0, -0.020, 0.012)
+        /**
+         * Centro di ogni lente nella scena, in larghezze inquadrate a 1x. Sul Pixel tra principale e teleobiettivo c'è il 2%:
+         * a 16x è già quasi un terzo di ciò che si vede.
+         */
+        val CENTER_X = doubleArrayOf(0.0, 0.030, 0.010)
+        val CENTER_Y = doubleArrayOf(0.0, -0.014, 0.004)
         /** Zoom vero diviso per quello dichiarato. */
         val TRUTH = doubleArrayOf(1.0, 0.925, 0.915)
     }

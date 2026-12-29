@@ -697,6 +697,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     @Volatile private var lastAfState: Int = CaptureResult.CONTROL_AF_STATE_INACTIVE
     @Volatile private var lastAeState: Int = CaptureResult.CONTROL_AE_STATE_INACTIVE
     @Volatile private var lastTelemetryMs: Long = 0L
+    /** Quando è arrivato il primo dato della fotocamera dopo l'aggancio. */
+    @Volatile private var firstTelemetryMs: Long = 0L
     // Android 16: il telefono dice da solo se per questa scena conviene la notturna (0 = non lo sa)
     @Volatile private var nightIndicator: Int = 0
     private var nearLimitSinceMs: Long = 0L
@@ -777,10 +779,16 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         override fun run() {
             val processor = zoomSyncProcessor ?: return
             if (!isZoomSyncActive || processor.framesRendered != zoomSyncFramesAtBind) return
-            if (isCapturing) {
-                mainHandler.postDelayed(this, 800L)
+            // Finché la fotocamera non manda niente il mirino non ha colpa: telefono lento, o un'altra app che la sta
+            // ancora lasciando. Rinunciare qui toglierebbe lo zoom fluido fino alla chiusura dell'app
+            val now = SystemClock.elapsedRealtime()
+            val sending = now - lastTelemetryMs < 700L
+            if (!sending) firstTelemetryMs = 0L
+            if (isCapturing || !sending || firstTelemetryMs == 0L || now - firstTelemetryMs < 2_400L) {
+                mainHandler.postDelayed(this, 400L)
                 return
             }
+            shotLog.event("mirino fluido: nessuna immagine disegnata, si passa a quello classico")
             zoomSyncFailedThisSession = true
             bindCameraUseCases(animateTransition = false, alreadyCapturedTransition = true)
         }
@@ -2927,7 +2935,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         follower.executor.execute { mainHandler.post(look) }
     }
 
-    /** Fine dello sguardo ampio: la fotocamera va allo zoom scelto. Lo chiede anche chi sta per scattare o registrare. */
+    /** Fine dello sguardo ampio: la fotocamera va allo zoom scelto. Lo chiede anche chi sta per scattare, registrare o uscire. */
     private fun endWideLook() {
         if (wideLook == null) return
         dropWideLook()
@@ -2957,6 +2965,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     override fun onPause() {
+        endWideLook()
         keepLensMemory()
         savePreferences()
         cancelCountdown()
@@ -5210,12 +5219,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     ): Camera? {
         if (!zoomSyncEnabled || zoomSyncFailedThisSession || simpleSession || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         val processor = zoomSyncProcessor ?: ZoomSyncPreviewProcessor().also { zoomSyncProcessor = it }
-        if (!processor.viewfinder.prepare(timeoutMs = 600L)) {
-            zoomSyncFailedThisSession = true
+        if (!processor.viewfinder.prepare(timeoutMs = 900L)) {
+            // Se è solo lento si riprova al prossimo aggancio
+            if (processor.viewfinder.isUnavailable) zoomSyncFailedThisSession = true
             return null
         }
         processor.viewfinder.restart()
         zoomSyncFramesAtBind = processor.framesRendered
+        firstTelemetryMs = 0L
         return try {
             val group = UseCaseGroup.Builder()
                 .addUseCase(preview)
@@ -8283,6 +8294,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             result.get(CaptureResult.CONTROL_AF_STATE)?.let { lastAfState = it }
             result.get(CaptureResult.CONTROL_AE_STATE)?.let { lastAeState = it }
             lastTelemetryMs = SystemClock.elapsedRealtime()
+            if (firstTelemetryMs == 0L) firstTelemetryMs = lastTelemetryMs
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
                 nightIndicator = result.get(CaptureResult.EXTENSION_NIGHT_MODE_INDICATOR) ?: 0
             }

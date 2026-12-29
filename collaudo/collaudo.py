@@ -654,7 +654,11 @@ def t_zoom_return(p):
 
 @test("Miniatura oltre 15x: mostra la vista ampia, anche dopo un'uscita", "zoom")
 def t_miniature(p):
+    if p.api < 30:
+        raise Skip("prima di Android 11 il mirino è quello classico")
     p.fresh(clear=True)
+    p.check_live("avvio", 12)
+    time.sleep(2)
     l, t, r, b = p.viewfinder()
     wide = p.screen().crop((l, t, r, b))
     n = p.find("btnOneHandZoom")
@@ -678,7 +682,7 @@ def t_miniature(p):
         p.snap("miniatura_" + re.sub(r"\W+", "_", what))
         a = np.asarray(p.screen().crop((m.l, m.t, m.r, m.b)).resize((30, 40), Image.BILINEAR), dtype=np.float32)
         light, off = float(a[use].mean()), float(np.abs(a - good)[use].mean())
-        if light < 15 or off > 40:
+        if light < 15 or off > 20:
             raise Fail(f"{what}: la miniatura non mostra la vista ampia (luce {light:.0f}, differenza {off:.0f})")
         return f"{what} luce {light:.0f}, differenza {off:.0f}"
 
@@ -1151,7 +1155,16 @@ def t_video_home(p):
         where = "solo al rientro nell'app"
     if not got:
         raise Fail("il video interrotto è andato perso")
-    v = probe_video(p.fetch(got[0]))
+    # CameraX lo mostra in galleria mentre lo sta ancora chiudendo: su un telefono lento servono alcuni secondi
+    end = time.time() + 15
+    while True:
+        try:
+            v = probe_video(p.fetch(got[0]))
+            break
+        except Fail:
+            if time.time() > end:
+                raise
+            time.sleep(1.5)
     p.start(3)
     p.vf = None
     p.check_live("rientro dopo il video interrotto", 12)
@@ -1614,6 +1627,8 @@ def main():
     results = []
     t0 = time.time()
     run(["adb", "logcat", "-c"])
+    if only and "avvio" not in only:
+        p.grant()  # di solito li concede il gruppo "avvio"
     for name, group, fn in TESTS:
         if (only and group not in only) or group in skip or (group == "monkey" and a.monkey <= 0):
             continue

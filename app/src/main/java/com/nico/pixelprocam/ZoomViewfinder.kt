@@ -14,6 +14,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.view.Choreographer
 import android.view.Surface
+import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
@@ -109,9 +110,11 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
     val lensMemory: LensMemory get() = compositor.memory
     /** Quanti confronti tra immagini, quanti senza esito, e quali lenti dichiara il telefono. */
     val comparisons: String
-        get() = "${compositor.compared} confronti, ${compositor.unclear} non riusciti, lenti dichiarate ${
+        get() = String.format(
+            Locale.US, "%d confronti, %d non riusciti, lettura %.1f ms (massimo %.1f), lenti dichiarate %s",
+            compositor.compared, compositor.unclear, compositor.readNs / 1e6, compositor.longestReadNs / 1e6,
             synchronized(compositor.declared) { compositor.declared.joinToString(" ").ifEmpty { "nessuna" } }
-        }"
+        )
     /** Movimenti del telefono: servono alla miniatura quando le immagini non bastano. */
     val motion: MotionTrack get() = compositor.motion
     /** Si può arrivare oltre 15x: le immagini ampie si mettono da parte per la miniatura. */
@@ -139,8 +142,11 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
     @Volatile private var awaitedTs = 0L
     @Volatile private var askedNs = 0L
 
+    /** Il telefono non può disegnare questo mirino, e non è solo questione di aspettare. */
+    val isUnavailable: Boolean get() = glState == -1 || !canFollow || isReleased
+
     // Da qui in giù: solo thread GL
-    private var glState = 0 // 0 = da creare, 1 = pronto, -1 = non disponibile
+    @Volatile private var glState = 0 // 0 = da creare, 1 = pronto, -1 = non disponibile
     private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
     private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
     private var eglConfig: EGLConfig? = null
