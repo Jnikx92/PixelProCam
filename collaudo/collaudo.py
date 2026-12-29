@@ -540,9 +540,10 @@ def zoom_bar(p, nodes=None):
 
 def check_bar(p, where, front=None, sec=8):
     """I pulsanti dello zoom devono esserci e vedersi davvero: quello scelto è bianco pieno con la scritta scura."""
-    end = time.time() + sec
+    end, blind = time.time() + sec, time.time() + 40
     while True:
-        bar = zoom_bar(p)
+        nodes = p.dump()
+        bar = zoom_bar(p, nodes)
         ids = [n.id for n in bar]
         white = dark = 0.0
         if bar:
@@ -552,7 +553,8 @@ def check_bar(p, where, front=None, sec=8):
         right = ids == ["btnLens05x", "btnLens1x"] if front else len(ids) >= 2 and "btnLens2x" in ids if front is False else len(ids) >= 2
         if right and white > 0.08 and dark > 0.002:
             return "|".join(n.text for n in bar)
-        if time.time() > end:
+        # Un telefono emulato in affanno può non dire che cosa c'è sullo schermo: non vuol dire che i pulsanti manchino
+        if time.time() > (end if sum(n.pkg == p.pkg for n in nodes) > 5 else blind):
             p.snap("pulsanti_zoom")
             raise Fail(f"{where}: pulsanti dello zoom {[n.text for n in bar] or 'assenti'} (bianco {white:.2f}, scritta {dark:.3f})")
         time.sleep(0.4)
