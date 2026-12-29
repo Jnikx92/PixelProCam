@@ -288,6 +288,9 @@ class ZoomCompositor(
         var started = false
         var narrowIsFresh = true
         var windowLog = 0.0
+        // Per i fotogrammi di cui non si sa lo zoom: quelli ancora da provare, dal più probabile, e quelli già provati
+        var others: List<Double>? = null
+        var tries: List<ZoomGuess.Try> = emptyList()
     }
 
     /** Tutto ciò che serve per ridisegnare la stessa immagine. */
@@ -348,6 +351,11 @@ class ZoomCompositor(
     private var usualMove = 0.01
     private var generation = 0
     private var lastSignature = 0
+
+    private val guess = ZoomGuess()
+    private var placedAtNs = 0L
+    /** Le immagini hanno lo zoom chiesto (ln). Solo se si sta indovinando. */
+    @Volatile var onZoomSeen: ((Double) -> Unit)? = null
 
     // Ultima corsa verso un pulsante: a immagine ferma si impara di quanto l'arrivo si scosta dal dichiarato
     @Volatile private var trip: DoubleArray? = null
@@ -458,6 +466,7 @@ class ZoomCompositor(
         nudgeY = 0.0
         declared.clear()
         comparison = null
+        guess.stop()
         trip = null
         watchUntil = 0L
         crossingUntil = 0L
@@ -587,7 +596,7 @@ class ZoomCompositor(
         var n = 0
         for (s in slots) {
             // I fotogrammi appena arrivati aspettano di sapere dove vanno messi; quelli senza dati si mettono come gli altri
-            if (!s.filled || (s.known && !s.placed)) continue
+            if (!s.filled || (s.known && !s.placed) || (guesses && !s.known)) continue
             if (!s.placed) {
                 if (last == null) s.x = 0.0 else s.follow(last)
             }
@@ -666,8 +675,97 @@ class ZoomCompositor(
     private var tripFrames = 0
     private var lastSettleNs = 0L
 
+    /**
+     * La fotocamera non dice con quale zoom riprende: da qui in poi lo si riconosce dalle immagini. [zoom] (ln) = quello di
+     * adesso; quelli che si chiedono vanno annunciati con [ask]. Vedi [ZoomGuess].
+     */
+    fun guess(zoom: Double) = guess.start(zoom)
+
+    val guesses: Boolean get() = guess.active
+
+    /** Si è chiesto alla fotocamera un altro zoom (ln). */
+    fun ask(zoom: Double, nowNs: Long) = guess.ask(zoom, nowNs)
+
+    /** Dà uno zoom ai fotogrammi appena arrivati, in ordine; se non è certo avvia il confronto che lo dirà. */
+    private fun identify(nowNs: Long) {
+        while (true) {
+            var s: Slot? = null
+            var waiting = 0
+            for (q in slots) if (q.filled && !q.known) {
+                waiting++
+                if (s == null || q.ts < s.ts) s = q
+            }
+            val fresh = s ?: return
+            if (waiting > 1 && guess.waiting) {
+                // Telefono lento: arrivano più in fretta di quanto si riesca a guardarle. Conta l'ultima
+                fresh.filled = false
+                continue
+            }
+            val candidates = guess.candidates(fresh.arrivedNs)
+            val old = newest { it.placed && it.ts < fresh.ts } ?: look.slot?.takeIf { it.placed && it !== fresh }
+            if (candidates.size > 1 && old != null) return suppose(fresh, old, candidates, emptyList(), nowNs)
+            name(fresh, candidates.first(), sure = false, Float.NaN, nowNs)
+        }
+    }
+
+    /** Suppone che lo zoom sia il primo di [candidates] e avvia il confronto per vedere se è vero. */
+    private fun suppose(fresh: Slot, old: Slot, candidates: List<Double>, tries: List<ZoomGuess.Try>, nowNs: Long) {
+        fresh.zoom = candidates.first()
+        val crossing = zoneOf(fresh.zoom) != zoneOf(old.zoom) || fresh.ts < crossingUntil
+        comparison = Comparison(fresh, old, nowNs, crossing).also {
+            it.others = candidates.drop(1)
+            it.tries = tries
+        }
+    }
+
+    private fun name(s: Slot, zoom: Double, sure: Boolean, likeness: Float, nowNs: Long) {
+        model.onFrameResult(s.ts, exp(zoom).toFloat(), null, nowNs)
+        s.zoom = zoom
+        s.known = true
+        if (guess.settle(s.arrivedNs, zoom, sure, likeness)) onZoomSeen?.invoke(zoom)
+    }
+
+    /**
+     * Esito di un confronto fatto per capire lo zoom. Se quello supposto è giusto il fotogramma si mette al suo posto come
+     * tutti gli altri, altrimenti si prova il prossimo; finiti anche quelli si sceglie il più probabile. Ritorna false se
+     * il fotogramma non è ancora pronto, o se si è rinunciato a mostrarlo.
+     */
+    private fun settleGuess(c: Comparison, m: LensAligner.Match?, others: List<Double>): Boolean {
+        val fresh = c.fresh
+        val old = c.old ?: return true
+        val fits = when {
+            m == null || !m.found -> false
+            // Combacia, ma non si riesce a misurare l'ingrandimento: vale solo se le possibilità sono ben diverse
+            m.scaleError >= SURE_SCALE -> others.all { abs(it - fresh.zoom) > 0.10 }
+            else -> {
+                val real = fresh.zoom + ln(m.scale.toDouble()) * (if (c.narrowIsFresh) -1.0 else 1.0)
+                others.all { abs(real - it) > abs(real - fresh.zoom) }
+            }
+        }
+        val tries = c.tries + ZoomGuess.Try(fresh.zoom, m?.score ?: -2f)
+        if (!fits && others.isNotEmpty()) {
+            suppose(fresh, old, others, tries, placedAtNs)
+            return false
+        }
+        val zoom = if (fits) fresh.zoom else guess.decide(fresh.arrivedNs, tries)
+        if (zoom == null) {
+            fresh.filled = false
+            return false
+        }
+        name(fresh, zoom, fits, tries.firstOrNull { it.zoom == zoom }?.likeness ?: Float.NaN, placedAtNs)
+        if (zoneOf(zoom) != zoneOf(old.zoom)) crossingUntil = fresh.ts + CROSSING_NS
+        if (abs(zoom - old.zoom) > SCALE_NOISE) watchUntil = max(watchUntil, fresh.ts + WATCH_NS)
+        return true
+    }
+
     /** Prende i dati dei fotogrammi arrivati e, in ordine di tempo, decide dove va messo ognuno. */
     private fun place(nowNs: Long) {
+        placedAtNs = nowNs
+        if (guesses) {
+            // Capire lo zoom viene prima dei confronti per la miniatura
+            if (guess.waiting && comparison?.aside == true) comparison = null
+            if (!guess.waiting || comparison == null) identify(nowNs)
+        }
         for (s in slots) if (s.filled && !s.known && model.isResolved(s.ts)) {
             s.zoom = model.zoomLogOf(s.ts)
             s.lens = model.lensOf(s.ts)
@@ -838,10 +936,14 @@ class ZoomCompositor(
     }
 
     /** Il fotogramma si mette dove dice l'immagine, o accanto a quello prima se la scena non basta per capirlo. */
-    private fun conclude(c: Comparison, m: LensAligner.Match?) {
+    private fun conclude(c: Comparison, match: LensAligner.Match?) {
         comparison = null
         val fresh = c.fresh
         if (!fresh.filled || fresh.ts != c.freshTs) return
+        val supposed = fresh.zoom
+        c.others?.let { if (!settleGuess(c, match, it)) return }
+        // Deciso per uno zoom diverso da quello dell'ultimo confronto: di quel confronto non resta niente di buono
+        val m = if (fresh.zoom == supposed) match else null
         val old = c.old
         if (c.aside || old == null) {
             if (m != null && m.found) correct(fresh, old, m, c)
@@ -1227,11 +1329,14 @@ class ZoomCompositor(
     /** Posto libero per un nuovo fotogramma: mai quello che si sta mostrando. */
     private fun freeSlot(): Slot? {
         val shown = look.slot
-        slots.firstOrNull { !it.filled && it !== shown }?.let { return it }
-        val past = shown?.let { s -> slots.filter { it !== s && it.ts < s.ts }.minByOrNull { it.ts } }
+        val c = comparison
+        // Chi è sotto confronto non si tocca: su un telefono lento ogni nuovo arrivo farebbe ricominciare tutto da capo
+        fun busy(s: Slot) = s === shown || s === c?.fresh || s === c?.old
+        slots.firstOrNull { !it.filled && !busy(it) }?.let { return it }
+        val past = shown?.let { s -> slots.filter { !busy(it) && it.ts < s.ts }.minByOrNull { it.ts } }
         if (past != null) return past
         // Tutti in attesa del loro turno: si rinuncia al più recente, che somiglia di più a quello che sta arrivando
-        return slots.filter { it !== shown }.maxByOrNull { it.ts }
+        return slots.filter { !busy(it) }.maxByOrNull { it.ts } ?: slots.filter { it !== shown }.maxByOrNull { it.ts }
     }
 
     private fun picture(w: Int, h: Int): Picture {

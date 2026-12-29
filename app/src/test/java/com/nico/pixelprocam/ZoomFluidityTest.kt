@@ -368,6 +368,140 @@ class ZoomFluidityTest {
         assertTrue("fermo: non serve ridisegnare di continuo", model.isIdle(ns(t)))
     }
 
+    // ------------------------------------------------------------------ fotocamera che non dice il suo zoom
+
+    @Test
+    fun `si capisce se i fotogrammi del mirino hanno il loro zoom`() {
+        // [share] = quanti fotogrammi hanno i loro dati; [clock] = differenza tra i due orologi
+        fun known(share: Int, clock: Long): Float {
+            val model = ZoomSyncModel()
+            for (i in 0 until 40) {
+                val ts = 1_000_000_000L + i * 33_000_000L
+                if (i < 14) assertTrue("dopo $i fotogrammi è presto per dirlo", model.knownShare().isNaN())
+                // I dati dell'ultimo arrivano sempre dopo l'immagine
+                if (i > 0 && (i - 1) % 10 < share) model.onFrameResult(ts - 33_000_000L + clock, 2f, null, ts)
+                model.onFrameLatched(ts, ts + 60_000_000L)
+            }
+            return model.knownShare()
+        }
+        assertEquals("li manda tutti", 1f, known(10, 0L), 0.001f)
+        assertEquals("non li manda", 0f, known(0, 0L), 0.001f)
+        assertEquals("li manda con un altro orologio", 0f, known(10, 7_000_000_000L), 0.001f)
+        assertTrue("ne manda uno su cinque", known(2, 0L) < 0.4f)
+    }
+
+    @Test
+    fun `a una fotocamera muta si chiede uno zoom alla volta`() {
+        val steps = ZoomSteps()
+        fun ms(t: Int) = t * 1_000_000L
+        steps.start(1f)
+        assertFalse("un ritocco che non si vede aspetta la fine del movimento", steps.allows(1.05f, ms(0), last = false))
+        assertTrue(steps.allows(1.4f, ms(10), last = false))
+        assertTrue(steps.waiting)
+        for (t in 26..200 step 16) assertFalse("prima va visto quello di prima", steps.allows(1.4f + t / 200f, ms(t), last = false))
+        steps.onSeen(1f) // le immagini sono ancora quelle vecchie
+        assertFalse(steps.allows(2f, ms(210), last = true))
+        steps.onSeen(1.4f)
+        assertFalse(steps.waiting)
+        assertTrue("arrivato: tocca al prossimo", steps.allows(2f, ms(230), last = true))
+        assertFalse("già chiesto", steps.allows(2f, ms(240), last = true, now = true))
+        assertTrue("uno scatto non aspetta", steps.allows(1.7f, ms(250), last = true, now = true))
+        steps.onSeen(1.7f)
+        assertTrue("alla fine contano anche i ritocchi", steps.allows(1.75f, ms(400), last = true))
+        steps.onSeen(1.75f)
+        assertTrue(steps.allows(5f, ms(500), last = true))
+        assertFalse(steps.allows(1f, ms(2100), last = true))
+        assertTrue("il mirino non risponde: non si resta bloccati", steps.allows(1f, ms(2300), last = true))
+    }
+
+    /** Le immagini di una fotocamera muta: a [changesAt] ms cambia lo zoom. [likeness] = quanto si somigliano con lo zoom giusto. */
+    private fun recognise(likeness: Float, crossing: Float, changesAt: Int, sure: Boolean, from: Double = 1.0, to: Double = 2.0): List<Double?> {
+        val guess = ZoomGuess()
+        fun ms(t: Int) = 1_000_000_000L + t * 1_000_000L
+        guess.start(ln(from))
+        assertEquals("niente da indovinare", listOf(ln(from)), guess.candidates(ms(0)))
+        guess.ask(ln(to), ms(0))
+        val out = ArrayList<Double?>()
+        var before = from
+        for (t in 0..1500 step 33) {
+            val real = if (t < changesAt) from else to
+            val c = guess.candidates(ms(t))
+            // Due immagini combaciano solo se si suppone lo zoom vero, e meno se nel frattempo è cambiato
+            val tries = c.map { ZoomGuess.Try(it, if (abs(exp(it) / real - 1) > 0.01) 0.2f else if (real == before) likeness else crossing) }
+            val best = tries.maxByOrNull { it.likeness }!!
+            val certain = c.size > 1 && sure && best.likeness > 0.62f
+            val zoom = if (c.size == 1) c[0] else if (certain) best.zoom else guess.decide(ms(t), tries)
+            out.add(zoom?.let { exp(it) })
+            if (zoom == null) continue
+            guess.settle(ms(t), zoom, certain, tries.first { it.zoom == zoom }.likeness)
+            before = real
+        }
+        assertFalse(guess.waiting)
+        assertEquals(to, exp(guess.present), 1e-9)
+        return out
+    }
+
+    @Test
+    fun `lo zoom di una fotocamera muta si riconosce dalle immagini`() {
+        for (changesAt in listOf(130, 200, 260, 400)) for ((from, to) in listOf(1.0 to 2.0, 2.0 to 0.5)) {
+            fun check(name: String, seen: List<Double?>, skips: Boolean = false) = seen.forEachIndexed { i, z ->
+                if (z != null || !skips) assertEquals("$name, cambia a $changesAt, immagine a ${i * 33} ms", if (i * 33 < changesAt) from else to, z ?: -1.0, 0.01)
+            }
+            check("scena chiara", recognise(0.95f, 0.85f, changesAt, sure = true, from, to))
+            check("poco dettaglio, ma si somigliano", recognise(0.75f, 0.60f, changesAt, sure = false, from, to))
+            // Le due lenti sono così diverse che le immagini non combaciano: basta che prima si riconoscessero
+            check("cambio di lente non confrontabile", recognise(0.90f, 0.30f, changesAt, sure = true, from, to))
+        }
+        // Al buio decide il tempo: attorno al momento solito l'immagine si salta, e poi non si torna indietro
+        for (changesAt in listOf(150, 230, 350)) {
+            val seen = recognise(0.25f, 0.2f, changesAt, sure = false)
+            seen.forEachIndexed { i, z -> if (z != null) assertEquals("buio, immagine a ${i * 33} ms", if (i * 33 < changesAt) 1.0 else 2.0, z, 0.01) }
+            assertTrue("troppe immagini saltate: ${seen.count { it == null }}", seen.count { it == null } <= 7)
+        }
+    }
+
+    @Test
+    fun `se la fotocamera muta non da segni si crede che abbia obbedito`() {
+        // Le immagini combaciano sempre come se non fosse cambiato niente: dopo un po' si va avanti lo stesso
+        val guess = ZoomGuess()
+        fun ms(t: Int) = 1_000_000_000L + t * 1_000_000L
+        guess.start(ln(1.0))
+        guess.ask(ln(3.0), ms(0))
+        assertEquals(listOf(ln(1.0)), guess.candidates(ms(30)))
+        assertEquals("prima quello di adesso", ln(1.0), guess.candidates(ms(100)).first(), 1e-9)
+        assertEquals("poi quello chiesto", ln(3.0), guess.candidates(ms(300)).first(), 1e-9)
+        assertFalse(guess.settle(ms(300), ln(1.0), true, 0.95f))
+        assertEquals(listOf(ln(3.0)), guess.candidates(ms(1400)))
+        assertTrue(guess.settle(ms(1400), ln(3.0), false))
+        assertFalse(guess.waiting)
+        // Richiamata indietro prima che si vedesse altro: quando le immagini sono ancora uguali da un po' è finita
+        guess.ask(ln(5.0), ms(2000))
+        guess.ask(ln(3.0), ms(2050))
+        assertFalse(guess.settle(ms(2200), ln(3.0), true, 0.95f))
+        assertTrue(guess.settle(ms(2450), ln(3.0), true, 0.95f))
+        assertFalse(guess.waiting)
+    }
+
+    @Test
+    fun `tornando indietro con il dito a una fotocamera muta si chiede piu campo e subito`() {
+        val model = ZoomSyncModel()
+        fun ns(t: Double) = ((t + 1e6) * 1e6).toLong()
+        var want = 4.0
+        for (i in 0..12) {
+            want = 4.0 * exp(-0.9 * i / 60.0) // piano: poco più di uno stop al secondo
+            model.onDesiredZoom(want.toFloat(), ns(i * 1000.0 / 60))
+        }
+        val now = ns(12 * 1000.0 / 60)
+        val usual = model.cameraZoomForScrub(want.toFloat(), now)
+        val ahead = model.cameraZoomForScrub(want.toFloat(), now, stepwise = true)
+        assertTrue("di solito $usual su $want", usual < want && usual > want * 0.7)
+        assertTrue("con un passo alla volta $ahead", ahead < want * 0.65 && ahead > want * 0.3)
+        // In avanti ingrandisce il mirino: non serve anticipare
+        for (i in 13..24) model.onDesiredZoom((want * exp(0.9 * (i - 12) / 60.0)).toFloat(), ns(i * 1000.0 / 60))
+        val up = (want * exp(0.9 * 12 / 60.0)).toFloat()
+        assertEquals(up, model.cameraZoomForScrub(up, ns(24 * 1000.0 / 60), stepwise = true), 0.001f)
+    }
+
     // ------------------------------------------------------------------ movimenti del telefono
 
     /** Telefono dritto che guarda verso l'orizzonte, girato a destra di [yaw] e in su di [pitch] (radianti). */

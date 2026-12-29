@@ -19,6 +19,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlin.math.exp
 import kotlin.math.ln
 
 /** Chi disegna il mirino e sa calcolare da sé la curva dello zoom: la modalità Foto e i video con effetto GPU. */
@@ -133,6 +134,11 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
         set(value) {
             compositor.zoomUnit = value.toDouble()
         }
+    /** True se la fotocamera non dice con quale zoom riprende e lo si riconosce dalle immagini: vedi [guessZoom]. */
+    @Volatile var guessesZoom = false
+        private set
+    /** Le immagini hanno lo zoom chiesto (solo con [guessesZoom]). Chiamato dal thread di disegno. */
+    @Volatile var onZoomSeen: ((Float) -> Unit)? = null
     /** La miniatura è sullo schermo: vedi [openMiniature]. */
     var showsMiniature: Boolean
         get() = compositor.showsMiniature
@@ -156,9 +162,10 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
     private val compositor = ZoomCompositor(model, alignWorker, onAligned = { finish ->
         if (!isReleased) glHandler.post {
             finish.run()
-            if (!isLoopRunning) tick(System.nanoTime(), force = false)
+            // Durante uno zoom disegna solo il vsync, ma il prossimo confronto può cominciare subito
+            if (!isLoopRunning) tick(System.nanoTime(), force = false) else if (guessesZoom) compare()
         }
-    }, onCrossing = { diary.lens(it) })
+    }, onCrossing = { diary.lens(it) }).also { c -> c.onZoomSeen = { onZoomSeen?.invoke(exp(it).toFloat()) } }
     private val drawMatrix = FloatArray(16)
     private var activeInput: Input? = null
     private val outputs = ArrayList<Output>()
@@ -177,6 +184,7 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
         override fun doFrame(frameTimeNanos: Long) {
             if (isReleased || !isLoopRunning || activeInput == null || outputs.isEmpty()) {
                 isLoopRunning = false
+                activeInput?.let { drain(it) }
                 return
             }
             measurePeriod(frameTimeNanos)
@@ -259,7 +267,9 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
         if (isReleased) return false
         val latch = CountDownLatch(1)
         var ready = false
-        val posted = glHandler.post {
+        // Davanti agli altri: su un telefono lento la coda può essere piena di fotogrammi ancora da disegnare, e si
+        // rinuncerebbe per niente. Uscendo dalla Notturna del telefono, che ne accumula di più, succedeva sempre
+        val posted = glHandler.postAtFrontOfQueue {
             ready = ensureGl() && canFollow
             latch.countDown()
         }
@@ -274,7 +284,27 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
     /** Nuova sessione della fotocamera. */
     fun restart() {
         model.reset()
+        guessesZoom = false
         glHandler.post { if (glState == 1) compositor.restart() }
+    }
+
+    /**
+     * La fotocamera non dice con quale zoom riprende: da qui in poi lo si riconosce dalle immagini. [present] = quello che
+     * hanno adesso. Ogni zoom chiesto va annunciato con [onCameraAsked], uno alla volta: vedi [ZoomSteps].
+     */
+    fun guessZoom(present: Float) {
+        if (present <= 0f || guessesZoom) return
+        guessesZoom = true
+        glHandler.post {
+            model.forgetFrames()
+            compositor.guess(ln(present.toDouble()))
+        }
+    }
+
+    fun onCameraAsked(zoom: Float) {
+        if (!guessesZoom || zoom <= 0f) return
+        val now = System.nanoTime()
+        glHandler.post { compositor.ask(ln(zoom.toDouble()), now) }
     }
 
     /** Zoom (ln) a cui il telefono passa alla lente successiva: principale, teleobiettivo. */
@@ -298,6 +328,7 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
 
     /** Dati di un fotogramma (thread della fotocamera): se il mirino li stava aspettando, disegna subito. */
     fun onFrameResult(sensorTs: Long, zoom: Float, lens: String?) {
+        if (guessesZoom) return
         model.onFrameResult(sensorTs, zoom, lens, System.nanoTime())
         if (!isLoopRunning && awaitedTs != 0L && !isReleased) {
             glHandler.post { if (!isLoopRunning) tick(System.nanoTime(), force = false) }
@@ -313,6 +344,7 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
         return try {
             makeDummyCurrent()
             glHandler.removeCallbacks(trimMemory)
+            activeInput?.let { drain(it) }
             val w = width.coerceAtLeast(1)
             val h = height.coerceAtLeast(1)
             if (painter == null) compositor.setUp(w, h)
@@ -388,6 +420,7 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
 
     fun closeOutput(output: Output) {
         if (!outputs.remove(output)) return
+        if (outputs.isEmpty()) activeInput?.let { drain(it) }
         try {
             if (glState == 1) {
                 makeDummyCurrent()
@@ -470,11 +503,13 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
     /** Porta nella memoria video tutti i fotogrammi arrivati, ognuno con il suo orario. */
     private fun latch(input: Input) {
         if (input.released || input.pending <= 0) return
-        val count = input.pending.coerceAtMost(4)
+        val count = input.pending
         input.pending = 0
         try {
             makeDummyCurrent()
-            repeat(count) { latchOne(input) }
+            // Se la scheda grafica è rimasta indietro i più vecchi non servono, ma vanno tolti dalla coda lo stesso
+            repeat(count - 4) { input.texture.updateTexImage() }
+            repeat(count.coerceAtMost(4)) { latchOne(input) }
         } catch (_: Throwable) {
         }
     }
@@ -508,8 +543,13 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
         return canFollow
     }
 
+    /**
+     * Toglie dalla coda i fotogrammi che nessuno mostrerà. Nessuno va lasciato lì: nella Notturna chi li scrive è un pezzo
+     * di Android che, a coda piena, aspetta per sempre, e la fotocamera non si chiuderebbe più.
+     */
     private fun drain(input: Input) {
-        val count = input.pending.coerceAtMost(4)
+        if (input.released || input.pending <= 0) return
+        val count = input.pending
         input.pending = 0
         try {
             makeDummyCurrent()
@@ -538,7 +578,7 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
      * l'immagine della fotocamera così com'è; durante uno zoom passano dal compositore.
      */
     private fun onVideoFrame(input: Input, painter: ZoomPainter) {
-        val count = input.pending.coerceAtMost(4)
+        val count = input.pending
         input.pending = 0
         repeat(count) {
             try {

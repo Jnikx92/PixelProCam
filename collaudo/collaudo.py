@@ -23,7 +23,7 @@ import traceback
 import xml.etree.ElementTree as ET
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 
 ACTIVITY = "com.nico.pixelprocam.MainActivity"
 PREFS = "gcampro_prefs"
@@ -286,6 +286,13 @@ class Phone:
             # Su Android 10 un rifiuto resta scritto anche qui, per l'intero utente dell'app: "pm grant" da solo non lo toglie
             self.sh(f"appops set --uid {self.pkg} {p} allow; appops set {self.pkg} {p} allow")
 
+    def threads(self, dst):
+        """Che cosa sta facendo ogni filo dell'app adesso: se qualcosa è bloccato, si vede dove."""
+        if self.pid():
+            self.sh(f"kill -3 {self.pid()}")
+            time.sleep(3)
+            self.pull("/data/anr/" + self.sh("ls -t /data/anr | head -1").strip(), dst)
+
     def focused(self):
         w = self.sh("dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'")
         return self.pkg in w
@@ -361,8 +368,13 @@ class Phone:
             raise Fail(f"foto salvate: {len(got)} su {count} entro {sec}s")
         return got
 
-    def fetch(self, row, sec=12):
-        """Scarica il file quando ha smesso di cambiare (la versione elaborata sostituisce la prima)."""
+    def fetch(self, row, sec=12, direct=False):
+        """
+        Scarica il file quando ha smesso di cambiare (la versione elaborata sostituisce la prima). [direct] = dal disco del
+        telefono emulato e non dalla galleria, che di un file appena chiuso può ricordare una misura vecchia.
+        """
+        if direct and row.get("_data"):
+            row = dict(row, _data=row["_data"].replace("/storage/emulated/0/", "/data/media/0/"))
         last = -1
         end = time.time() + sec
         while time.time() < end:
@@ -518,6 +530,125 @@ def setting(p, rid, close=True, must=True):
     return False
 
 
+LENSES = ("btnLens05x", "btnLens1x", "btnLens2x", "btnLens5x", "btnLens10x")
+
+
+def zoom_bar(p, nodes=None):
+    """Pulsanti dello zoom sullo schermo, da sinistra a destra. Uno trasparente per Android non c'è."""
+    return sorted((n for n in (p.dump() if nodes is None else nodes) if n.id in LENSES and n.w > 2 and n.h > 2), key=lambda n: n.l)
+
+
+def check_bar(p, where, front=None, sec=8):
+    """I pulsanti dello zoom devono esserci e vedersi davvero: quello scelto è bianco pieno con la scritta scura."""
+    end = time.time() + sec
+    while True:
+        bar = zoom_bar(p)
+        ids = [n.id for n in bar]
+        white = dark = 0.0
+        if bar:
+            box = (min(n.l for n in bar), min(n.t for n in bar), max(n.r for n in bar), max(n.b for n in bar))
+            a = np.asarray(p.screen().crop(box), dtype=np.int16)
+            white, dark = float((a.min(axis=2) > 247).mean()), float((a.max(axis=2) < 70).mean())
+        right = ids == ["btnLens05x", "btnLens1x"] if front else len(ids) >= 2 and "btnLens2x" in ids if front is False else len(ids) >= 2
+        if right and white > 0.08 and dark > 0.002:
+            return "|".join(n.text for n in bar)
+        if time.time() > end:
+            p.snap("pulsanti_zoom")
+            raise Fail(f"{where}: pulsanti dello zoom {[n.text for n in bar] or 'assenti'} (bianco {white:.2f}, scritta {dark:.3f})")
+        time.sleep(0.4)
+
+
+def view(p):
+    """Il mirino com'è adesso, senza la fascia dei pulsanti in basso (e altrettanto in alto, per restare centrati)."""
+    l, t, r, b = p.viewfinder()
+    k = int((b - t) * 0.13)
+    return p.screen().crop((l, t + k, r, b - k)).convert("L")
+
+
+def framing(a, b):
+    """Di quanto va ingrandito il centro di [a] perché combaci con [b], e quanto si somigliano (1 = uguali)."""
+    best = (0.0, -1.0)
+    for k in range(-14, 19):
+        ratio = 2 ** (k / 8)
+        # Si confronta la parte centrale, così resta spazio per seguire la mano finta del telefono emulato
+        fa, fb = (0.84 / ratio, 0.84) if ratio >= 1 else (0.84, 0.84 * ratio)
+
+        def cut(img, f, dx, dy):
+            w, h = img.width * f, img.height * f
+            x, y = max(0.0, (img.width - w) / 2 + dx * w), max(0.0, (img.height - h) / 2 + dy * h)
+            box = (x, y, min(img.width, x + w), min(img.height, y + h))
+            g = np.asarray(img.resize((48, 48), Image.BILINEAR, box=box), dtype=np.float32)
+            return (g - g.mean()) / (g.std() + 1)
+        moved, still = (a, cut(b, fb, 0, 0)) if ratio >= 1 else (b, cut(a, fa, 0, 0))
+        f = min(fa, fb)
+        reach = min(0.12, (1 - f) / 2 / f)
+        for dy in np.linspace(-reach, reach, 7):
+            for dx in np.linspace(-reach, reach, 7):
+                like = float((cut(moved, f, dx, dy) * still).mean())
+                if like > best[1]:
+                    best = (ratio, like)
+    return best
+
+
+def photo_as_seen(p, path, seen, where):
+    """La foto deve inquadrare ciò che si vedeva nel mirino ([seen])."""
+    img = ImageOps.exif_transpose(Image.open(path)).convert("L")
+    if img.width > img.height:
+        img = img.rotate(90, expand=True)
+    img = img.resize((720, 960), Image.BILINEAR)
+    k = int(img.height * 0.13)
+    img = img.crop((0, k, img.width, img.height - k))
+    ratio, like = max((framing(x, seen) for x in (img, ImageOps.mirror(img))), key=lambda r: r[1])
+    if like > 0.6 and not 0.87 < ratio < 1.15:
+        p.snap("inquadratura")
+        raise Fail(f"{where}: la foto non inquadra ciò che si vedeva (rapporto {ratio:.2f}, somiglianza {like:.2f})")
+    return f"foto/mirino {ratio:.2f} ({like:.2f})"
+
+
+def status_text(p, nodes=None):
+    return next((n.text for n in (p.dump() if nodes is None else nodes) if n.id == "tvStatus"), "")
+
+
+def report(p):
+    """Il rapporto tecnico che l'app salva in Download: dice tra l'altro che mirino sta usando e com'è andato lo zoom."""
+    d = "/sdcard/Download/GcamPro"
+    old = set(p.sh(f"ls {d} 2>/dev/null").split())
+    setting(p, "btnSettingsExportDiag", close=False)
+    text, end = "", time.time() + 25
+    while time.time() < end and "ID apribili" not in text:
+        time.sleep(1)
+        new = [x for x in p.sh(f"ls {d} 2>/dev/null").split() if x not in old and x.endswith(".txt")]
+        if new:
+            text = p.sh(f"cat {d}/{new[-1]}")
+    # Sopra c'è la finestra "Condividi" di Android, che può comparire tardi: si torna indietro solo finché c'è lei davanti,
+    # o un Indietro di troppo chiuderebbe l'app
+    end = time.time() + 25
+    while time.time() < end and not (p.focused() and p.find("btnCloseSettings")):
+        if not p.focused():
+            p.sh("input keyevent BACK")
+        time.sleep(2)
+    close_settings(p)
+    if "ID apribili" not in text:
+        raise Fail("il rapporto tecnico non è stato salvato")
+    return text
+
+
+def told(text, name):
+    m = re.search(r"^" + re.escape(name) + r": (.*)$", text, re.M)
+    return m.group(1).strip() if m else ""
+
+
+def must_be_fluid(p, where):
+    """Il mirino in uso deve essere quello a zoom fluido, non quello classico di riserva."""
+    text = report(p)
+    kind = told(text, "Zoom sincronizzato")
+    if not kind.startswith("attivo"):
+        raise Fail(f"{where}: mirino classico ({kind}); eventi: " + " | ".join(re.findall(r"^Evento: (.*)$", text, re.M)[:4]))
+    if "errori del disegno" in text:
+        raise Fail(f"{where}: " + next(x.strip() for x in text.splitlines() if "errori del disegno" in x))
+    return text
+
+
 @test("Primo avvio senza permessi", "avvio")
 def t_first(p):
     p.stop()
@@ -636,8 +767,11 @@ def t_zoom(p):
         p.tap_xy(n.cx, n.cy)
         time.sleep(1.4)
         p.check_live(rid, flat=True)
-        i = good_photo(p, p.shoot()[0], flat=True)
-        done.append(f"{n.text or rid}: {i['w']}x{i['h']}")
+        time.sleep(1.5)
+        seen = view(p)
+        row = p.shoot()[0]
+        i = good_photo(p, row, flat=True)
+        done.append(f"{n.text or rid}: {i['w']}x{i['h']}, {photo_as_seen(p, p.fetch(row), seen, n.text)}")
     if not done:
         raise Skip("nessun pulsante zoom")
     return "; ".join(done)
@@ -741,6 +875,246 @@ def t_miniature(p):
     p.check_live("rientro", 12, flat=True)
     out.append(look("dopo il rientro"))
     good_photo(p, p.shoot(sec=30)[0], flat=True)
+    return "; ".join(out)
+
+
+@test("Passaggi tra modalità e fotocamere, ripresi dallo schermo", "zoom")
+def t_filmed(p):
+    """Il filmato resta tra i risultati. In nessun momento il mirino deve essere buio."""
+    p.fresh(clear=True)
+    p.check_live("avvio", 20)
+    l, t, r, b = p.viewfinder()
+    film, here = "/sdcard/passaggi.mp4", os.path.join(p.out, "passaggi.mp4")
+    rec = subprocess.Popen(["adb", "shell", f"screenrecord --time-limit 120 --bit-rate 10000000 {film}"], stdout=subprocess.DEVNULL)
+    time.sleep(2.5)
+    began, steps = time.time(), []
+    for rid in ("btnModeNight", "btnModePhotoStd", "btnModePortrait", "btnModeMacro", "btnModePhotoStd", "btnPrimaryVideo", "btnVideoNight",
+                "btnSwitchCamera", "btnPrimaryPhoto", "btnPrimaryVideo", "btnSwitchCamera", "btnPrimaryPhoto", "btnSwitchCamera", "btnSwitchCamera"):
+        n = p.wait_id(rid, 25)
+        steps.append(f"{time.time() - began:.2f} {rid}")
+        p.tap_xy(n.cx, n.cy)
+        time.sleep(3.2)
+    p.sh("pkill -INT screenrecord")
+    rec.wait(30)
+    if not p.pull(film, here):
+        raise Skip("questo telefono non registra lo schermo")
+    size = p.screen().size
+    raw = run(["ffmpeg", "-v", "error", "-i", here, "-vf", "fps=20,scale=90:195,format=gray", "-f", "rawvideo", "-"], 120, binary=True)
+    f = np.frombuffer(raw, np.uint8)
+    f = f[:len(f) // (90 * 195) * 90 * 195].reshape(-1, 195, 90)
+    x0, x1 = int((l + (r - l) * 0.3) * 90 / size[0]), int((r - (r - l) * 0.3) * 90 / size[0])
+    y0, y1 = int((t + (b - t) * 0.3) * 195 / size[1]), int((b - (b - t) * 0.3) * 195 / size[1])
+    light = f[:, y0:y1, x0:x1].mean(axis=(1, 2))
+    with open(os.path.join(p.out, "passaggi.txt"), "w") as fh:
+        fh.write("\n".join(steps) + "\n\n" + "\n".join(f"{i / 20:.2f} {v:.0f}" for i, v in enumerate(light)))
+    dark = [i / 20 for i, v in enumerate(light) if v < 12]
+    if len(light) < 200:
+        raise Skip(f"filmato troppo corto: {len(light)} immagini")
+    if dark:
+        raise Fail(f"mirino buio per {len(dark) / 20:.2f} s, da {dark[0]:.2f} s del filmato (tocchi: {', '.join(steps)})")
+    return f"{len(steps)} passaggi, luce da {light.min():.0f} a {light.max():.0f}"
+
+
+def has_gain_map(path):
+    data = open(path, "rb").read()
+    return b"hdrgm" in data or b"urn:iso:std:iso:ts:21496" in data
+
+
+@test("Ultra HDR acceso: lo zoom resta fluido e la foto resta Ultra HDR", "zoom")
+def t_uhdr_zoom(p):
+    """CameraX rifiuta Ultra HDR insieme a un effetto: l'app ripiegava sul mirino a scatti, ovunque e fino alla chiusura."""
+    if p.api < 34:
+        raise Skip("Ultra HDR c'è da Android 14")
+    p.fresh(clear=True)
+    p.check_live("avvio", 15)
+    setting(p, "btnSettingsUhdrOn")
+    out = []
+    for where, front in (("posteriore", False), ("frontale", True), ("di nuovo posteriore", False)):
+        if out:
+            p.tap("btnSwitchCamera", settle=3)
+        p.vf = None
+        p.check_live(where, 20)
+        for n in zoom_bar(p):
+            p.tap_xy(n.cx, n.cy)
+            time.sleep(1.5)
+        p.check_live(where + " dopo lo zoom", 10, flat=True)
+        path = p.fetch(p.shoot(sec=40)[0])
+        text = must_be_fluid(p, where)
+        hdr = has_gain_map(path)
+        out.append(f"{where}: foto {told(text, 'Risoluzione foto')}, Ultra HDR chiesto/attivo {told(text, 'Ultra HDR richiesto/attivo')}, mappa HDR {'sì' if hdr else 'no'}")
+        # Non tutte le frontali lo offrono; ma passandoci la scelta non si deve perdere
+        if not hdr and not front:
+            if len(out) == 1 and "true" not in told(text, "Ultra HDR richiesto/attivo"):
+                raise Skip("questa fotocamera non offre Ultra HDR")
+            raise Fail("; ".join(out))
+    return "; ".join(out)
+
+
+@test("Zoom fluido e pulsanti in ogni modalità, davanti e dietro", "zoom")
+def t_zoom_modes(p):
+    p.fresh(clear=True)
+    p.check_live("avvio", 15)
+    out = []
+
+    def go(where, rid, front):
+        p.tap(rid, settle=2.8)
+        p.vf = None
+        p.check_live(where, 20, flat=True)
+        first = check_bar(p, where, front)
+        for n in zoom_bar(p)[::-1]:
+            p.tap_xy(n.cx, n.cy)
+            time.sleep(1.8)
+            p.check_live(f"{where}, zoom {n.text}", 12, flat=True)
+        check_bar(p, where + " dopo lo zoom", front)
+        text = must_be_fluid(p, where)
+        trips = re.findall(r"^    (\S.*)$", text, re.M)
+        out.append(f"{where} {first}" + (f" [{trips[-1][:70]}]" if trips else ""))
+
+    for step in (("Ritratto", "btnModePortrait", False), ("Macro", "btnModeMacro", False), ("Notturna", "btnModeNight", False),
+                 ("frontale", "btnSwitchCamera", True), ("frontale Ritratto", "btnModePortrait", True),
+                 ("video frontale", "btnPrimaryVideo", True), ("video", "btnSwitchCamera", False),
+                 ("Video Notturno", "btnVideoNight", False), ("Foto", "btnPrimaryPhoto", False)):
+        go(*step)
+    good_photo(p, p.shoot(sec=40)[0], flat=True)
+    return "; ".join(out)
+
+
+@test("Notturna gestita dal telefono: mirino fluido, zoom e foto", "notte")
+def t_makers_night(p):
+    """Sui Pixel la Notturna è una sessione del telefono, che può non dire con quale zoom riprende. Vedi estensioni.py."""
+    out = []
+    for silent in (False, True):
+        kind = "muta" if silent else "che dice lo zoom"
+        p.sh(f"setprop debug.gcampro.muta {int(silent)}")
+        p.fresh(clear=not silent)
+        p.check_live("avvio", 20)
+        p.tap("btnModeNight", settle=4)
+        p.vf = None
+        live = p.check_live(f"Notturna {kind}", 25)
+        if "Night Sight" not in status_text(p):
+            raise Skip("questo telefono non offre la sua Notturna alle app: " + status_text(p))
+        p.snap("notturna_del_telefono")
+        time.sleep(3)
+        wide = view(p)
+        seen = {}
+        for rid in ("btnLens2x", "btnLens1x", "btnLens2x"):
+            p.tap(rid, settle=4)
+            p.check_live(f"Notturna {kind}, {rid}", 15, flat=True)
+            seen[rid] = framing(wide, view(p))
+        text = must_be_fluid(p, f"Notturna {kind}")
+        how = " | ".join(re.findall(r"^Evento: (.*zoom dei fotogrammi.*)$", text, re.M))
+        note = f"{kind}: {live}; {how}; 2x {seen['btnLens2x'][0]:.2f} ({seen['btnLens2x'][1]:.2f}), 1x {seen['btnLens1x'][0]:.2f} ({seen['btnLens1x'][1]:.2f})"
+        if told(text, "Estensione attiva") != "NOTTURNA" or ("riconosciuto" in how) != silent:
+            raise Fail(note + "; estensione " + told(text, "Estensione attiva"))
+        if not 1.75 < seen["btnLens2x"][0] < 2.3 or not 0.9 < seen["btnLens1x"][0] < 1.12:
+            raise Fail("zoom sbagliato nel mirino, " + note)
+        now = view(p)
+        row = p.shoot(sec=60)[0]
+        i = good_photo(p, row, flat=True)
+        note += f"; foto {i['w']}x{i['h']}, {photo_as_seen(p, p.fetch(row), now, 'Notturna 2x')}"
+        p.tap("btnModePhotoStd", settle=3)
+        p.vf = None
+        p.check_live("ritorno a Foto", 20, flat=True)
+        check_bar(p, "ritorno a Foto", False)
+        out.append(note)
+    p.sh("setprop debug.gcampro.muta 0")
+    return "; ".join(out)
+
+
+@test("Pulsanti dello zoom sempre visibili, anche cambiando con il cursore aperto", "cambio")
+def t_bar_always(p):
+    """Nella registrazione del 29/12 passando alla frontale, ai video e di nuovo dietro sparivano e non tornavano più."""
+    p.fresh(clear=True)
+    p.check_live("avvio", 12)
+    front, steps, darkest = False, 0, 255.0
+    l, t, r, b = p.viewfinder()
+    middle = (l + (r - l) // 3, t + (b - t) // 3, r - (r - l) // 3, b - (b - t) // 3)
+    for dial in (False, True):
+        for rid in ("btnSwitchCamera", "btnPrimaryVideo", "btnSwitchCamera", "btnPrimaryPhoto", "btnSwitchCamera", "btnPrimaryVideo",
+                    "btnPrimaryPhoto", "btnSwitchCamera", "btnModePortrait", "btnSwitchCamera", "btnSwitchCamera", "btnModeNight",
+                    "btnSwitchCamera", "btnSwitchCamera", "btnModeMacro", "btnModePhotoStd"):
+            nodes = p.dump()
+            n, bar = p.find(rid, nodes), zoom_bar(p, nodes)
+            if not n:
+                raise Fail(f"'{rid}' non è sullo schermo")
+            if dial:
+                # Trascinando il dito sui pulsanti si apre il cursore; mentre è ancora aperto si tocca altrove
+                p.sh(f"input swipe {bar[0].cx} {bar[0].cy} {bar[-1].cx} {bar[-1].cy} 450; input tap {n.cx} {n.cy}")
+            else:
+                p.tap_xy(n.cx, n.cy)
+            if rid == "btnSwitchCamera":
+                front = not front
+            steps += 1
+            where = f"passo {steps}, {rid[3:]}, {'frontale' if front else 'posteriore'}{', cursore aperto' if dial else ''}"
+            # Durante il passaggio si deve vedere l'ultima immagine o quella nuova, mai il buio
+            for _ in range(3):
+                light = float(np.asarray(p.screen().crop(middle).convert("L"), dtype=np.float32).mean())
+                darkest = min(darkest, light)
+                if light < 12:
+                    p.snap("passaggio_nero")
+                    raise Fail(f"{where}: mirino nero durante il passaggio (luce {light:.0f})")
+            check_bar(p, where, front)
+        p.vf = None
+        p.check_live("alla fine del giro", 12)
+    good_photo(p, p.shoot()[0])
+    return f"{steps} passaggi, luce minima durante i passaggi {darkest:.0f}"
+
+
+@test("Frontale: solo Foto e Ritratto, zoom uguale in foto e video", "cambio")
+def t_front_same(p):
+    p.fresh(clear=True)
+    p.tap("btnModeNight", settle=2.0)
+    p.tap("btnSwitchCamera", settle=2.5)
+    p.vf = None
+    p.check_live("frontale", 12)
+    nodes = p.dump()
+    p.snap("frontale_modi")
+    for rid, wanted in (("btnModeNight", False), ("btnModeMacro", False), ("btnModePortrait", True), ("btnModePhotoStd", True)):
+        if bool(p.find(rid, nodes)) != wanted:
+            raise Fail(f"frontale: '{rid}' {'manca' if wanted else 'è ancora lì'}")
+    out = []
+    for rid in ("btnLens05x", "btnLens1x"):
+        p.tap(rid, settle=1.5)
+        seen = [(check_bar(p, "frontale foto", True), asked_zoom(p))]
+        for go in ("btnPrimaryVideo", "btnPrimaryPhoto"):
+            p.tap(go, settle=2.5)
+            seen.append((check_bar(p, "frontale " + go[10:], True), asked_zoom(p)))
+        zooms = [z for _, z in seen if z]
+        if len({t for t, _ in seen}) > 1 or zooms and max(zooms) - min(zooms) > 0.03:
+            raise Fail(f"foto, video, foto: {seen}")
+        out.append(f"{seen[0][0]} = {seen[0][1]}x alla fotocamera")
+    if out[0].split(" ")[0] == out[1].split(" ")[0]:
+        raise Fail(f"i due pulsanti fanno lo stesso: {out}")
+    p.tap("btnSwitchCamera", settle=2.5)
+    p.vf = None
+    p.check_live("posteriore", 12)
+    nodes = p.dump()
+    if not p.find("btnModeNight", nodes) or not p.find("btnModeMacro", nodes) or "Notturna" not in status_text(p, nodes):
+        raise Fail(f"tornando dietro non si ritrova la Notturna: {status_text(p, nodes)}")
+    return "; ".join(out) + "; tornando dietro ritrova la Notturna"
+
+
+@test("Scatto subito dopo aver cambiato modalità o fotocamera", "cambio")
+def t_shot_right_after(p):
+    p.fresh(clear=True)
+    p.check_live("avvio", 12)
+    out = []
+    for rid in ("btnModeNight", "btnModePortrait", "btnModeMacro", "btnModePhotoStd", "btnSwitchCamera", "btnSwitchCamera"):
+        nodes = p.dump()
+        n, s = p.find(rid, nodes), p.find("btnShutter", nodes)
+        if not n or not s:
+            raise Fail(f"'{rid}' non è sullo schermo")
+        before = p.media()
+        p.sh(f"input tap {n.cx} {n.cy}; input tap {s.cx} {s.cy}")
+        got = p.wait_new(before, "images", 1, 40)
+        if not got:
+            raise Fail(f"{rid} e subito lo scatto: nessuna foto")
+        i = good_photo(p, got[0])
+        out.append(f"{rid[3:]} {i['w']}x{i['h']}")
+        time.sleep(1.5)
+        p.vf = None
+        p.check_live("dopo " + rid, 12)
+        check_bar(p, "dopo " + rid)
     return "; ".join(out)
 
 
@@ -1023,9 +1397,10 @@ def probe_video(path):
 def read_video(p, row, patience=15):
     """CameraX mostra il video in galleria mentre lo sta ancora chiudendo, e su un telefono lento la prima copia può essere
     monca: si riprova per qualche secondo prima di dire che è rovinato."""
-    end = time.time() + patience
+    end, tries = time.time() + patience, 0
     while True:
-        path = p.fetch(row)
+        path = p.fetch(row, direct=tries > 1)
+        tries += 1
         try:
             return path, probe_video(path)
         except Fail as e:
@@ -1692,7 +2067,7 @@ def main():
             results.append({"prova": name, "gruppo": group, "esito": "NON ESEGUITA", "nota": "tempo scaduto"})
             continue
         t = time.time()
-        p.fluid = a.mirino == "fluido" or (a.mirino == "auto" and group == "zoom")
+        p.fluid = a.mirino == "fluido" or (a.mirino == "auto" and group in ("zoom", "notte"))
         try:
             note = fn(p) or ""
             state = "OK"
@@ -1723,6 +2098,7 @@ def main():
                 pass
             with open(os.path.join(a.out, f"log_{len(results):02d}.txt"), "w") as fh:
                 fh.write(run(["adb", "logcat", "-d", "-v", "time", "-t", "20000"], 60))
+            p.threads(os.path.join(a.out, f"fili_{len(results):02d}.txt"))
         run(["adb", "logcat", "-c"])
         results.append({"prova": name, "gruppo": group, "esito": state, "nota": note, "sec": round(time.time() - t, 1)})
         print(f"[{state:8s}] {name} ({time.time() - t:.0f}s) {note}", flush=True)

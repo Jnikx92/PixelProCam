@@ -1,3 +1,16 @@
+## Novità v6.15 (`versionCode = 129`)
+
+Zoom coerente su tutte le fotocamere e in tutte le modalità. Punto di partenza: una registrazione dello schermo sul Pixel 11 Pro XL, passando più volte tra frontale, posteriore, Foto e Video.
+
+- **Pulsanti dello zoom che sparivano**: cambiando fotocamera o modalità con il cursore ancora aperto due animazioni si contendevano la barra, e una la lasciava trasparente finché non si riapriva l'app. Ora la muove una sola (`syncLensBar`).
+- **Zoom fluido anche con Ultra HDR acceso**: CameraX rifiuta "Ultra HDR + effetto", l'app ripiegava sul mirino classico e restava lì, a scatti, su tutte le fotocamere fino alla chiusura. Il mirino fluido non tocca la foto: ora si chiede direttamente il formato della foto e le due cose vanno insieme. Se una fotocamera rifiuta, si rinuncia solo per quella.
+- **Frontale**: 0,7× e 1× sia in Foto sia nei video, dove prima gli stessi ingrandimenti si chiamavano 1× e 1,4×. Passando tra Foto e Video l'inquadratura resta quella scelta. Notturna e Macro servono alle lenti posteriori: sulla frontale non ci sono più, e tornando dietro si ritrova la modalità di prima.
+- **Zoom fluido anche in Macro e in Notturna**. Quando la Notturna la gestisce il telefono, può non dire con quale zoom riprende ogni immagine: allora lo si riconosce guardandola (`ZoomGuess`), chiedendo alla fotocamera uno zoom alla volta (`ZoomSteps`).
+- **Passaggi tra modalità e fotocamere**: niente più mirino nero per un quarto di secondo entrando in Notturna o in Video Notturno, né sfocatura che compare di colpo. L'ultima immagine sfuma, la cornice cambia misura insieme a lei e si riapre solo quando la nuova immagine è davvero sullo schermo, già allo zoom giusto. Vale lo stesso per tutti i passaggi.
+- **Zoom conservato** cambiando modalità (prima tornava spesso a 1×), anche se si cambia a metà di uno zoom.
+- **Scatto subito dopo un cambio di modalità**: la foto parte con la modalità nuova.
+- **La scelta Ultra HDR resta**: passando da una fotocamera che non lo offre si spegneva da sola.
+
 ## Novità v6.14 (`versionCode = 128`)
 
 Zoom tra 0,5× e 1× e zoom oltre 15×, corretti guardando fotogramma per fotogramma una registrazione dello schermo della 6.13 sul Pixel 11 Pro XL.
@@ -45,9 +58,9 @@ Comprende la 6.10 e la 6.11, uscite lo stesso giorno. Versione di sola revisione
 
 ### Controlli automatici
 
-- A ogni APK: 52 test sulle regole di fps, risoluzione, esposizione, fusione, EXIF e zoom fluido con i ritardi misurati sul Pixel (`app/src/test`).
+- A ogni APK: 57 test sulle regole di fps, risoluzione, esposizione, fusione, EXIF e zoom fluido con i ritardi misurati sul Pixel (`app/src/test`).
 - A ogni AAB: identità, versione, firma e librerie a 16 KB (`collaudo/controlla_aab.py`).
-- A richiesta, da Actions → "Collaudo su telefoni emulati": 51 prove dall'esterno (`collaudo/collaudo.py`) e 16 dall'interno per RAW, massima risoluzione, zoom oltre 15× e mirino con una fotocamera finta (`app/src/androidTest`).
+- A richiesta, da Actions → "Collaudo su telefoni emulati": 60 prove dall'esterno (`collaudo/collaudo.py`), anche con una Notturna "del produttore" come quella dei Pixel (`collaudo/estensioni.py`), e 17 dall'interno per RAW, massima risoluzione, zoom oltre 15× e mirino con una fotocamera finta (`app/src/androidTest`).
 
 Colori, nitidezza, fluidità, estensioni Google, 50 MP e zoom ottico si possono giudicare solo su un telefono vero.
 
