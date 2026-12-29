@@ -142,43 +142,6 @@ class PhotoToolsTest {
         }
     }
 
-    // ------------------------------------------------------------------ zoom sincronizzato
-
-    @Test
-    fun `lo zoom sincronizzato segue il dito non mostra bordi e a fermo coincide con la foto`() {
-        val m = ZoomSyncModel()
-        val ms = 1_000_000L
-        val latency = 100 * ms
-        var t = 0L
-        val sent = ArrayList<Pair<Long, Float>>()
-        fun wanted(at: Long): Float = when {
-            at < 300 * ms -> 1f
-            at < 1300 * ms -> 1f + 4f * ((at - 300 * ms).toFloat() / (1000 * ms))
-            else -> 5f
-        }
-        var worst = 0.0
-        var lastScale = 0f
-        while (t < 2600 * ms) {
-            m.onDesiredZoom(wanted(t), t)
-            m.onCameraCommand(wanted(t), t)
-            sent.add(t to wanted(t))
-            if ((t / ms) % 33 == 0L) {
-                val frameT = t - 30 * ms
-                val z = sent.lastOrNull { it.first <= t - latency }?.second ?: 1f
-                m.onFrameResult(frameT, z)
-                m.onFrameLatched(frameT, t)
-                val scale = m.resolveScale(frameT, t)
-                assertTrue("scala $scale mostrerebbe bordi neri", scale >= 1f && scale.isFinite())
-                if (t in 500 * ms..1250 * ms) worst = maxOf(worst, abs(scale * z / wanted(t) - 1.0))
-                lastScale = scale
-            }
-            t += ms
-        }
-        assertTrue("durante il movimento sbaglia del ${(worst * 100).toInt()}%", worst < 0.08)
-        assertEquals("a zoom fermo niente ingrandimento finto", 1f, lastScale, 0.002f)
-        assertTrue(m.isIdle(t + 1_000 * ms))
-    }
-
     // ------------------------------------------------------------------ telefoni sconosciuti
 
     @Test

@@ -1,3 +1,16 @@
+## Novità v6.13 (`versionCode = 127`)
+
+Zoom senza scatti, in Foto e nei video. Punto di partenza: due registrazioni dello schermo fatte sul Pixel 11 Pro XL, misurate fotogramma per fotogramma (GcamPro e Fotocamera Pixel, che ha gli stessi difetti).
+
+- **Perché scattava**: la fotocamera impiega 150-350 ms per arrivare allo zoom chiesto, di più se deve accendere un'altra lente. Il mirino poteva ingrandire al massimo 4,2 volte, quindi si fermava fino a 145 ms e poi saltava (×2,4 in avanti, ×4,3 indietro in un solo fotogramma). Le lenti guardano punti diversi: a ogni cambio l'immagine si spostava di lato fino al 44%. E un'immagine ogni tanto andava persa o doppia.
+- **Ora** (`ZoomRamp`, `ZoomSyncModel`): il mirino segue una curva sua, a ogni aggiornamento dello schermo, e ingrandisce l'immagine più adatta tra le ultime sei. La fotocamera riceve in anticipo lo zoom che servirà, e la lente successiva si sveglia prima. Indietro si parte già quando il dito tocca il pulsante e il passo si regola sul tempo che la lente larga impiega davvero ad arrivare.
+- **Cambi di lente nascosti** (`LensAligner`, `LensBridge`): le due immagini si confrontano in pochi millesimi, la nuova parte allineata e con la stessa luce della vecchia, poi scivola piano al suo posto. Gli spostamenti si imparano e restano memorizzati.
+- **Cadenza regolare** (`ZoomViewfinder`): si disegna a metà tra due aggiornamenti dello schermo, così nessuna immagine si perde; durante lo zoom lo schermo va alla frequenza massima (120 Hz). Con poca luce il mirino non scende sotto 24 immagini al secondo, dove il telefono lo offre (prima 15).
+- **Con il dito** (carosello, pizzico, tieni premuto): stesso trattamento, e passando a una lente più larga la fotocamera lascia un margine per far rientrare lo spostamento.
+- **Anche nei video** (`AppleGradeVideoEffect`): lo stesso motore disegna il mirino e il filmato, a piena risoluzione tranne pochi fotogrammi durante un cambio di lente. Vale per i video SDR; con H.265 a 10 bit lo zoom resta quello della fotocamera.
+- **Pulsanti zoom**: i numeri diventano scuri mentre la pillola bianca ci passa sopra, prima sparivano.
+- **Diagnostica**: elenca gli ultimi zoom con ritardo, passo più lungo, fermate e cambi di lente.
+
 ## Novità v6.12 (`versionCode = 126`)
 
 Comprende la 6.10 e la 6.11, uscite lo stesso giorno. Versione di sola revisione: niente funzioni nuove, ma i difetti trovati rileggendo tutto il codice della fotocamera e usando l'app su telefoni emulati con Android 10, 14, 16 e 17.
@@ -16,9 +29,9 @@ Comprende la 6.10 e la 6.11, uscite lo stesso giorno. Versione di sola revisione
 
 ### Controlli automatici
 
-- A ogni APK: 30 test sulle regole di fps, risoluzione, esposizione, fusione ed EXIF (`app/src/test`).
+- A ogni APK: 44 test sulle regole di fps, risoluzione, esposizione, fusione, EXIF e zoom fluido con i ritardi misurati sul Pixel (`app/src/test`).
 - A ogni AAB: identità, versione, firma e librerie a 16 KB (`collaudo/controlla_aab.py`).
-- A richiesta, da Actions → "Collaudo su telefoni emulati": 48 prove dall'esterno (`collaudo/collaudo.py`) e 10 dall'interno per RAW, massima risoluzione e zoom oltre 15× (`app/src/androidTest`).
+- A richiesta, da Actions → "Collaudo su telefoni emulati": 49 prove dall'esterno (`collaudo/collaudo.py`) e 14 dall'interno per RAW, massima risoluzione, zoom oltre 15× e mirino con una fotocamera finta (`app/src/androidTest`).
 
 Colori, nitidezza, fluidità, estensioni Google, 50 MP e zoom ottico si possono giudicare solo su un telefono vero.
 
