@@ -13,7 +13,11 @@ on:
         default: '["34", "37.2"]'
       prove:
         description: 'Gruppi di prove dall esterno, uno per telefono emulato ([] = nessuno; ~testo sceglie per nome)'
-        default: '["avvio,foto,modi,zoom,cambio,pro,raw", "video,ciclo,opzioni,memoria,monkey"]'
+        default: '["avvio,foto,modi,zoom,cambio,pro,raw", "video,ciclo,opzioni,memoria,monkey", "notte"]'
+      dentro:
+        description: 'Anche le prove dall interno (app/src/androidTest)'
+        type: boolean
+        default: true
   push:
     branches: [ 'collaudo/**' ]
 
@@ -76,7 +80,7 @@ jobs:
       fail-fast: false
       matrix:
         android: ${{ fromJSON(inputs.android || '["34", "37.2"]') }}
-        prove: ${{ fromJSON(inputs.prove || '["avvio,foto,modi,zoom,cambio,pro,raw", "video,ciclo,opzioni,memoria,monkey"]') }}
+        prove: ${{ fromJSON(inputs.prove || '["avvio,foto,modi,zoom,cambio,pro,raw", "video,ciclo,opzioni,memoria,monkey", "notte"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -85,6 +89,11 @@ jobs:
           path: apk
       - name: Avvia il telefono emulato
         run: bash collaudo/emulatore.sh ${{ matrix.android }}
+        env:
+          EMU_EXTRA: ${{ contains(matrix.prove, 'notte') && '-writable-system' || '' }}
+      - name: Notturna del produttore, come sui Pixel
+        if: contains(matrix.prove, 'notte')
+        run: python3 collaudo/estensioni.py
       - name: Prove
         run: |
           python3 collaudo/collaudo.py --titolo "Android ${{ matrix.android }}" --pkg com.nico.gcampro.prova --apk apk/prova.apk \
@@ -99,6 +108,7 @@ jobs:
 
   diretto:
     needs: controlli
+    if: inputs.dentro != false
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:

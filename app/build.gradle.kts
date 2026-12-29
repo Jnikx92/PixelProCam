@@ -19,8 +19,8 @@ android {
         applicationId = "com.nico.gcampro"
         minSdk = 29
         targetSdk = 36
-        versionCode = 128
-        versionName = "6.14"
+        versionCode = 130
+        versionName = "6.16"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

@@ -40,6 +40,8 @@ class ZoomSyncModel {
         private const val LENS_STEADY = 4
         private const val HISTORY = 48
         private const val NEW_LENS_MARGIN = 0.33
+        private const val STEP_AHEAD = 0.45
+        private const val LATCHED_RING = 15
         private const val RECORD_MARGIN_NS = 10_000_000.0
         private const val RECORD_AHEAD_NS = 20_000_000L
 
@@ -163,6 +165,8 @@ class ZoomSyncModel {
     private val shownPast = DoubleArray(HISTORY)
     private var shownCount = 0
     private var latencyPending = false
+    private val latchedTs = LongArray(LATCHED_RING)
+    private var latchedCount = 0
     private var resultDelayNs = 0.0
     private var startedNs = 0L
 
@@ -185,6 +189,7 @@ class ZoomSyncModel {
         lastWantChangeNs = 0L
         lastLatchedTs = 0L
         latencyPending = false
+        latchedCount = 0
         startedNs = 0L
         shownCount = 0
         stillDrift()
@@ -214,6 +219,7 @@ class ZoomSyncModel {
         hasWaiting = false
         lastLatchedTs = 0L
         latencyPending = false
+        latchedCount = 0
         startedNs = 0L
         shownCount = 0
         stillDrift()
@@ -380,6 +386,7 @@ class ZoomSyncModel {
         lastLatchedTs = frameTimestampNs
         lastLatchedNs = nowNs
         latencyPending = true
+        latchedTs[latchedCount++ % LATCHED_RING] = frameTimestampNs
         val delay = (nowNs - frameTimestampNs).toDouble()
         if (delay in 1e6..4e8) pipelineNs += (delay - pipelineNs) * 0.06
         val at = exactIndex(frameTimestampNs)
@@ -530,6 +537,21 @@ class ZoomSyncModel {
         shownPast[last]
     }
 
+    /**
+     * Quanti dei fotogrammi arrivati da poco (0-1) hanno i loro dati, cioè lo stesso orario. Meno di uno se il telefono non
+     * li manda o usa per le immagini un altro orologio. NaN = ancora troppo presto per dirlo.
+     */
+    fun knownShare(): Float = synchronized(lock) {
+        if (latchedCount < LATCHED_RING) return@synchronized Float.NaN
+        // Gli ultimissimi possono essere solo in ritardo
+        val from = latchedCount - LATCHED_RING
+        val until = latchedCount - 3
+        (from until until).count { exactIndex(latchedTs[it % LATCHED_RING]) >= 0 } / (until - from).toFloat()
+    }
+
+    /** I dati ricevuti finora non valgono: da qui in poi li ricava il mirino dalle immagini. */
+    fun forgetFrames() = synchronized(lock) { frameCount = 0 }
+
     /** True se qualcuno comunica zoom desiderato e dati dei fotogrammi: altrimenti non c'è niente da seguire. */
     fun isFed(): Boolean = synchronized(lock) { wantCount > 0 && frameCount > 0 }
 
@@ -577,8 +599,9 @@ class ZoomSyncModel {
     /**
      * Zoom da chiedere alla fotocamera durante pinch e slider. In avanti coincide con quello desiderato (la GPU
      * ingrandisce il fotogramma più ampio); indietro anticipa di una latenza, così il campo largo è già pronto.
+     * [stepwise] = si può chiedere uno zoom alla volta ([ZoomSteps]): tornando indietro si anticipa il doppio, e subito.
      */
-    fun cameraZoomForScrub(desired: Float, nowNs: Long): Float = synchronized(lock) {
+    fun cameraZoomForScrub(desired: Float, nowNs: Long, stepwise: Boolean = false): Float = synchronized(lock) {
         if (wantCount < 3 || desired <= 0f) return@synchronized desired
         val a = (wantCount - 1) % WANT_RING
         val b = (wantCount - 3) % WANT_RING
@@ -588,7 +611,8 @@ class ZoomSyncModel {
         val velocity = ((wantLog[a] - wantLog[b]) / span).coerceIn(-9.0, 9.0)
         if (velocity >= -0.05) return@synchronized desired
         val leadS = max(latencyNs, frameIntervalNs * 2.4).coerceIn(MIN_LATENCY_NS, MAX_LATENCY_NS) / 1e9 * 1.15
-        var ask = ln(desired.toDouble()) + max(velocity * leadS, -0.85)
+        val ahead = if (stepwise) (velocity * leadS * 2.2).coerceIn(-1.1, -STEP_AHEAD) else max(velocity * leadS, -0.85)
+        var ask = ln(desired.toDouble()) + ahead
         // Appena si passa alla lente più larga conviene che inquadri un po' di più del necessario: con quel margine lo
         // spostamento tra le due lenti può rientrare piano, invece che tutto in un colpo
         for (start in lensStarts) if (ask < start && ask > start - NEW_LENS_MARGIN) ask = start - NEW_LENS_MARGIN

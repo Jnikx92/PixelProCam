@@ -182,6 +182,28 @@ class CameraChoicesTest {
         }
     }
 
+    // ------------------------------------------------------------------ zoom della frontale
+
+    @Test
+    fun `davanti i due pulsanti inquadrano quello che dicono`() {
+        // Limiti veri di alcune frontali: la solita, una con una lente più ampia, una con poco zoom digitale
+        for ((least, most) in listOf(1f to 8f, 0.7f to 7f, 1f to 1.5f)) {
+            for ((zoom, ratio) in listOf(FrontZoom.PHOTO to 1.26f, FrontZoom.VIDEO to 1.4f)) {
+                val wide = zoom.toHardware(zoom.wide, least, most)
+                assertEquals("$zoom, primo pulsante: tutto il campo", least, wide, 0.001f)
+                assertEquals("$zoom, secondo pulsante", ratio, zoom.toHardware(zoom.close, least, most) / wide, 0.001f)
+                for (stop in zoom.stops) {
+                    assertEquals("$zoom, andata e ritorno", stop, zoom.toDisplay(zoom.toHardware(stop, least, most), least), 0.001f)
+                }
+                assertTrue("si apre su uno dei due pulsanti", FrontZoom.START == zoom.wide || FrontZoom.START == zoom.close)
+                assertEquals(zoom.wide, zoom.stops.first(), 0f)
+                assertEquals(zoom.close, zoom.stops.last(), 0f)
+            }
+        }
+        assertEquals("nei video 1,2x è davvero 1,2", 1.2f, FrontZoom.VIDEO.toHardware(1.2f, 1f, 8f), 0.001f)
+        assertEquals("mai oltre i limiti della fotocamera", 1.2f, FrontZoom.VIDEO.toHardware(1.4f, 1f, 1.2f), 0.001f)
+    }
+
     // ------------------------------------------------------------------ modi supportati
 
     @Test

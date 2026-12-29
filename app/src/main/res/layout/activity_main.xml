@@ -149,7 +149,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="match_parent"
                     android:scaleType="centerCrop"
-                    android:visibility="gone"
+                    android:visibility="invisible"
                     android:contentDescription="Transizione fluida" />
 
                 <!-- Maschera angoli arrotondati (22dp) sempre in cima al mirino durante le transizioni -->

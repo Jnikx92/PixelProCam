@@ -89,7 +89,10 @@ class ZoomViewfinderTest {
 
     private fun lensFor(zoom: Double) = if (zoom < 0.999) 0 else if (zoom < 2.99) 1 else 2
 
-    private inner class FakeCamera(val view: ZoomViewfinder, val input: ZoomViewfinder.Input, start: Double, val fps: Int = 30) {
+    /** [silent] = non dice con quale zoom riprende, come può fare il telefono nella sua Notturna. */
+    private inner class FakeCamera(
+        val view: ZoomViewfinder, val input: ZoomViewfinder.Input, start: Double, val fps: Int = 30, val silent: Boolean = false
+    ) {
         private val commands = Collections.synchronizedList(arrayListOf(0L to start))
         private val writer = ImageWriter.newInstance(input.surface, 3, PixelFormat.RGBA_8888)
         private val pixels = ByteArray(W * H * 4)
@@ -101,12 +104,23 @@ class ZoomViewfinderTest {
         @Volatile var handY = 0.0
         val sent: MutableList<Long> = Collections.synchronizedList(ArrayList<Long>())
         val lastAsked: Double get() = synchronized(commands) { commands.last().second }
+        private val steps = ZoomSteps().also { it.start(start.toFloat()) }
 
-        fun ask(zoom: Double) {
-            if (abs(zoom - lastAsked) < 0.002) return
+        /** [last] = il movimento è finito. Ritorna false se bisogna riprovare tra poco. */
+        fun ask(zoom: Double, last: Boolean = false): Boolean {
+            if (abs(zoom - lastAsked) < 0.002) return !silent || synchronized(steps) { !steps.waiting }
             val now = System.nanoTime()
+            if (silent && !synchronized(steps) { steps.allows(zoom.toFloat(), now, last) }) return false
             view.model.onCameraCommand(zoom.toFloat(), now)
+            view.onCameraAsked(zoom.toFloat())
             commands.add(now to zoom)
+            return !silent
+        }
+
+        /** Da adesso il mirino deve capire da solo lo zoom delle immagini. */
+        fun goSilent() {
+            view.onZoomSeen = { seen -> synchronized(steps) { steps.onSeen(seen) } }
+            view.guessZoom(lastAsked.toFloat())
         }
 
         private val thread = Thread {
@@ -132,7 +146,7 @@ class ZoomViewfinderTest {
                 val image = writer.dequeueInputImage()
                 draw(image, zoom, lens)
                 image.timestamp = ts
-                view.onFrameResult(ts, zoom.toFloat(), "/6.9")
+                if (!silent) view.onFrameResult(ts, zoom.toFloat(), "/6.9")
                 sent.add(ts)
                 writer.queueInputImage(image)
                 next += 1_000_000_000L / fps
@@ -278,7 +292,9 @@ class ZoomViewfinderTest {
         return result!!.getOrThrow()
     }
 
-    private fun open(painter: VideoGradePainter?, screens: List<Pair<Screen, Boolean>>, start: Double, fps: Int = 30): Pair<ZoomViewfinder, FakeCamera> {
+    private fun open(
+        painter: VideoGradePainter?, screens: List<Pair<Screen, Boolean>>, start: Double, fps: Int = 30, silent: Boolean = false
+    ): Pair<ZoomViewfinder, FakeCamera> {
         val view = ZoomViewfinder("mirino in prova", painter)
         closing.add { view.release() }
         assertTrue("OpenGL non pronto", view.prepare(8_000L))
@@ -289,13 +305,18 @@ class ZoomViewfinderTest {
         for ((screen, recording) in screens) {
             onGl(view) { view.openOutput(screen.reader.surface, W, H, recording) { out, source -> source.copyInto(out) } }!!
         }
-        val camera = FakeCamera(view, input, start, fps)
+        val camera = FakeCamera(view, input, start, fps, silent)
         closing.add { camera.stop() }
         // Si aspettano le prime immagini e la prova a vuoto dei programmi: senza scheda grafica ognuno costa due secondi
         val deadline = SystemClock.elapsedRealtime() + 30_000L
         fun ready() = view.isWarm && screens.all { it.first.shots.size >= 20 }
         while (!ready() && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(50L)
         assertTrue("pronto: ${view.isWarm}, immagini ${screens.map { it.first.shots.size }}", ready())
+        if (silent) {
+            assertEquals("si capisce che la fotocamera non dice lo zoom", 0f, view.model.knownShare(), 0.001f)
+            camera.goSilent()
+            SystemClock.sleep(300L)
+        }
         screens.forEach { it.first.upTo(System.nanoTime()) }
         return view to camera
     }
@@ -314,8 +335,9 @@ class ZoomViewfinderTest {
             if (s >= ramp.seconds) break
             SystemClock.sleep(16L)
         }
-        camera.ask(to)
         view.setDesiredZoom(to.toFloat(), System.nanoTime())
+        val deadline = SystemClock.elapsedRealtime() + 4_000L
+        while (!camera.ask(to, last = true) && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(16L)
     }
 
     /**
@@ -385,21 +407,25 @@ class ZoomViewfinderTest {
             step = max(step, abs(stops(a.zoom, b.zoom)) / frames)
             side = max(side, max(abs(b.x - a.x), abs(b.y - a.y)) * a.zoom / frames)
         }
+        // Se il telefono emulato si è bloccato un attimo, subito dopo lo zoom recupera e i passaggi tra lenti sono meno precisi
+        val pause = all.zipWithNext { a, b -> (b.t - a.t) / 1e6 }.max()
+        val limit = if (pause > 60) 0.55 else 0.36
+        val edgeLimit = if (pause > 60) 14.0 else 8.0
         val edge = shots.maxOf { it.edge }
         val end = shots.last()
         val state = onGl(view) { view.describe() }
         if (abs(end.zoom / (to * TRUTH[lensFor(to)]) - 1) > 0.02) note("$name: ARRIVO SBAGLIATO ${end.zoom}, $state; ${view.diary.lines().lastOrNull()}")
         val lens = lensFor(to)
         note(
-            "%s: %d immagini, %d in movimento, parte dopo %.0f ms, passo massimo %.2f stop, di lato %.1f%%, bordi %.1f, arrivo %.2fx".format(
-                java.util.Locale.US, name, shots.size, moving, first, step, side * 100, edge, end.zoom
+            "%s: %d immagini, %d in movimento, parte dopo %.0f ms, passo massimo %.2f stop, pausa %.0f ms, di lato %.1f%%, bordi %.1f, arrivo %.2fx".format(
+                java.util.Locale.US, name, shots.size, moving, first, step, pause, side * 100, edge, end.zoom
             )
         )
         assertTrue("$name: solo $moving immagini in movimento", moving >= 3)
-        assertTrue("$name: un passo di $step stop", step < 0.36)
+        assertTrue("$name: un passo di $step stop, pausa $pause ms", step < limit)
         // Su un telefono emulato la misura può non arrivare in tempo: allora la lente nuova appare al suo posto, come prima
         if (view.lensAligned == view.lensChanges) assertTrue("$name: di lato del ${side * 100}%", side < 0.05)
-        assertTrue("$name: bordo o immagine deformata ($edge)", edge < 8.0)
+        assertTrue("$name: bordo o immagine deformata ($edge), pausa $pause ms", edge < edgeLimit)
         assertEquals("$name: zoom finale, $state", to * TRUTH[lens], end.zoom, to * 0.015)
         assertEquals("$name: centro finale", CENTER_X[lens], end.x, 0.012 / to + 0.002)
         assertEquals("$name: centro finale in verticale", CENTER_Y[lens], end.y, 0.012 / to + 0.002)
@@ -424,6 +450,22 @@ class ZoomViewfinderTest {
         val learned = view.lensMemory.save()
         note("imparato: $learned")
         assertTrue("di quanto il dichiarato sbaglia non è stato imparato: $learned", learned.contains("s;"))
+    }
+
+    /** La Notturna del telefono può non dire con quale zoom è ripreso ogni fotogramma: lo si riconosce guardandolo. */
+    @Test
+    fun zoomOfACameraThatDoesNotTellItIsSeenInThePictures() {
+        val screen = Screen()
+        val (view, camera) = open(null, listOf(screen to false), 1.0, silent = true)
+        assertTrue(view.guessesZoom)
+        for ((name, to) in listOf("muta 1 > 2" to 2.0, "muta 2 > 1" to 1.0, "muta 1 > 0,5" to 0.5, "muta 0,5 > 4" to 4.0, "muta 4 > 1" to 1.0)) {
+            val since = System.nanoTime()
+            tap(view, camera, to)
+            // Ogni confronto passa dal processore che qui fa anche da scheda grafica: l'ultimo passo può arrivare dopo un po'
+            screen.upTo(System.nanoTime() + 2_500_000_000L)
+            check(name, view, screen, since, to)
+        }
+        note("fotocamera muta: ${view.comparisons}; ${view.diary.lines().joinToString(" | ")}")
     }
 
     // ------------------------------------------------------------------------------------------------ miniatura oltre 15x
