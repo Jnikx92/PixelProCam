@@ -26,6 +26,7 @@ import numpy as np
 from PIL import Image
 
 ACTIVITY = "com.nico.pixelprocam.MainActivity"
+PREFS = "gcampro_prefs"
 
 
 class Fail(Exception):
@@ -105,8 +106,10 @@ class FastScreen:
         if self.proc:
             self.proc.kill()
             self.proc = None
+        # Nel telefono resterebbe acceso, e Android accetta un lettore dello schermo alla volta
+        run(["adb", "shell", "pkill -f Schermo"], 15)
 
-    def read(self, timeout=20):
+    def read(self, timeout=30):
         if self.proc is None or self.proc.poll() is not None:
             self.open()
         self.proc.stdin.write(b"d\n")
@@ -172,16 +175,22 @@ class Phone:
 
     def read_screen(self, tries):
         last = ""
-        for _ in range(3 if self.fast else 0):
+        end = time.time() + 25
+        for k in range(40 if self.fast else 0):
+            if k > 2 and time.time() > end:
+                break
             try:
+                # Con lo schermo che cambia, o un'app che si sta aprendo, può non esserci ancora niente da leggere
                 rows = [Row(x) for x in self.fast.read() if x.count("\t") == 9]
                 if rows:
                     return rows
+                last = "schermo vuoto"
             except (Fail, OSError) as e:
                 last = str(e)
-            time.sleep(0.4)
+            time.sleep(0.5)
         if self.fast:
             print("  lettura veloce non riuscita, passo a uiautomator:", last[:300], flush=True)
+            self.fast.close()
             self.fast = None
         for _ in range(tries):
             last = self.sh("uiautomator dump /sdcard/ui.xml 2>&1; cat /sdcard/ui.xml", 60)
@@ -235,14 +244,40 @@ class Phone:
         self.sh(f"am force-stop {self.pkg}")
         time.sleep(0.8)
 
+    # Il mirino a zoom fluido lo disegna la scheda grafica, che qui è il processore: ogni immagine costa cento volte più
+    # che su un telefono e l'app risponde in ritardo. Lo si prova a parte (gruppo "zoom"); il resto usa quello classico
+    fluid = True
+
     def fresh(self, clear=False):
         """Riparte da capo, con le impostazioni predefinite se [clear]."""
         self.stop()
         if clear:
             self.sh(f"pm clear {self.pkg}")
             self.grant()
+        self.viewfinder_kind()
         self.start()
         self.vf = None
+        if self.fluid and self.api >= 30:
+            time.sleep(9)  # la prima volta la scheda grafica finta prepara i programmi per diversi secondi
+
+    def viewfinder_kind(self):
+        """Accende o spegne lo zoom sincronizzato nelle impostazioni salvate. Serve adb root, che sull'emulatore c'è."""
+        d = f"/data/data/{self.pkg}/shared_prefs"
+        f = f"{d}/{PREFS}.xml"
+        old = self.sh(f"cat {f} 2>/dev/null")
+        line = f'<boolean name="zoom_sync_enabled" value="{"true" if self.fluid else "false"}" />'
+        if line in old:
+            return
+        body = re.sub(r'\s*<boolean name="zoom_sync_enabled"[^>]*/>', "", old) if "<map>" in old else \
+            "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n</map>\n"
+        body = body.replace("<map>", "<map>\n    " + line, 1)
+        tmp = os.path.join(self.out, "prefs.xml")
+        with open(tmp, "w") as fh:
+            fh.write(body)
+        run(["adb", "push", tmp, "/data/local/tmp/prefs.xml"], 30)
+        os.remove(tmp)
+        self.sh(f"mkdir -p {d}; cp /data/local/tmp/prefs.xml {f}; U=$(stat -c %u /data/data/{self.pkg}); "
+                f"chown $U:$U {d} {f}; chmod 771 {d}; chmod 660 {f}; restorecon -R {d}")
 
     def grant(self, names=("CAMERA", "RECORD_AUDIO")):
         """Concede i permessi come fa la pagina Impostazioni di Android."""
@@ -309,8 +344,11 @@ class Phone:
         new = {}
         while time.time() < end:
             new = {k: v for k, v in self.media(kind).items() if k not in before and v.get("is_pending", "0") in ("0", "NULL")}
-            if len(new) >= count:
-                return list(new.values())
+            # Un video si vede in galleria già mentre si registra: è finito quando se ne conosce la durata. Guardarlo prima fa
+            # ricordare ad Android una misura del file vecchia, e la copia risulta monca
+            done = [v for v in new.values() if kind != "video" or v.get("duration", "NULL") not in ("NULL", "0", "")]
+            if len(done) >= count:
+                return done
             time.sleep(0.5)
         return list(new.values())
 
@@ -623,6 +661,89 @@ def t_zoom_drag(p):
     return fmt(i)
 
 
+def asked_zoom(p):
+    v = p.last_request().get("control.zoomRatio", "").split()
+    return float(v[0]) if v else None
+
+
+@test("Rientro con lo zoom: la fotocamera riprende da dov'era", "zoom")
+def t_zoom_return(p):
+    """Quando l'app si nasconde CameraX riporta lo zoom a 1x: al rientro le foto uscivano più larghe di ciò che si vedeva."""
+    p.fresh()
+    n = p.find("btnLens2x")
+    if not n:
+        raise Skip("nessun pulsante 2x")
+    p.tap_xy(n.cx, n.cy)
+    time.sleep(1.8)
+    before = asked_zoom(p)
+    if not before or before < 1.5:
+        raise Skip(f"zoom chiesto alla fotocamera non leggibile ({before})")
+    p.sh("input keyevent HOME")
+    time.sleep(3)
+    p.start(3)
+    p.vf = None
+    p.check_live("rientro", 12)
+    after = asked_zoom(p)
+    good_photo(p, p.shoot()[0])
+    if not after or abs(after - before) > 0.05:
+        raise Fail(f"prima di uscire {before}x, al rientro {after}x")
+    return f"{before:.2f}x prima e dopo"
+
+
+@test("Miniatura oltre 15x: mostra la vista ampia, anche dopo un'uscita", "zoom")
+def t_miniature(p):
+    if p.api < 30:
+        raise Skip("prima di Android 11 il mirino è quello classico")
+    p.fresh(clear=True)
+    p.check_live("avvio", 12)
+    time.sleep(2)
+    l, t, r, b = p.viewfinder()
+    wide = p.screen().crop((l, t, r, b))
+    n = p.find("btnOneHandZoom")
+    if not n:
+        raise Skip("cursore zoom non mostrato")
+    for _ in range(3):
+        # Un telefono emulato che si blocca per qualche secondo perde metà del gesto e si ferma prima di 15x
+        p.swipe(n.cx, n.cy, n.cx, 80, 1500)
+        time.sleep(2)
+        if p.find("zoomMinimapView"):
+            break
+    # Il riquadro inquadra un quinto del campo a 1x. Margini, rettangolo giallo e tasto in basso a destra non contano
+    w, h = wide.width / 5, wide.height / 5
+    x, y = (wide.width - w) / 2, (wide.height - h) / 2
+    good = np.asarray(wide.crop((int(x), int(y), int(x + w), int(y + h))).resize((30, 40), Image.BILINEAR), dtype=np.float32)
+    use = np.zeros((40, 30), bool)
+    use[4:36, 3:27] = True
+    use[11:29, 8:22] = False
+    use[29:, 18:] = False
+
+    def look(what):
+        end = time.time() + 10
+        m = p.find("zoomMinimapView")
+        while not m and time.time() < end:
+            time.sleep(0.8)
+            m = p.find("zoomMinimapView")
+        if not m:
+            raise Fail(f"{what}: la miniatura non compare")
+        time.sleep(1.5)
+        p.snap("miniatura_" + re.sub(r"\W+", "_", what))
+        a = np.asarray(p.screen().crop((m.l, m.t, m.r, m.b)).resize((30, 40), Image.BILINEAR), dtype=np.float32)
+        light, off = float(a[use].mean()), float(np.abs(a - good)[use].mean())
+        if light < 15 or off > 20:
+            raise Fail(f"{what}: la miniatura non mostra la vista ampia (luce {light:.0f}, differenza {off:.0f})")
+        return f"{what} luce {light:.0f}, differenza {off:.0f}"
+
+    out = [look("aperta")]
+    p.sh("input keyevent HOME")
+    time.sleep(3)
+    p.start(4)
+    p.vf = None
+    p.check_live("rientro", 12, flat=True)
+    out.append(look("dopo il rientro"))
+    good_photo(p, p.shoot(sec=30)[0], flat=True)
+    return "; ".join(out)
+
+
 @test("Fotocamera frontale: foto e ritorno", "cambio")
 def t_front(p):
     p.fresh()
@@ -899,6 +1020,21 @@ def probe_video(path):
             "audio": a["codec_name"] if a else None, "rot": rot, "mb": os.path.getsize(path) / 1e6}
 
 
+def read_video(p, row, patience=15):
+    """CameraX mostra il video in galleria mentre lo sta ancora chiudendo, e su un telefono lento la prima copia può essere
+    monca: si riprova per qualche secondo prima di dire che è rovinato."""
+    end = time.time() + patience
+    while True:
+        path = p.fetch(row)
+        try:
+            return path, probe_video(path)
+        except Fail as e:
+            if time.time() > end:
+                size = p.sh(f"stat -c %s '{row['_data']}'").strip()
+                raise Fail(f"{e} (sul telefono {size} byte, copiati {os.path.getsize(path)})")
+            time.sleep(1.5)
+
+
 def vfmt(v):
     return f"{v['w']}x{v['h']} {v['codec']}, {v['fps']:.1f} fps reali, {v['durata']:.1f}s, audio {v['audio']}, {v['mb']:.1f} MB"
 
@@ -941,8 +1077,7 @@ def record(p, sec=5, during=None):
     got = p.wait_new(before, "video", sec=25)
     if not got:
         raise Fail("il video non è stato salvato")
-    path = p.fetch(got[0])
-    v = probe_video(path)
+    path, v = read_video(p, got[0])
     video_frame_ok(p, path)
     if v["durata"] < sec * 0.5:
         raise Fail(f"video troppo corto: {vfmt(v)}")
@@ -1053,8 +1188,7 @@ def t_quick(p):
     got = p.wait_new(before, "video", sec=25)
     if not got:
         raise Fail("il video rapido non è stato salvato")
-    path = p.fetch(got[0])
-    v = probe_video(path)
+    path, v = read_video(p, got[0])
     video_frame_ok(p, path)
     time.sleep(1.5)
     p.vf = None
@@ -1081,7 +1215,7 @@ def t_video_home(p):
         where = "solo al rientro nell'app"
     if not got:
         raise Fail("il video interrotto è andato perso")
-    v = probe_video(p.fetch(got[0]))
+    _, v = read_video(p, got[0])
     p.start(3)
     p.vf = None
     p.check_live("rientro dopo il video interrotto", 12)
@@ -1376,6 +1510,7 @@ def t_toggles(p):
     out = []
     for rid in ("btnSettingsBurstOff", "btnSettingsZoomSyncOff", "btnSettingsUhdrOff", "btnSettingsQualityStd",
                 "btnSettingsUhdrOn", "btnSettingsZoomSyncOn", "btnSettingsBurstOn", "btnSettingsQualityMax",
+                "btnSettingsMiniatureLive", "btnSettingsMiniatureFluid",
                 "btnSettingsShadowBoostOn", "btnSettingsColorHarmonyLock", "btnSettingsAfTouch", "btnSettingsOisOff"):
         try:
             setting(p, rid)
@@ -1512,12 +1647,14 @@ def main():
     ap.add_argument("--pkg", required=True)
     ap.add_argument("--apk")
     ap.add_argument("--out", required=True)
-    ap.add_argument("--solo", default="")
+    ap.add_argument("--solo", default="", help="gruppi separati da virgole; ~testo sceglie le prove per nome")
     ap.add_argument("--salta", default="")
     ap.add_argument("--nome", default="", help="solo le prove il cui nome contiene questa espressione")
     ap.add_argument("--monkey", type=int, default=0)
     ap.add_argument("--titolo", default="")
     ap.add_argument("--max-min", type=float, default=45)
+    ap.add_argument("--mirino", default="auto", choices=("auto", "classico", "fluido"),
+                    help="auto = zoom fluido solo nel gruppo zoom: su un telefono emulato è troppo lento per il resto")
     ap.add_argument("--schermo", help="schermo.jar per leggere lo schermo in fretta (vedi Schermo.java)")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
@@ -1543,8 +1680,11 @@ def main():
     results = []
     t0 = time.time()
     run(["adb", "logcat", "-c"])
+    if only and "avvio" not in only:
+        p.grant()  # di solito li concede il gruppo "avvio"
     for name, group, fn in TESTS:
-        if (only and group not in only) or group in skip or (group == "monkey" and a.monkey <= 0):
+        chosen = not only or group in only or any(x[0] == "~" and re.search(x[1:], name, re.I) for x in only)
+        if not chosen or group in skip or (group == "monkey" and a.monkey <= 0):
             continue
         if a.nome and not re.search(a.nome, name, re.I):
             continue
@@ -1552,6 +1692,7 @@ def main():
             results.append({"prova": name, "gruppo": group, "esito": "NON ESEGUITA", "nota": "tempo scaduto"})
             continue
         t = time.time()
+        p.fluid = a.mirino == "fluido" or (a.mirino == "auto" and group == "zoom")
         try:
             note = fn(p) or ""
             state = "OK"

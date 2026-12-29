@@ -11,9 +11,11 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.RenderEffect
+import android.graphics.SurfaceTexture
 import android.os.Build
 import android.util.AttributeSet
 import android.view.MotionEvent
+import android.view.Surface
 import android.view.TextureView
 import android.view.View
 import android.view.ViewOutlineProvider
@@ -23,6 +25,7 @@ import kotlin.math.min
 
 /**
  * Mirino Picture-in-Picture LIVE stile Google Camera per zoom >= 15x:
+ * - Di norma lo disegna il mirino stesso con le immagini che ha già ([follow], ZoomMiniature): nessuna pausa.
  * - Modalità Hardware Dual-Stream (Pixel & multi-camera logiche): contiene un vero TextureView live
  *   collegato al sensore fisico ampio (Tele 5x nativo o Principale 1x) -> video continuo nitido, ZERO scie!
  * - Modalità Fallback sicura (durante registrazione CameraX avviata a 1x o telefoni single-stream):
@@ -53,6 +56,76 @@ class ZoomMinimapView @JvmOverloads constructor(
                 invalidate()
             }
         }
+
+    private var viewfinder: ZoomViewfinder? = null
+    private var painted: PaintedSurface? = null
+    private var drawnFov = 0f
+
+    /**
+     * Da qui in poi il riquadro lo disegna [source], insieme al mirino e senza toccare la fotocamera. Null = non più.
+     */
+    fun follow(source: ZoomViewfinder?) {
+        if (viewfinder === source) return
+        viewfinder?.showsMiniature = false
+        painted?.close()
+        painted = null
+        viewfinder = source
+        reticleLeadNormX = 0f
+        reticleLeadNormY = 0f
+        if (source == null) {
+            pipTextureView.surfaceTextureListener = null
+            isHardwareLiveStreamActive = false
+            return
+        }
+        source.showsMiniature = true
+        pipTextureView.alpha = 1f
+        isHardwareLiveStreamActive = true
+        painted = PaintedSurface(pipTextureView, source) {
+            // Il campo inquadrato dal riquadro è cambiato: il rettangolo va ridisegnato della misura giusta
+            if (abs(source.miniatureZoom - drawnFov) > drawnFov * 0.01f) invalidate()
+        }
+    }
+
+    /** La superficie del riquadro, aperta e chiusa sul thread OpenGL del mirino. */
+    private class PaintedSurface(
+        view: TextureView, private val source: ZoomViewfinder, private val onPainted: () -> Unit
+    ) : TextureView.SurfaceTextureListener {
+        private var output: ZoomViewfinder.Output? = null
+        private var surface: Surface? = null
+
+        init {
+            view.surfaceTextureListener = this
+            if (view.isAvailable) view.surfaceTexture?.let { open(it) }
+        }
+
+        private fun open(texture: SurfaceTexture) = source.executor.execute {
+            if (output == null) {
+                val s = Surface(texture)
+                output = source.openMiniature(s)
+                if (output == null) s.release() else surface = s
+            }
+        }
+
+        fun close(texture: SurfaceTexture? = null) = source.executor.execute {
+            output?.let { source.closeOutput(it) }
+            output = null
+            surface?.release()
+            surface = null
+            texture?.release()
+        }
+
+        override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) = open(texture)
+
+        override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) = Unit
+
+        override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
+            // La libera il thread che ci sta disegnando, quando ha finito
+            close(texture)
+            return false
+        }
+
+        override fun onSurfaceTextureUpdated(texture: SurfaceTexture) = onPainted()
+    }
 
     var displayFovZoom: Float = 5.0f
         set(value) {
@@ -212,6 +285,8 @@ class ZoomMinimapView @JvmOverloads constructor(
         val dy = normY - lastNormY
         lastNormX = normX
         lastNormY = normY
+        // Qui il contorno scorre davvero con il telefono: il rettangolo resta al centro
+        if (viewfinder != null) return
         reticleLeadNormX = (reticleLeadNormX * 0.72f + (dx * 0.30f)).coerceIn(-0.055f, 0.055f)
         reticleLeadNormY = (reticleLeadNormY * 0.72f + (dy * 0.30f)).coerceIn(-0.055f, 0.055f)
         if (visibility == View.VISIBLE) invalidate()
@@ -282,7 +357,9 @@ class ZoomMinimapView @JvmOverloads constructor(
         canvas.clipPath(clipPath)
 
         // 2. Rettangolo giallo centrato proporzionale allo zoom reale (displayFovZoom / currentZoom)
-        val ratio = (displayFovZoom / currentZoom.coerceAtLeast(1f)).coerceIn(0.11f, 0.78f)
+        val fov = viewfinder?.miniatureZoom ?: displayFovZoom
+        drawnFov = fov
+        val ratio = (fov / currentZoom.coerceAtLeast(1f)).coerceIn(0.11f, 0.78f)
         val boxW = (w * ratio).coerceAtLeast(14f * density)
         val boxH = (h * ratio).coerceAtLeast(18f * density)
 
@@ -299,9 +376,12 @@ class ZoomMinimapView @JvmOverloads constructor(
         reticleRect.set(boxCx - boxW * 0.5f, boxCy - boxH * 0.5f, boxCx + boxW * 0.5f, boxCy + boxH * 0.5f)
         val rCorner = 3.5f * density
 
-        canvas.drawRoundRect(reticleRect, rCorner, rCorner, reticleShadowPaint)
-        val strokePaint = if (isStabilized) reticleStablePaint else reticleYellowPaint
-        canvas.drawRoundRect(reticleRect, rCorner, rCorner, strokePaint)
+        // Se il riquadro mostra già tutto e solo ciò che si inquadra non c'è niente da delimitare
+        if (fov < currentZoom * 0.95f) {
+            canvas.drawRoundRect(reticleRect, rCorner, rCorner, reticleShadowPaint)
+            val strokePaint = if (isStabilized) reticleStablePaint else reticleYellowPaint
+            canvas.drawRoundRect(reticleRect, rCorner, rCorner, strokePaint)
+        }
 
         // Mirino a croce centrale su zoom spinti (>= 35x)
         if (currentZoom >= 35f) {

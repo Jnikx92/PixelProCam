@@ -156,6 +156,12 @@ class VideoGradePainter : ZoomPainter {
         """
         private const val ZOOM_FRAGMENT =
             "precision highp float;\nvarying vec2 vTex;\n" + ZoomCompositor.COMPOSITE_GLSL + GRADE_UNIFORMS + GRADE_FUNCTIONS + ZOOM_MAIN
+        private const val MINIATURE_FRAGMENT =
+            "precision highp float;\nvarying vec2 vTex;\n" + ZoomMiniature.MINIATURE_GLSL + GRADE_UNIFORMS + GRADE_FUNCTIONS + """
+            void main() {
+                gl_FragColor = vec4(grade(miniature(vTex)), 1.0);
+            }
+        """
     }
 
     private class Grade(program: Int) {
@@ -177,6 +183,8 @@ class VideoGradePainter : ZoomPainter {
     private var zoomGrade: Grade? = null
     private var recordPass: ZoomCompositor.Pass? = null
     private var recordGrade: Grade? = null
+    private var miniaturePass: ZoomMiniature.Pass? = null
+    private var miniatureGrade: Grade? = null
 
     // Parametri lock-free aggiornati dal thread UI / telemetria Camera2
     @Volatile private var colorMatrixGl: FloatArray = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
@@ -227,6 +235,8 @@ class VideoGradePainter : ZoomPainter {
             .also { zoomGrade = Grade(it.program) }
         recordPass = ZoomCompositor.Pass(ZoomCompositor.buildProgram(ZoomCompositor.VERTEX, ZoomCompositor.fromCamera(ZOOM_FRAGMENT)))
             .also { recordGrade = Grade(it.program) }
+        miniaturePass = ZoomMiniature.Pass(ZoomCompositor.buildProgram(ZoomCompositor.VERTEX, MINIATURE_FRAGMENT))
+            .also { miniatureGrade = Grade(it.program) }
     }
 
     // Valori in uso: seguono quelli richiesti in circa un decimo di secondo. Al cambio di lente la correzione dei colori
@@ -264,6 +274,13 @@ class VideoGradePainter : ZoomPainter {
     }
 
     override fun warm(step: Int, compositor: ZoomCompositor, camera: Int) {
+        if (step == 2) {
+            val pass = miniaturePass ?: return
+            GLES20.glUseProgram(pass.program)
+            apply(miniatureGrade)
+            compositor.warmMiniature(pass)
+            return
+        }
         val pass = (if (step == 0) zoomPass else recordPass) ?: return
         GLES20.glUseProgram(pass.program)
         apply(if (step == 0) zoomGrade else recordGrade)
@@ -284,8 +301,17 @@ class VideoGradePainter : ZoomPainter {
         compositor.drawRecording(pass, matrix, camera)
     }
 
+    override fun paintMiniature(compositor: ZoomCompositor, matrix: FloatArray, width: Int, height: Int) {
+        val pass = miniaturePass ?: return
+        GLES20.glUseProgram(pass.program)
+        apply(miniatureGrade)
+        compositor.drawMiniature(matrix, width, height, pass)
+    }
+
     override fun release() {
         if (cameraProgram != 0) GLES20.glDeleteProgram(cameraProgram)
+        miniaturePass?.let { GLES20.glDeleteProgram(it.program) }
+        miniaturePass = null
         zoomPass?.let { GLES20.glDeleteProgram(it.program) }
         recordPass?.let { GLES20.glDeleteProgram(it.program) }
         cameraProgram = 0

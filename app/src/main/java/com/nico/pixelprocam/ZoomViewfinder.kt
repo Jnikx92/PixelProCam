@@ -9,14 +9,17 @@ import android.opengl.EGLExt
 import android.opengl.EGLSurface
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
+import android.opengl.Matrix
 import android.os.Handler
 import android.os.HandlerThread
 import android.view.Choreographer
 import android.view.Surface
+import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlin.math.ln
 
 /** Chi disegna il mirino e sa calcolare da sé la curva dello zoom: la modalità Foto e i video con effetto GPU. */
 interface ZoomFollower {
@@ -27,7 +30,7 @@ interface ZoomFollower {
 interface ZoomPainter {
     fun setUp()
 
-    /** Fa girare una volta a vuoto un programma dello zoom, [step] 0 o 1: il primo uso è lento. */
+    /** Fa girare una volta a vuoto un programma dello zoom, [step] da 0 a 2: il primo uso è lento. */
     fun warm(step: Int, compositor: ZoomCompositor, camera: Int)
 
     /** Il fotogramma della fotocamera, intero e senza passaggi in corso. */
@@ -38,6 +41,9 @@ interface ZoomPainter {
 
     /** L'immagine per il filmato durante uno zoom. [camera] > 0 = dalla fotocamera, a piena risoluzione. */
     fun paintRecording(compositor: ZoomCompositor, matrix: FloatArray, camera: Int)
+
+    /** Il riquadro che oltre 15x mostra dove si punta, grande [width] x [height]. */
+    fun paintMiniature(compositor: ZoomCompositor, matrix: FloatArray, width: Int, height: Int)
 
     fun release()
 }
@@ -74,6 +80,7 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
         internal val width: Int,
         internal val height: Int,
         internal val recording: Boolean,
+        internal val miniature: Boolean,
         internal val transform: (FloatArray, FloatArray) -> Unit
     ) {
         internal var configured = false
@@ -101,13 +108,47 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
     val lensChanges: Int get() = compositor.lensChanges
     val lensAligned: Int get() = compositor.lensAligned
     val lensMemory: LensMemory get() = compositor.memory
+    /** Quanti confronti tra immagini, quanti senza esito, e quali lenti dichiara il telefono. */
+    val comparisons: String
+        get() = String.format(
+            Locale.US, "%d confronti, %d non riusciti, lettura %.1f ms (massimo %.1f), lenti dichiarate %s",
+            compositor.compared, compositor.unclear, compositor.readNs / 1e6, compositor.longestReadNs / 1e6,
+            synchronized(compositor.declared) { compositor.declared.joinToString(" ").ifEmpty { "nessuna" } }
+        )
+    /** Che cosa si vede adesso. Solo dal thread di [executor]. */
+    fun describe(): String = compositor.describe()
+    /** Movimenti del telefono: servono alla miniatura quando le immagini non bastano. */
+    val motion: MotionTrack get() = compositor.motion
+    /** Si può arrivare oltre 15x: le immagini ampie si mettono da parte per la miniatura. */
+    var keepsWide: Boolean
+        get() = compositor.keepsWide
+        set(value) {
+            compositor.keepsWide = value
+        }
+    /** C'è già un'immagine ampia da mettere attorno alla miniatura. */
+    val hasWide: Boolean get() = compositor.hasWide
+    /** Zoom scritto sui pulsanti quando la fotocamera dichiara 1x: 5 se si apre da solo un teleobiettivo 5x. */
+    var zoomUnit: Float
+        get() = compositor.zoomUnit.toFloat()
+        set(value) {
+            compositor.zoomUnit = value.toDouble()
+        }
+    /** La miniatura è sullo schermo: vedi [openMiniature]. */
+    var showsMiniature: Boolean
+        get() = compositor.showsMiniature
+        set(value) {
+            compositor.showsMiniature = value
+        }
     @Volatile private var isReleased = false
     @Volatile private var isLoopRunning = false
     @Volatile private var awaitedTs = 0L
     @Volatile private var askedNs = 0L
 
+    /** Il telefono non può disegnare questo mirino, e non è solo questione di aspettare. */
+    val isUnavailable: Boolean get() = glState == -1 || !canFollow || isReleased
+
     // Da qui in giù: solo thread GL
-    private var glState = 0 // 0 = da creare, 1 = pronto, -1 = non disponibile
+    @Volatile private var glState = 0 // 0 = da creare, 1 = pronto, -1 = non disponibile
     private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
     private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
     private var eglConfig: EGLConfig? = null
@@ -152,6 +193,7 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
         // Nei video i fotogrammi si agganciano appena arrivano, per dare al filmato una cadenza esatta
         if (painter == null) latch(input)
         drawScreens(vsyncNs, force = false)
+        compare()
         if (model.isIdle(System.nanoTime()) && !compositor.animating) {
             isLoopRunning = false
             Choreographer.getInstance().removeFrameCallback(vsyncCallback)
@@ -188,13 +230,14 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
                 when (warmStep) {
                     0 -> compositor.warmThumbnail()
                     1 -> compositor.warmDrawing()
-                    else -> painter?.warm(warmStep - 2, compositor, input.textureId)
+                    2 -> if (painter == null) compositor.warmMiniature(null) else painter.warm(2, compositor, input.textureId)
+                    else -> painter?.warm(warmStep - 3, compositor, input.textureId)
                 }
                 makeDummyCurrent()
             } catch (_: Throwable) {
             }
             warmStep++
-            if (warmStep < (if (painter == null) 2 else 4)) glHandler.postDelayed(this, WARM_NEXT_MS) else isWarm = true
+            if (warmStep < (if (painter == null) 3 else 5)) glHandler.postDelayed(this, WARM_NEXT_MS) else isWarm = true
         }
     }
 
@@ -247,7 +290,9 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
 
     fun startRamp(zoom: Float, seconds: Double, nowNs: Long) {
         askedNs = nowNs
-        model.startRamp(zoom, seconds, nowNs)
+        val still = model.isIdle(nowNs) || !isLoopRunning
+        val shift = compositor.startTrip(ln(model.shownZoom(zoom).toDouble()), ln(zoom.toDouble()), still)
+        model.startRamp(zoom, seconds, nowNs, shift)
         wake()
     }
 
@@ -258,6 +303,9 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
             glHandler.post { if (!isLoopRunning) tick(System.nanoTime(), force = false) }
         }
     }
+
+    /** Zoom inquadrato dal riquadro della miniatura, come sui pulsanti: di solito 5x. */
+    val miniatureZoom: Float get() = compositor.miniatureZoom.toFloat()
 
     /** Superficie su cui la fotocamera scrive i fotogrammi. Solo dal thread di [executor]. */
     fun openInput(width: Int, height: Int): Input? {
@@ -317,9 +365,24 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
         val config = eglConfig ?: return null
         val eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, config, surface, intArrayOf(EGL14.EGL_NONE), 0)
         if (eglSurface == null || eglSurface == EGL14.EGL_NO_SURFACE) return null
-        val output = Output(surface, eglSurface, width.coerceAtLeast(1), height.coerceAtLeast(1), recording, transform)
+        val output = Output(surface, eglSurface, width.coerceAtLeast(1), height.coerceAtLeast(1), recording, false, transform)
         outputs.add(output)
         if (painter == null && !isLoopRunning) tick(System.nanoTime(), force = true)
+        return output
+    }
+
+    /**
+     * Superficie della miniatura che oltre 15x mostra dove si punta. Si disegna insieme al mirino, con le immagini che ci
+     * sono già: la fotocamera non se ne accorge. Solo dal thread di [executor].
+     */
+    fun openMiniature(surface: Surface): Output? {
+        if (isReleased || !ensureGl() || !canFollow || !surface.isValid) return null
+        val config = eglConfig ?: return null
+        val eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, config, surface, intArrayOf(EGL14.EGL_NONE), 0)
+        if (eglSurface == null || eglSurface == EGL14.EGL_NO_SURFACE) return null
+        val output = Output(surface, eglSurface, 1, 1, recording = false, miniature = true) { _, _ -> }
+        outputs.add(output)
+        drawMiniature()
         return output
     }
 
@@ -393,6 +456,17 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
         tick(System.nanoTime(), force = false)
     }
 
+    /** Dopo il disegno c'è tempo: si guarda dove va messo il fotogramma appena arrivato, per il prossimo. */
+    private fun compare() {
+        if (!compositor.comparing) return
+        try {
+            makeDummyCurrent()
+            compositor.compare(System.nanoTime())
+        } catch (e: Throwable) {
+            recover(e)
+        }
+    }
+
     /** Porta nella memoria video tutti i fotogrammi arrivati, ognuno con il suo orario. */
     private fun latch(input: Input) {
         if (input.released || input.pending <= 0) return
@@ -448,7 +522,10 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
     private fun tick(nowNs: Long, force: Boolean) {
         if (isReleased || activeInput == null || outputs.isEmpty()) return
         glHandler.removeCallbacks(overdue)
-        if (painter == null) drawScreens(nowNs, force)
+        if (painter == null) {
+            drawScreens(nowNs, force)
+            compare()
+        }
         if (awaitedTs != 0L && model.isResolved(awaitedTs)) awaitedTs = 0L
         when {
             compositor.animating || !model.isIdle(nowNs) -> startLoop()
@@ -472,6 +549,7 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
                 val now = System.nanoTime()
                 val clock = if (isLoopRunning && now - vsyncNs in 0L..60_000_000L) vsyncNs else now
                 val moving = canFollow && compositor.isSetFor(input.width, input.height) && run {
+                    compositor.placeNow(clock)
                     compositor.prepare(clock)
                     note(clock)
                     compositor.known && (compositor.animating || !model.isIdle(now))
@@ -488,11 +566,12 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
                     startLoop()
                 } else {
                     for (output in outputs) {
-                        if (output.recording) continue
+                        if (output.recording || output.miniature) continue
                         paint(output, input.matrix, input.ts) { matrix ->
                             painter.paintCamera(input.textureId, input.width, input.height, matrix)
                         }
                     }
+                    if (canFollow && compositor.hasPicture) drawMiniature()
                 }
                 makeDummyCurrent()
             } catch (e: Throwable) {
@@ -520,15 +599,50 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
             note(nowNs)
             val source = compositor.frameMatrix() ?: return
             for (output in outputs) {
-                if (output.recording) continue
+                if (output.recording || output.miniature) continue
                 paint(output, source, 0L) { matrix ->
                     if (painter == null) compositor.draw(matrix) else painter.paintViewfinder(compositor, matrix)
                 }
             }
+            drawMiniature()
             makeDummyCurrent()
         } catch (e: Throwable) {
             recover(e)
         }
+    }
+
+    private val miniatureMatrix = FloatArray(16)
+    private val fitMatrix = FloatArray(16)
+    private val sizeQuery = IntArray(1)
+
+    /** La miniatura è orientata come lo schermo; se le proporzioni sono diverse ne mostra la parte centrale. */
+    private fun drawMiniature() {
+        val output = outputs.firstOrNull { it.miniature } ?: return
+        val screen = outputs.firstOrNull { !it.miniature && !it.recording } ?: return
+        val source = compositor.frameMatrix() ?: return
+        if (!output.surface.isValid) return
+        if (!EGL14.eglMakeCurrent(eglDisplay, output.eglSurface, output.eglSurface, eglContext)) return
+        if (!output.configured) {
+            EGL14.eglSwapInterval(eglDisplay, 0)
+            output.configured = true
+        }
+        // Il riquadro si può allargare con un tocco: la misura vera la sa la superficie
+        EGL14.eglQuerySurface(eglDisplay, output.eglSurface, EGL14.EGL_WIDTH, sizeQuery, 0)
+        val w = sizeQuery[0].coerceAtLeast(1)
+        EGL14.eglQuerySurface(eglDisplay, output.eglSurface, EGL14.EGL_HEIGHT, sizeQuery, 0)
+        val h = sizeQuery[0].coerceAtLeast(1)
+        screen.transform(drawMatrix, source)
+        val mine = w.toFloat() / h
+        val whole = screen.width.toFloat() / screen.height
+        val sx = if (mine < whole) mine / whole else 1f
+        val sy = if (mine < whole) 1f else whole / mine
+        Matrix.setIdentityM(fitMatrix, 0)
+        Matrix.translateM(fitMatrix, 0, 0.5f - 0.5f * sx, 0.5f - 0.5f * sy, 0f)
+        Matrix.scaleM(fitMatrix, 0, sx, sy, 1f)
+        Matrix.multiplyMM(miniatureMatrix, 0, drawMatrix, 0, fitMatrix, 0)
+        GLES20.glViewport(0, 0, w, h)
+        if (painter == null) compositor.drawMiniature(miniatureMatrix, w, h) else painter.paintMiniature(compositor, miniatureMatrix, w, h)
+        EGL14.eglSwapBuffers(eglDisplay, output.eglSurface)
     }
 
     private inline fun paint(output: Output, source: FloatArray, ts: Long, content: (FloatArray) -> Unit) {

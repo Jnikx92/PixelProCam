@@ -16,13 +16,16 @@ import kotlin.math.pow
  * Quando si sa già di quanto è spostata la lente di arrivo (l'ha misurato un cambio precedente), il mirino ci va
  * incontro durante lo zoom: al momento del cambio è già al posto giusto e a zoom fermo non scivola più nulla.
  *
- * Le posizioni sono in "campo a 1x": 1 = la larghezza (o l'altezza) inquadrata a 1x.
+ * Le posizioni sono in "campo a 1x": 1 = la larghezza (o l'altezza) inquadrata a 1x. Gli zoom sono quelli veri, uguali
+ * per tutte le lenti: la differenza dal dichiarato la gestisce [ZoomSyncModel].
  */
 class LensBridge {
 
     companion object {
-        private const val FADE_S = 0.15
-        private const val FADE_WIDER_S = 0.24
+        /** Durata della dissolvenza: verso una lente più stretta, verso una più ampia, tra due immagini della stessa. */
+        const val FADE_S = 0.15
+        const val FADE_WIDER_S = 0.24
+        const val FADE_SHARPER_S = 0.09
         private const val GAIN_S = 0.50
         private const val SETTLE_S = 0.34
         private const val SETTLE_PER_SCREEN_S = 0.55
@@ -36,8 +39,6 @@ class LensBridge {
     var offsetX = 0.0
         private set
     var offsetY = 0.0
-        private set
-    var scaleLog = 0.0
         private set
     val gain = floatArrayOf(1f, 1f, 1f)
 
@@ -68,7 +69,6 @@ class LensBridge {
     private var stepS = 0.0
     private var speedX = 0.0
     private var speedY = 0.0
-    private var startScale = 0.0
     private val startGain = doubleArrayOf(1.0, 1.0, 1.0)
     private var fadeS = FADE_S
     private var fade = 1.0
@@ -79,16 +79,14 @@ class LensBridge {
     /**
      * Comincia il passaggio. [baseX], [baseY] = punto al centro del mirino adesso, nelle coordinate della vecchia lente;
      * [moveX], [moveY] = quanto lo stesso punto si trova più in là nella nuova; [ratio] = luminosità vecchia / nuova per
-     * rosso, verde, blu; [shownLog] = zoom mostrato in questo istante; [wider] = la nuova immagine inquadra di più.
+     * rosso, verde, blu; [shownLog] = zoom mostrato in questo istante; [seconds] = durata della dissolvenza.
      */
     fun begin(
-        nowNs: Long, baseX: Double, baseY: Double, moveX: Double, moveY: Double, scale: Double,
-        ratio: FloatArray?, shownLog: Double, wider: Boolean
+        nowNs: Long, baseX: Double, baseY: Double, moveX: Double, moveY: Double,
+        ratio: FloatArray?, shownLog: Double, seconds: Double
     ) {
         offsetX = baseX + moveX
         offsetY = baseY + moveY
-        startScale = (scaleLog + scale).coerceIn(-0.08, 0.08)
-        scaleLog = startScale
         for (c in 0..2) {
             val r = (ratio?.get(c) ?: 1f).toDouble()
             startGain[c] = (gain[c] * (if (r.isFinite()) r else 1.0)).coerceIn(0.60, 1.70)
@@ -103,7 +101,7 @@ class LensBridge {
         // La vecchia immagine copre tutto lo schermo: si può mostrare l'intero spostamento
         roomX = 1.0
         roomY = 1.0
-        fadeS = if (wider) FADE_WIDER_S else FADE_S
+        fadeS = seconds
         fade = 0.0
         gainClock = 0.0
         age = 0.0
@@ -159,7 +157,6 @@ class LensBridge {
                 gain[c] = startGain[c].pow(g).toFloat()
                 oldGain[c] = startGain[c].pow(g - 1.0).toFloat()
             }
-            scaleLog = startScale * g
         }
         if (!oldValid) return
         age += dt
@@ -197,7 +194,7 @@ class LensBridge {
      * vecchia immagine riempie lo schermo. [frameLog] = zoom del fotogramma mostrato.
      */
     fun room(offset: Double, shownLog: Double, frameLog: Double): Double {
-        val slack = max(0.0, (exp(-(frameLog + scaleLog)) - exp(-shownLog)) / 2.0)
+        val slack = max(0.0, (exp(-frameLog) - exp(-shownLog)) / 2.0)
         // La vecchia immagine smette di coprire quando lo schermo si allarga oltre, o quando diventa troppo vecchia
         val covers = if (!oldValid) 0.0 else
             (1.0 - (oldZoomLog - 0.01 - shownLog) / 0.25).coerceIn(0.0, 1.0) * ((STILL_VALID_S - age) / 0.25).coerceIn(0.0, 1.0)
@@ -213,8 +210,6 @@ class LensBridge {
         visibleY = 0.0
         roomX = 0.0
         roomY = 0.0
-        scaleLog = 0.0
-        startScale = 0.0
         oldValid = false
         oldAlpha = 0f
         fade = 1.0
@@ -229,14 +224,30 @@ class LensBridge {
 }
 
 /**
- * Che cosa si è imparato delle lenti di questo telefono: quale lavora a ogni zoom e di quanto sono spostate tra loro.
+ * Che cosa si è imparato delle lenti di questo telefono: quale lavora a ogni zoom, di quanto sono spostate tra loro, di
+ * quanto l'ingrandimento vero si scosta dal dichiarato passando da uno zoom all'altro e quanto tarda la fotocamera.
  * Vale tra un'apertura e l'altra dell'app ([save], [restore]).
  */
 class LensMemory {
 
-    private class Move(var x: Double, var y: Double, var seen: Int)
+    companion object {
+        private const val SAME_SCENE_NS = 60_000_000_000L
+
+        /**
+         * Valori di partenza misurati nel video girato sul telefono (29/12/2026): il quadro a 1x è più largo dell'8% e
+         * quello a 5x del 9% rispetto al dichiarato. Servono solo ai primi zoom, poi contano quelli imparati sul posto.
+         */
+        fun measuredOn(model: String): String = if (!model.startsWith("Pixel 11 Pro") || model.contains("Fold")) "" else
+            "s;0.5>1.0;-0.079|s;1.0>0.5;0.079|s;1.0>2.0;0.087|s;2.0>1.0;-0.087|s;2.0>5.0;-0.10|s;5.0>2.0;0.10|" +
+                "s;0.5>2.0;0.008|s;2.0>0.5;-0.008|s;0.5>5.0;-0.092|s;5.0>0.5;0.092|s;1.0>5.0;-0.013|s;5.0>1.0;0.013|" +
+                "s;0.5>10.0;-0.092|s;10.0>0.5;0.092|s;2.0>10.0;-0.10|s;10.0>2.0;0.10|s;1.0>10.0;-0.013|s;10.0>1.0;0.013"
+    }
+
+    private class Move(var x: Double, var y: Double, var seen: Int, var atNs: Long = 0L)
 
     private val moves = HashMap<String, Move>()
+    private val scales = HashMap<String, Move>()
+    @Volatile var latencyNs = 0L
     private val homes = HashMap<Int, String>()
 
     /** A zoom fermo nella fascia [zone] lavora la lente [lens]. */
@@ -250,13 +261,32 @@ class LensMemory {
 
     /** Spostamento appena misurato passando da [from] a [to]. */
     @Synchronized
-    fun learn(from: String, to: String, x: Double, y: Double) {
-        record("$from>$to", x, y)
-        record("$to>$from", -x, -y)
+    fun learn(from: String, to: String, x: Double, y: Double, nowNs: Long) {
+        record("$from>$to", x, y, nowNs = nowNs)
+        record("$to>$from", -x, -y, nowNs = nowNs)
     }
 
-    private fun record(key: String, x: Double, y: Double) {
-        val m = moves.getOrPut(key) { Move(x, y, 0) }
+    /** Finita una corsa tra due zoom (ln), l'immagine è risultata ingrandita [shift] in più del dichiarato (ln). */
+    @Synchronized
+    fun learnScale(from: Double, to: Double, shift: Double) {
+        if (abs(shift) > 0.20 || abs(to - from) < 0.05) return
+        record(trip(from, to), shift, 0.0, scales)
+        record(trip(to, from), -shift, 0.0, scales)
+        // Zoom scelti con il dito: ce ne sono infiniti, si tengono i più usati
+        if (scales.size > 60) scales.keys.minByOrNull { scales[it]?.seen ?: 0 }?.let { scales.remove(it) }
+    }
+
+    /** Lo stesso valore, previsto prima di partire. 0 = mai visto. */
+    @Synchronized
+    fun scale(from: Double, to: Double): Double = scales[trip(from, to)]?.x ?: 0.0
+
+    private fun trip(from: Double, to: Double) = "%.1f>%.1f".format(java.util.Locale.US, exp(from), exp(to))
+
+    private fun record(key: String, x: Double, y: Double, where: HashMap<String, Move> = moves, nowNs: Long = 0L) {
+        val m = where.getOrPut(key) { Move(x, y, 0) }
+        // Altra scena, altra distanza: si ricomincia da capo
+        if (where === moves && nowNs - m.atNs > SAME_SCENE_NS) m.seen = 0
+        m.atNs = nowNs
         // Le prime misure contano di più; poi segue lentamente (la distanza del soggetto cambia un po' il risultato)
         val k = if (m.seen < 3) 1.0 / (m.seen + 1) else 0.30
         m.x += (x - m.x) * k
@@ -264,13 +294,18 @@ class LensMemory {
         m.seen++
     }
 
-    /** Spostamento previsto da [from] a [to], anche passando per una lente intermedia. Null = mai visto. */
+    /**
+     * Spostamento previsto da [from] a [to], anche passando per una lente intermedia. Dipende dalla distanza del soggetto:
+     * vale solo se l'ultima misura è di poco fa, cioè quasi certamente della stessa scena. Null = non si sa.
+     */
     @Synchronized
-    fun expected(from: String, to: String): DoubleArray? {
-        moves["$from>$to"]?.let { return doubleArrayOf(it.x, it.y) }
-        for ((key, a) in moves) {
+    fun expected(from: String, to: String, nowNs: Long): DoubleArray? {
+        fun recent(key: String) = moves[key]?.takeIf { nowNs - it.atNs <= SAME_SCENE_NS }
+        recent("$from>$to")?.let { return doubleArrayOf(it.x, it.y) }
+        for (key in moves.keys) {
             if (!key.startsWith("$from>")) continue
-            val b = moves["${key.substring(from.length + 1)}>$to"] ?: continue
+            val a = recent(key) ?: continue
+            val b = recent("${key.substring(from.length + 1)}>$to") ?: continue
             return doubleArrayOf(a.x + b.x, a.y + b.y)
         }
         return null
@@ -278,7 +313,8 @@ class LensMemory {
 
     @Synchronized
     fun save(): String =
-        (homes.map { "z;${it.key};${it.value}" } + moves.map { "m;${it.key};${it.value.x};${it.value.y}" }).joinToString("|")
+        (homes.map { "z;${it.key};${it.value}" } +
+            scales.map { "s;${it.key};${it.value.x}" } + (if (latencyNs > 0L) listOf("l;$latencyNs") else emptyList())).joinToString("|")
 
     @Synchronized
     fun restore(text: String) {
@@ -286,11 +322,11 @@ class LensMemory {
             val f = part.split(';')
             when {
                 f.size == 3 && f[0] == "z" -> homes[f[1].toIntOrNull() ?: continue] = f[2]
-                f.size == 4 && f[0] == "m" -> {
+                f.size == 3 && f[0] == "s" -> {
                     val x = f[2].toDoubleOrNull() ?: continue
-                    val y = f[3].toDoubleOrNull() ?: continue
-                    if (abs(x) < 0.3 && abs(y) < 0.3) moves[f[1]] = Move(x, y, 2)
+                    if (abs(x) < 0.2) scales[f[1]] = Move(x, 0.0, 2)
                 }
+                f.size == 2 && f[0] == "l" -> latencyNs = f[1].toLongOrNull() ?: continue
             }
         }
     }

@@ -665,8 +665,19 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var lastDesiredHwZoom: Float = 1.0f
     private var anticipatedLensTap: Boolean = false
     private var lensTapTargetRunnable: Runnable? = null
+    // Che cosa il mirino ha imparato delle lenti: nei video l'inquadratura è diversa, quindi a parte
     private var lensMemory: String = ""
+    private var lensMemoryVideo: String = ""
+    /**
+     * Miniatura oltre 15x con una seconda ripresa dal vivo. Richiede di chiudere e riaprire la fotocamera: il mirino si
+     * ferma un attimo entrando e uscendo. Normalmente spenta: la miniatura la disegna il mirino con le immagini che ha.
+     */
+    private var secondCameraMiniature: Boolean = false
     private var needsRebindOnResume: Boolean = false
+    /** L'app è stata nascosta: la fotocamera si è spenta. */
+    private var cameraWasStopped: Boolean = false
+    /** Attesa della prima immagine ampia, quando la fotocamera parte con uno zoom oltre 15x: vedi [sendZoomAfterStart]. */
+    private var wideLook: Runnable? = null
     /**
      * Sessione semplice: solo mirino e foto o video, senza effetti GPU, fps forzati, stabilizzazione e Ultra HDR.
      * Si usa da sola quando quella completa non dà immagini. Vale per un aggancio soltanto: al successivo si riprova la
@@ -686,6 +697,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     @Volatile private var lastAfState: Int = CaptureResult.CONTROL_AF_STATE_INACTIVE
     @Volatile private var lastAeState: Int = CaptureResult.CONTROL_AE_STATE_INACTIVE
     @Volatile private var lastTelemetryMs: Long = 0L
+    /** Quando è arrivato il primo dato della fotocamera dopo l'aggancio. */
+    @Volatile private var firstTelemetryMs: Long = 0L
     // Android 16: il telefono dice da solo se per questa scena conviene la notturna (0 = non lo sa)
     @Volatile private var nightIndicator: Int = 0
     private var nearLimitSinceMs: Long = 0L
@@ -766,10 +779,16 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         override fun run() {
             val processor = zoomSyncProcessor ?: return
             if (!isZoomSyncActive || processor.framesRendered != zoomSyncFramesAtBind) return
-            if (isCapturing) {
-                mainHandler.postDelayed(this, 800L)
+            // Finché la fotocamera non manda niente il mirino non ha colpa: telefono lento, o un'altra app che la sta
+            // ancora lasciando. Rinunciare qui toglierebbe lo zoom fluido fino alla chiusura dell'app
+            val now = SystemClock.elapsedRealtime()
+            val sending = now - lastTelemetryMs < 700L
+            if (!sending) firstTelemetryMs = 0L
+            if (isCapturing || !sending || firstTelemetryMs == 0L || now - firstTelemetryMs < 2_400L) {
+                mainHandler.postDelayed(this, 400L)
                 return
             }
+            shotLog.event("mirino fluido: nessuna immagine disegnata, si passa a quello classico")
             zoomSyncFailedThisSession = true
             bindCameraUseCases(animateTransition = false, alreadyCapturedTransition = true)
         }
@@ -1248,7 +1267,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             LensColorHarmonyMode.AUTO
         )
         zoomSyncEnabled = prefs.getBoolean("zoom_sync_enabled", true)
-        lensMemory = prefs.getString("lens_memory", null).orEmpty()
+        lensMemory = prefs.getString("lens_memory_photo", null).orEmpty()
+        lensMemoryVideo = prefs.getString("lens_memory_video", null).orEmpty()
+        secondCameraMiniature = prefs.getBoolean("second_camera_miniature", false)
         burstFusionEnabled = prefs.getBoolean("burst_fusion_enabled", true)
     }
 
@@ -1295,7 +1316,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             .putBoolean("max_media_quality", maxMediaQualityEnabled)
             .putString("lens_color_harmony_mode", lensColorHarmonyMode.name)
             .putBoolean("zoom_sync_enabled", zoomSyncEnabled)
-            .putString("lens_memory", lensMemory)
+            .remove("lens_memory")
+            .putString("lens_memory_photo", lensMemory)
+            .putString("lens_memory_video", lensMemoryVideo)
+            .putBoolean("second_camera_miniature", secondCameraMiniature)
             .putBoolean("burst_fusion_enabled", burstFusionEnabled)
             .apply()
     }
@@ -1544,15 +1568,25 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         override fun onDisplayAdded(displayId: Int) = Unit
         override fun onDisplayRemoved(displayId: Int) = Unit
         override fun onDisplayChanged(displayId: Int) {
-            val rotation = getCurrentDisplayRotation()
-            if ((rotation - lastDisplayRotation + 4) % 4 != 2) return
-            lastDisplayRotation = rotation
-            currentTargetRotation = rotation
-            activePreview?.setTargetRotation(rotation)
-            imageCapture?.setTargetRotation(rotation)
-            videoCapture?.setTargetRotation(rotation)
-            if (isDualStreamZoomActive) dualStreamController?.updateDisplayRotation(rotation)
+            followDisplayFlip()
+            // Fino ad Android 14 l'avviso può arrivare prima che lo schermo dica di essersi girato: si riguarda poco dopo
+            mainHandler.removeCallbacks(displayFlipCheck)
+            mainHandler.postDelayed(displayFlipCheck, 400L)
         }
+    }
+
+    private val displayFlipCheck = Runnable { followDisplayFlip() }
+
+    private fun followDisplayFlip() {
+        if (isDestroyed) return
+        val rotation = getCurrentDisplayRotation()
+        if ((rotation - lastDisplayRotation + 4) % 4 != 2) return
+        lastDisplayRotation = rotation
+        currentTargetRotation = rotation
+        activePreview?.setTargetRotation(rotation)
+        imageCapture?.setTargetRotation(rotation)
+        videoCapture?.setTargetRotation(rotation)
+        if (isDualStreamZoomActive) dualStreamController?.updateDisplayRotation(rotation)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -2830,6 +2864,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     override fun onStop() {
         unregisterMediaStoreObserver()
+        cameraWasStopped = true
         super.onStop()
     }
 
@@ -2859,13 +2894,77 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         } else {
             // Al rientro un'altra app potrebbe tenersi ancora la fotocamera: si controlla anche qui
             camera?.let { watchViewfinder(it) }
+            if (cameraWasStopped) restoreCameraAfterReturn()
         }
+        cameraWasStopped = false
         needsRebindOnResume = false
         if (currentLensTextRotationDeg != 0f && lensNumbersRotationAnimator?.isRunning != true) {
             setLensNumbersRotationImmediate(0f)
         }
         registerOrientationSensor(highRate = isZoomMinimapVisible)
         verifyOrRefreshLastSavedMedia()
+    }
+
+    /**
+     * Uscendo dall'app la fotocamera si spegne, e CameraX dimentica zoom, esposizione e torcia: al rientro ripartiva da
+     * 1x, con il mirino sgranato e le foto più larghe di ciò che si vedeva. Qui le si ridà tutto.
+     */
+    private fun restoreCameraAfterReturn() {
+        val bound = camera ?: return
+        if (isDualStreamZoomActive || dualStreamController?.isOpening == true || directCaptureRunning) return
+        zoomFollower?.restart()
+        tuneZoomFollower()
+        sendZoomAfterStart()
+        applyCamera2ProControls()
+        bound.cameraControl.enableTorch(flashMode == FlashMode.TORCH)
+    }
+
+    /**
+     * La fotocamera è appena partita, e parte sempre da 1x: le si chiede lo zoom che c'era. Oltre 15x prima si lascia
+     * passare un'immagine ampia: è il contorno della miniatura, che altrimenti non ci sarebbe.
+     */
+    private fun sendZoomAfterStart() {
+        dropWideLook()
+        val follower = zoomFollower
+        val wanted = desiredZoomRatio
+        if (follower == null || wanted < 14.5f || !viewfinderDrawsMiniature()) {
+            applyHybridZoom(wanted, allowMicroCrossfade = false)
+            return
+        }
+        applyHybridZoom(wanted, allowMicroCrossfade = false, skipCameraDispatch = true)
+        lastSentRearHwZoom = 1f
+        lastAeState = CaptureResult.CONTROL_AE_STATE_INACTIVE
+        val until = SystemClock.elapsedRealtime() + 2_000L
+        val look = object : Runnable {
+            var seenAt = 0L
+            override fun run() {
+                if (wideLook !== this) return
+                val now = SystemClock.elapsedRealtime()
+                if (seenAt == 0L && follower.hasWide) seenAt = now
+                // Le prime immagini possono essere bruciate o buie: si aspetta un attimo che l'esposizione si assesti
+                val settled = lastAeState == CaptureResult.CONTROL_AE_STATE_CONVERGED ||
+                    lastAeState == CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED ||
+                    lastAeState == CaptureResult.CONTROL_AE_STATE_LOCKED
+                val ready = seenAt != 0L && (settled || now - seenAt >= 400L)
+                if (ready || now >= until) endWideLook() else mainHandler.postDelayed(this, 12L)
+            }
+        }
+        wideLook = look
+        // Solo dopo che il mirino ha dimenticato le immagini di prima
+        follower.executor.execute { mainHandler.post(look) }
+    }
+
+    /** Fine dello sguardo ampio: la fotocamera va allo zoom scelto. Lo chiede anche chi sta per scattare, registrare o uscire. */
+    private fun endWideLook() {
+        if (wideLook == null) return
+        dropWideLook()
+        // Se intanto si è toccato lo zoom, ci ha già pensato quel tocco
+        if (zoomAnimator?.isRunning != true && !isSmoothZoomLoopRunning) applyHybridZoom(desiredZoomRatio, allowMicroCrossfade = false)
+    }
+
+    private fun dropWideLook() {
+        wideLook?.let { mainHandler.removeCallbacks(it) }
+        wideLook = null
     }
 
     /**
@@ -2885,6 +2984,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     override fun onPause() {
+        endWideLook()
         keepLensMemory()
         savePreferences()
         cancelCountdown()
@@ -3091,7 +3191,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     // Livella elettronica + tracciamento 3D giroscopico per Mirino Zoom PiP >= 15x
     override fun onSensorChanged(event: SensorEvent) {
         val addMeAlignActive = !isVideoMode && currentPhotoMode == PhotoMode.ADD_ME && addMeStep == 2
-        val trackZoomMap = !isFrontCamera && (isZoomMinimapVisible || desiredZoomRatio >= 3.5f)
+        val follower = zoomFollower?.takeIf { it.keepsWide }
+        val trackZoomMap = !isFrontCamera && (isZoomMinimapVisible || desiredZoomRatio >= 3.5f || follower != null)
         if (!gridMode.showLevel && !addMeAlignActive && !trackZoomMap) return
 
         val gx: Float
@@ -3100,6 +3201,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         when (event.sensor.type) {
             Sensor.TYPE_ROTATION_VECTOR -> {
                 SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
+                follower?.motion?.add(event.timestamp, rotationMatrix)
                 gx = rotationMatrix[6]
                 gy = rotationMatrix[7]
 
@@ -4303,9 +4405,16 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         return if (isZoomStabilizationLocked && isZoomStabilizationActive && !isFrontCamera) 1.14f else 1.0f
     }
 
-    private fun getEffectivePreviewScale(extraDigitalScale: Float = currentDigitalExtraScale): Float {
-        return extraDigitalScale * getZoomStabBufferScale()
+    private fun getEffectivePreviewScale(): Float {
+        return (if (viewfinderMagnifies()) 1f else currentDigitalExtraScale) * getZoomStabBufferScale()
     }
+
+    /** Oltre lo zoom massimo della fotocamera ingrandisce il mirino stesso, al suo ritmo, invece della vista che lo contiene. */
+    private fun viewfinderMagnifies(): Boolean =
+        !isFrontCamera && !isDualStreamZoomActive && !isRearUwMacroMode() && zoomFollower.let { it != null && it === zoomSyncProcessor?.viewfinder }
+
+    /** La miniatura oltre 15x la disegna il mirino con le immagini che ha già: la fotocamera non si tocca. */
+    private fun viewfinderDrawsMiniature(): Boolean = !secondCameraMiniature && !isFrontCamera && zoomFollower != null
 
     private fun cancelActiveZoomTransition(resetPreviewScale: Boolean = true) {
         stopSmoothZoomLoop()
@@ -4976,7 +5085,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             tuneZoomFollower()
 
             // Applica zoom iniziale coerente con la modalità scelta
-            applyHybridZoom(desiredZoomRatio, allowMicroCrossfade = false)
+            sendZoomAfterStart()
             boundCamera.cameraControl.enableTorch(flashMode == FlashMode.TORCH)
 
             val boundRes = imageCapture?.resolutionInfo?.resolution
@@ -5129,12 +5238,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     ): Camera? {
         if (!zoomSyncEnabled || zoomSyncFailedThisSession || simpleSession || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         val processor = zoomSyncProcessor ?: ZoomSyncPreviewProcessor().also { zoomSyncProcessor = it }
-        if (!processor.viewfinder.prepare(timeoutMs = 600L)) {
-            zoomSyncFailedThisSession = true
+        if (!processor.viewfinder.prepare(timeoutMs = 900L)) {
+            // Se è solo lento si riprova al prossimo aggancio
+            if (processor.viewfinder.isUnavailable) zoomSyncFailedThisSession = true
             return null
         }
         processor.viewfinder.restart()
         zoomSyncFramesAtBind = processor.framesRendered
+        firstTelemetryMs = 0L
         return try {
             val group = UseCaseGroup.Builder()
                 .addUseCase(preview)
@@ -6155,15 +6266,16 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         // Zoom sincronizzato: il mirino mostra subito desiredHwZoom (scala GPU), alla fotocamera va il valore anticipato
         val zoomSync = zoomFollower
+        val magnifies = viewfinderMagnifies()
         val animTimeNs = AnimationUtils.currentAnimationTimeMillis() * 1_000_000L
         // Durante un tocco sui preset la curva la calcola il mirino stesso, al suo ritmo: qui si pilota solo la fotocamera
-        if (cameraLeadHardware == null) zoomSync?.setDesiredZoom(desiredHwZoom, animTimeNs)
+        if (cameraLeadHardware == null) zoomSync?.setDesiredZoom(if (magnifies) max(desiredHwZoom, requestedHwZoom) else desiredHwZoom, animTimeNs)
         lastDesiredHwZoom = desiredHwZoom
         val hwZoom = when {
             zoomSync == null || !throttleCamera -> desiredHwZoom
             cameraLeadHardware != null -> limitHw(cameraLeadHardware)
             cameraLeadZoom != null -> limitHw(hardwareZoomFor(cameraLeadZoom.coerceIn(minAllowed, maxAllowed)))
-            isSmoothZoomLoopRunning -> limitHw(zoomSync.model.cameraZoomForScrub(desiredHwZoom, animTimeNs))
+            isSmoothZoomLoopRunning -> limitHw(zoomSync.model.cameraZoomForScrub(if (magnifies) requestedHwZoom else desiredHwZoom, animTimeNs))
             else -> desiredHwZoom
         }
 
@@ -6220,8 +6332,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             else -> 1.0f
         }
         currentDigitalExtraScale = extraScale
-        val previewBaseScale = extraScale
-        val effectivePreviewScale = previewBaseScale * getZoomStabBufferScale()
+        val effectivePreviewScale = getEffectivePreviewScale()
         if (abs(binding.previewView.scaleX - effectivePreviewScale) > 0.0005f) {
             binding.previewView.scaleX = effectivePreviewScale
             binding.previewView.scaleY = effectivePreviewScale
@@ -6244,7 +6355,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         if (!isFrontCamera) {
             // Mai eseguire readback GPU sincrono (previewView.bitmap) durante i cambi lente 0.5x..10x:
             // cattura il riferimento PiP solo in prossimità della soglia 15x e a transizione ferma!
-            if (clamped in 8.5f..14.5f && !isPresetTapTransition && zoomAnimator?.isRunning != true) {
+            if (clamped in 8.5f..14.5f && !isPresetTapTransition && zoomAnimator?.isRunning != true && !viewfinderDrawsMiniature()) {
                 maybeCaptureZoomMapReference(clamped)
             }
             if (clamped >= 14.5f || isZoomMinimapVisible) {
@@ -6297,18 +6408,47 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     /** Dice al mirino dove cambiano le lenti e che cosa si è già imparato di loro nelle aperture precedenti. */
     private fun tuneZoomFollower() {
         val follower = zoomFollower ?: return
+        val photo = follower === zoomSyncProcessor?.viewfinder
         follower.setLensStarts(lensStarts())
-        if (lensMemory.isNotEmpty() && follower.lensMemory.save().isEmpty()) follower.lensMemory.restore(lensMemory)
+        follower.model.topLog = if (viewfinderMagnifies()) ln(maxHardwareZoomRatio.toDouble()) else Double.POSITIVE_INFINITY
+        follower.keepsWide = !isFrontCamera && !secondCameraMiniature && getEffectiveMaxDisplayZoom() >= 15f
+        follower.zoomUnit = if (isBoundDirectlyToPhysicalSensor) directSensorOpticalFactor.coerceAtLeast(0.1f) else 1f
+        if (follower.keepsWide) tuneMotionTrack(follower)
+        val stored = if (photo) lensMemory.ifEmpty { LensMemory.measuredOn(Build.MODEL) } else lensMemoryVideo
+        if (stored.isNotEmpty() && follower.lensMemory.save().isEmpty()) {
+            follower.lensMemory.restore(stored)
+            follower.model.usualLatencyNs = follower.lensMemory.latencyNs
+        }
+    }
+
+    /** Quanto è largo il campo a 1x e come è girato il sensore: serve a tradurre i movimenti del telefono in immagine. */
+    private fun tuneMotionTrack(follower: ZoomViewfinder) {
+        try {
+            val manager = getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val chars = manager.getCameraCharacteristics(activeBoundCameraId ?: return)
+            val size = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE) ?: return
+            val focal = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull()?.takeIf { it > 0f } ?: return
+            val wide = isVideoMode || photoAspectRatio == PhotoAspectRatio.RATIO_16_9
+            val long = max(size.width, size.height) / focal
+            val short = if (wide) long * 9f / 16f else min(size.width, size.height) / focal
+            follower.motion.setField(long, short, chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90)
+        } catch (_: Exception) {
+            follower.motion.setField(0f, 0f, 0)
+        }
     }
 
     private fun keepLensMemory() {
-        val learned = zoomFollower?.lensMemory?.save().orEmpty()
-        if (learned.isNotEmpty()) lensMemory = learned
+        val follower = zoomFollower ?: return
+        follower.model.usualLatencyNs.let { if (it > 0L) follower.lensMemory.latencyNs = it }
+        val learned = follower.lensMemory.save()
+        if (learned.isEmpty()) return
+        if (follower === zoomSyncProcessor?.viewfinder) lensMemory = learned else lensMemoryVideo = learned
     }
 
-    /** True se tra i due zoom basta l'hardware: niente ingrandimento della vista, che il mirino non può coordinare. */
+    /** True se tra i due zoom basta l'hardware, o se oltre il massimo ingrandisce il mirino stesso. */
     private fun viewfinderCanRamp(from: Float, to: Float): Boolean {
         if (isRearUwMacroMode() && !isBoundDirectlyToPhysicalSensor) return false
+        if (viewfinderMagnifies()) return hardwareZoomFor(min(from, to)) >= minZoomRatio * 0.999f
         return hardwareZoomFor(max(from, to)) <= maxHardwareZoomRatio * 1.001f &&
             hardwareZoomFor(min(from, to)) >= minZoomRatio * 0.999f && currentDigitalExtraScale <= 1.001f
     }
@@ -6395,7 +6535,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             mainHandler.removeCallbacks(releaseTransientAwbLockRunnable)
         }
 
-        if (!isFrontCamera && startDisplayZoom in 1.0f..11.5f && clampedTarget >= 15.0f) {
+        if (!isFrontCamera && startDisplayZoom in 1.0f..11.5f && clampedTarget >= 15.0f && !viewfinderDrawsMiniature()) {
             // Cattura riferimento PiP SOLO se stiamo effettivamente entrando nel PiP >= 15x (mai su 5x/10x!)
             maybeCaptureZoomMapReference(startDisplayZoom, force = true)
         }
@@ -6423,7 +6563,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val rampSync = zoomFollower?.takeIf { viewfinderCanRamp(startDisplayZoom, clampedTarget) }
         val ramp = rampSync?.let { sync ->
             val from = ln(sync.model.shownZoom(hardwareZoomFor(startDisplayZoom)).toDouble())
-            val to = ln(hardwareZoomFor(clampedTarget).coerceIn(minZoomRatio, maxHardwareZoomRatio).toDouble())
+            val most = if (viewfinderMagnifies()) Float.MAX_VALUE else maxHardwareZoomRatio
+            val to = ln(hardwareZoomFor(clampedTarget).coerceIn(minZoomRatio, most).toDouble())
             if (abs(to - from) < 0.004) null else ZoomRamp(from, to, ZoomRamp.secondsFor(from, to))
         }
         val cameraFrom = ln((if (isFrontCamera) currentFrontHwZoom else lastSentRearHwZoom).takeIf { it > 0f }?.toDouble() ?: 1.0)
@@ -6633,7 +6774,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     // --- Motore Camera2 Dual-Stream Live PiP (Strada 1: stile Google Camera, ZERO scia) ---
     private fun canActivateDualStreamZoom(): Boolean {
-        if (dualStreamUnsupportedOnDevice) return false
+        if (dualStreamUnsupportedOnDevice || viewfinderDrawsMiniature()) return false
         if (isFrontCamera || selectedRearSensor != RearSensorSlot.AUTO) return false
         if (isMagicCaptureMode || activeRecording != null || isQuickVideoRecording) return false
         if (activeExtensionMode != ExtensionMode.NONE && activeExtensionMode != ExtensionMode.AUTO) return false
@@ -7176,7 +7317,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 camera?.cameraControl?.cancelFocusAndMetering()
             }
         }
-        val targetScale = currentDigitalExtraScale
+        val targetScale = getEffectivePreviewScale()
         val activeView: View = if (isDualStreamZoomActive) binding.dualMainTextureView else binding.previewView
         binding.previewView.animate().cancel()
         binding.dualMainTextureView.animate().cancel()
@@ -7317,9 +7458,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         if (shouldShow) {
             val newlyActivatedStab = !isZoomStabilizationActive
             isZoomStabilizationActive = true
+            val drawn = viewfinderDrawsMiniature()
+            binding.zoomMinimapView.follow(if (drawn) zoomFollower else null)
+            if (drawn && isMinimapLiveFeedRunning) stopMinimapLiveFeed()
+            if (drawn && !hasZoomMapRefOrientation) snapshotCurrentOrientationAsZoomRef(silentViewReset = true)
 
             // Se manca un riferimento ampio o il telefono si è spostato prima di riaprire il PiP, ricattura al volo
-            val staleOnOpen = !isZoomMinimapVisible && (
+            val staleOnOpen = !drawn && !isZoomMinimapVisible && (
                 zoomMapRefBitmap == null ||
                     zoomMapRefBitmap?.isRecycled == true ||
                     (System.currentTimeMillis() - lastZoomMapRefCaptureMs) > 4500L ||
@@ -7354,10 +7499,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         .setInterpolator(gcamEmphasizedInterpolator)
                         .start()
                 }
-                if (!isDualStreamZoomActive) {
+                if (!drawn && !isDualStreamZoomActive) {
                     startMinimapLiveFeed()
                 }
-            } else if (!isDualStreamZoomActive && !isMinimapLiveFeedRunning) {
+            } else if (!drawn && !isDualStreamZoomActive && !isMinimapLiveFeedRunning) {
                 startMinimapLiveFeed()
             }
             if (!isDualStreamZoomActive && dualStreamController?.isOpening != true &&
@@ -7373,7 +7518,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 mainHandler.postDelayed(enterTask, 140L)
             }
             updateZoomStabilizationButtonUi()
-            if (newlyActivatedStab) {
+            if (newlyActivatedStab && highZoomChangesCamera()) {
                 applyCamera2ProControls()
             }
         } else if (isZoomMinimapVisible || isZoomStabilizationActive) {
@@ -7384,7 +7529,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             if ((isDualStreamZoomActive || dualStreamController?.isOpening == true) && !isDualStreamVideoRecording) {
                 leaveDualStreamWhenShotIsSafe(SystemClock.elapsedRealtime() + 2_500L)
             }
-            val wasStabActive = isZoomStabilizationActive
+            val cameraWasChanged = isZoomStabilizationActive && (isZoomStabilizationLocked || highZoomChangesCamera())
             isZoomStabilizationActive = false
             resetZoomStabilizationLock(animate = true)
             if (isSensorHighRate) {
@@ -7400,14 +7545,21 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 .withEndAction {
                     if (!isZoomMinimapVisible) {
                         binding.zoomMinimapView.visibility = View.GONE
+                        binding.zoomMinimapView.follow(null)
                     }
                 }
                 .start()
-            if (wasStabActive) {
+            if (cameraWasChanged) {
                 applyCamera2ProControls()
             }
         }
     }
+
+    /**
+     * True se passare i 15x cambia qualcosa nella fotocamera. Con il mirino a zoom fluido no, a meno che lo stabilizzatore
+     * ottico fosse spento: cambiare la stabilizzazione a metà di uno zoom può fermare l'immagine per un attimo.
+     */
+    private fun highZoomChangesCamera(): Boolean = zoomFollower == null || (supportsOis && !opticalStabilizationEnabled)
 
     private fun recenterZoomMinimapAndLockFocus() {
         snapshotCurrentOrientationAsZoomRef()
@@ -8161,6 +8313,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             result.get(CaptureResult.CONTROL_AF_STATE)?.let { lastAfState = it }
             result.get(CaptureResult.CONTROL_AE_STATE)?.let { lastAeState = it }
             lastTelemetryMs = SystemClock.elapsedRealtime()
+            if (firstTelemetryMs == 0L) firstTelemetryMs = lastTelemetryMs
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
                 nightIndicator = result.get(CaptureResult.EXTENSION_NIGHT_MODE_INDICATOR) ?: 0
             }
@@ -8955,6 +9108,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             haptics.click(it)
             pulseTapAnimation(it)
             setZoomSyncEnabled(true)
+        }
+        binding.settingsPanelInclude.btnSettingsMiniatureFluid.setOnClickListener {
+            haptics.tick(it)
+            setSecondCameraMiniature(false)
+        }
+        binding.settingsPanelInclude.btnSettingsMiniatureLive.setOnClickListener {
+            haptics.tick(it)
+            setSecondCameraMiniature(true)
         }
         binding.settingsPanelInclude.btnSettingsBurstOff.setOnClickListener {
             haptics.tick(it)
@@ -10045,7 +10206,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             return
         }
         val safeCamera = boundCamera ?: return
-        val meteringPoint = binding.previewView.meteringPointFactory.createPoint(x, y)
+        // Oltre lo zoom massimo della fotocamera lo schermo mostra solo il centro di ciò che lei inquadra
+        val magnified = currentDigitalExtraScale.coerceAtLeast(1f)
+        val meteringPoint = binding.previewView.meteringPointFactory.createPoint(
+            vfW / 2f + (x - vfW / 2f) / magnified, vfH / 2f + (y - vfH / 2f) / magnified
+        )
         val flags = if (manualIso != null || manualShutterNs != null) {
             FocusMeteringAction.FLAG_AF
         } else {
@@ -10199,6 +10364,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun capturePhoto() {
+        if (wideLook != null) {
+            // La fotocamera è appena partita ed è ancora a 1x: prima lo zoom, poi lo scatto
+            endWideLook()
+            mainHandler.postDelayed({ if (!isCapturing && !isVideoMode && imageCapture != null && hasWindowFocus()) capturePhoto() }, 380L)
+            return
+        }
         settleCameraZoom()
         if (currentPhotoMode == PhotoMode.ADD_ME && !isVideoMode) {
             captureAddMeShot()
@@ -11007,6 +11178,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         if (isVideoMode || isMagicCaptureMode || isDualStreamZoomActive || externalCaptureAction != null) return null
         if (rawDngEnabled || flashMode != FlashMode.OFF) return null
         if ((manualShutterNs ?: 0L) > 250_000_000L) return null
+        // Oltre 15x in modalità Foto resta lo scatto singolo, come nelle versioni prima
+        if (currentPhotoMode == PhotoMode.STANDARD && !isFrontCamera && zoom >= 14.8f) return null
         val night = currentPhotoMode == PhotoMode.NIGHT
         if (!night && currentPhotoMode != PhotoMode.STANDARD && currentPhotoMode != PhotoMode.PORTRAIT &&
             currentPhotoMode != PhotoMode.MACRO
@@ -12127,6 +12300,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     @SuppressLint("MissingPermission")
     private fun startVideoRecordingInternal(isQuickVideo: Boolean = false) {
         val vCapture = videoCapture ?: return
+        endWideLook()
         val sessionMagic = isMagicCaptureMode && !isQuickVideo
         val sessionQuick = isQuickVideo
         val prefix = when {
@@ -15023,7 +15197,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             )
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && supportsPreviewStabilization) {
-            if (isVideoMode || isQuickVideoRebindSession || (!isFrontCamera && (isZoomStabilizationActive || magicForceStable))) {
+            // Oltre 15x solo se la si chiede con il suo pulsante: accenderla da sé a metà zoom fermerebbe l'immagine
+            val steadyZoom = isZoomStabilizationActive && (isZoomStabilizationLocked || zoomFollower == null)
+            if (isVideoMode || isQuickVideoRebindSession || (!isFrontCamera && (steadyZoom || magicForceStable))) {
                 builder.setCaptureRequestOption(
                     CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
                     CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_PREVIEW_STABILIZATION
@@ -15649,6 +15825,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             else -> "Attivo in Foto, Ritratto e Macro"
         }
 
+        setSegmentStyle(binding.settingsPanelInclude.btnSettingsMiniatureFluid, !secondCameraMiniature)
+        setSegmentStyle(binding.settingsPanelInclude.btnSettingsMiniatureLive, secondCameraMiniature)
+        binding.settingsPanelInclude.tvSettingsMiniatureSub.text = if (secondCameraMiniature) {
+            "Contorno dal vivo, ma a 15× il mirino si ferma un attimo"
+        } else {
+            "Senza pause: dal vivo al centro, attorno l'ultima vista ampia"
+        }
+
         setSegmentStyle(binding.settingsPanelInclude.btnSettingsVolShutter, volumeKeyAction == VolumeKeyAction.SHUTTER)
         setSegmentStyle(binding.settingsPanelInclude.btnSettingsVolZoom, volumeKeyAction == VolumeKeyAction.ZOOM)
         setSegmentStyle(binding.settingsPanelInclude.btnSettingsVolSystem, volumeKeyAction == VolumeKeyAction.VOLUME)
@@ -15666,6 +15850,18 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
         updateSettingsPanelUi()
         showStatus(if (enable) "Zoom sincronizzato attivo" else "Zoom sincronizzato disattivato")
+    }
+
+    private fun setSecondCameraMiniature(enable: Boolean) {
+        if (secondCameraMiniature == enable || activeRecording != null || isCapturing) return
+        secondCameraMiniature = enable
+        savePreferences()
+        updateSettingsPanelUi()
+        if (isZoomMinimapVisible) updateZoomMinimapUi(1f)
+        exitDualStreamZoomImmediate(rebindCameraX = true)
+        tuneZoomFollower()
+        applyHybridZoom(desiredZoomRatio, allowMicroCrossfade = false)
+        showStatus(if (enable) "Miniatura dal vivo: a 15× il mirino si ferma un attimo" else "Miniatura fluida attiva")
     }
 
     private fun setBurstFusionEnabled(enable: Boolean) {
@@ -15705,6 +15901,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 )
                 else -> "in attesa"
             },
+            "Confronto immagini" to (follower?.comparisons ?: "-"),
+            "Miniatura oltre 15x" to (if (secondCameraMiniature) "seconda ripresa" else "disegnata dal mirino"),
             "Ultimi zoom" to (follower?.diary?.lines()?.takeIf { it.isNotEmpty() }?.joinToString("") { "\n    $it" } ?: "-"),
             "Lenti imparate" to (follower?.lensMemory?.save()?.ifEmpty { null } ?: "-"),
             "Ultima esposizione" to String.format(Locale.US, "ISO %d, %.1f ms", lastAutoIso, lastAutoExposureNs / 1_000_000.0),

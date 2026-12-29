@@ -1,0 +1,452 @@
+package com.nico.pixelprocam
+
+import android.opengl.GLES20
+import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.ln
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/**
+ * La miniatura che oltre 15x mostra dove si sta puntando, disegnata dalla scheda grafica con le immagini che ha già.
+ *
+ * Fino alla 6.13 per averla si chiudeva la fotocamera e la si riapriva con due flussi: nel video girato sul Pixel 11 Pro
+ * XL il mirino restava fermo quasi mezzo secondo, poi buio, poi sfocato, sia entrando sia uscendo. Ora la fotocamera non
+ * si tocca: il contorno è l'ultima immagine ampia passata durante lo zoom, che scorre con i movimenti del telefono; al
+ * centro c'è, dal vivo, ciò che la fotocamera inquadra adesso.
+ *
+ * Va usata dal thread OpenGL. Posizioni e ingrandimenti sono quelli di [ZoomCompositor].
+ */
+class ZoomMiniature {
+
+    companion object {
+        /** Zoom inquadrato dal riquadro, quando c'è un'immagine abbastanza ampia. */
+        private val WINDOW_LOG = ln(5.0)
+        // Tre immagini, ognuna l'ultima della sua fascia di zoom. La prima lascia margine per spostarsi, la seconda è più
+        // nitida, la terza serve a chi era fermo a 10x da un pezzo: allora il riquadro parte da lì
+        private val TOPS = doubleArrayOf(ln(2.2), ln(5.6), ln(14.0))
+        private val WIDTHS = intArrayOf(1600, 1200, 800)
+        // Della vista ultra-grandangolare basta la parte centrale
+        private val WIDEST = 0.0
+        private const val REFRESH_NS = 400_000_000L
+        // Dopo qualche minuto senza ritrovarci dentro ciò che si inquadra, la scena attorno può essere tutt'altra
+        private const val OLD_NS = 180_000_000_000L
+
+        private const val KEEP_FRAGMENT = """
+            precision highp float;
+            varying vec2 vTex;
+            uniform sampler2D uNow;
+            uniform float uSpan;
+            void main() {
+                gl_FragColor = vec4(texture2D(uNow, (vTex - 0.5) * uSpan + 0.5).rgb, 1.0);
+            }
+        """
+
+        /** Le mappe: xy = centro, z = quanto se ne vede. Colori: rgb = correzione, a = 1 se l'immagine c'è. */
+        const val MINIATURE_GLSL = """
+            uniform sampler2D uNow;
+            uniform sampler2D uWide;
+            uniform sampler2D uMedium;
+            uniform vec3 uNowMap;
+            uniform vec3 uWideMap;
+            uniform vec3 uMediumMap;
+            uniform vec4 uWideGain;
+            uniform vec4 uMediumGain;
+            uniform vec2 uTap;
+
+            float inside(vec2 p, float feather) {
+                vec2 d = min(p, 1.0 - p);
+                return clamp(min(d.x, d.y) / feather + 0.5, 0.0, 1.0);
+            }
+
+            vec3 around(sampler2D image, vec2 p, vec2 tap) {
+                return (texture2D(image, p + tap * vec2(-0.5, -0.5)).rgb + texture2D(image, p + tap * vec2(0.5, -0.5)).rgb +
+                    texture2D(image, p + tap * vec2(-0.5, 0.5)).rgb + texture2D(image, p + tap * vec2(0.5, 0.5)).rgb) * 0.25;
+            }
+
+            vec3 miniature(vec2 at) {
+                vec2 c = at - 0.5;
+                vec2 w = c * uWideMap.z + uWideMap.xy;
+                vec3 color = around(uWide, clamp(w, 0.0, 1.0), uTap * uWideMap.z * 0.5).rgb * uWideGain.rgb * uWideGain.a;
+                // Fuori da ciò che si è visto l'immagine si spegne piano
+                color *= mix(0.18, 1.0, inside(w, 0.05));
+                vec2 m = c * uMediumMap.z + uMediumMap.xy;
+                float hasMedium = uMediumGain.a * inside(m, 0.05);
+                if (hasMedium > 0.0) color = mix(color, around(uMedium, m, uTap * uMediumMap.z * 0.5) * uMediumGain.rgb, hasMedium);
+                vec2 p = c * uNowMap.z + uNowMap.xy;
+                float live = inside(p, 0.03);
+                if (live > 0.0) {
+                    vec3 s = vec3(0.0);
+                    for (int j = 0; j < 4; j++) {
+                        for (int i = 0; i < 4; i++) {
+                            s += texture2D(uNow, p + (vec2(float(i), float(j)) - 1.5) * uTap * uNowMap.z * 0.25).rgb;
+                        }
+                    }
+                    color = mix(color, s / 16.0, live);
+                }
+                return min(color, 1.0);
+            }
+        """
+
+        private const val PLAIN_FRAGMENT = "precision highp float;\nvarying vec2 vTex;\n" + MINIATURE_GLSL + """
+            void main() {
+                gl_FragColor = vec4(miniature(vTex), 1.0);
+            }
+        """
+    }
+
+    /** Programma che disegna la miniatura. Chi vuole aggiungere i propri colori ne crea uno con MINIATURE_GLSL. */
+    class Pass(val program: Int) {
+        internal val position = GLES20.glGetAttribLocation(program, "aPosition")
+        internal val texCoord = GLES20.glGetAttribLocation(program, "aTexCoord")
+        internal val texMatrix = GLES20.glGetUniformLocation(program, "uTexMatrix")
+        internal val now = GLES20.glGetUniformLocation(program, "uNow")
+        internal val wide = GLES20.glGetUniformLocation(program, "uWide")
+        internal val medium = GLES20.glGetUniformLocation(program, "uMedium")
+        internal val nowMap = GLES20.glGetUniformLocation(program, "uNowMap")
+        internal val wideMap = GLES20.glGetUniformLocation(program, "uWideMap")
+        internal val mediumMap = GLES20.glGetUniformLocation(program, "uMediumMap")
+        internal val wideGain = GLES20.glGetUniformLocation(program, "uWideGain")
+        internal val mediumGain = GLES20.glGetUniformLocation(program, "uMediumGain")
+        internal val tap = GLES20.glGetUniformLocation(program, "uTap")
+    }
+
+    /** Immagine tenuta da parte. Posizione, ingrandimento e luminosità come in ZoomCompositor.Slot. */
+    private class Kept(val texture: Int, val fbo: Int, val width: Int, val height: Int) {
+        var filled = false
+        var ts = 0L
+        /** Ultima volta che si è visto che combacia ancora con l'immagine dal vivo. */
+        var goodTs = 0L
+        /** La sua luminosità è già stata confrontata con quella dal vivo. */
+        var lit = false
+        var log = 0.0
+        var x = 0.0
+        var y = 0.0
+        val tone = DoubleArray(3)
+        val map = FloatArray(3)
+        val gain = FloatArray(4)
+    }
+
+    private var keepProgram = 0
+    private var keepPosition = 0
+    private var keepTexCoord = 0
+    private var keepMatrix = 0
+    private var keepNow = 0
+    private var keepSpan = 0
+    private var plain: Pass? = null
+    private val kept = arrayOfNulls<Kept>(TOPS.size)
+    private val nowMap = FloatArray(3)
+
+    /**
+     * Zoom scritto sui pulsanti (ln) quando la fotocamera dichiara 1x: diverso da zero solo se si apre da solo un
+     * teleobiettivo, il cui 1x è già un 3x o un 5x.
+     */
+    @Volatile var unitLog = 0.0
+    /** Zoom (ln, come sui pulsanti) inquadrato dal riquadro in questo momento. */
+    @Volatile var windowLog = WINDOW_LOG
+        private set
+    /** C'è almeno un'immagine ampia da mettere attorno. */
+    @Volatile var hasWide = false
+        private set
+
+    fun setUp() {
+        if (keepProgram != 0) return
+        keepProgram = ZoomCompositor.buildProgram(ZoomCompositor.VERTEX, KEEP_FRAGMENT)
+        keepPosition = GLES20.glGetAttribLocation(keepProgram, "aPosition")
+        keepTexCoord = GLES20.glGetAttribLocation(keepProgram, "aTexCoord")
+        keepMatrix = GLES20.glGetUniformLocation(keepProgram, "uTexMatrix")
+        keepNow = GLES20.glGetUniformLocation(keepProgram, "uNow")
+        keepSpan = GLES20.glGetUniformLocation(keepProgram, "uSpan")
+        plain = Pass(ZoomCompositor.buildProgram(ZoomCompositor.VERTEX, PLAIN_FRAGMENT))
+    }
+
+    /** Nuova sessione: le immagini di prima non hanno più una posizione nota. */
+    fun forget() {
+        for (k in kept) k?.filled = false
+        hasWide = false
+    }
+
+    /** La scala vera riparte da quella dichiarata: vedi ZoomSyncModel.settle. */
+    fun rebase(shift: Double) {
+        for (k in kept) if (k != null) k.log -= shift
+    }
+
+    /**
+     * Un fotogramma appena arrivato, grande [w] x [h]: se è abbastanza ampio si mette da parte. [zoom] = dichiarato,
+     * [log] = vero (ln); [moving] = zoom in corso, ogni fotogramma può essere l'ultimo di quell'ampiezza.
+     */
+    fun offer(
+        texture: Int, w: Int, h: Int, ts: Long, zoom: Double, log: Double, x: Double, y: Double, tone: DoubleArray, moving: Boolean,
+        picture: (Int, Int) -> IntArray
+    ) {
+        val i = TOPS.indexOfFirst { zoom + unitLog <= it }
+        if (i < 0) return
+        val kw = min(WIDTHS[i], w)
+        val kh = (kw.toFloat() * h / w).roundToInt().coerceAtLeast(1)
+        var k = kept[i]
+        if (k == null || k.width != kw || k.height != kh) {
+            drop(i)
+            k = picture(kw, kh).let { Kept(it[0], it[1], kw, kh) }
+            kept[i] = k
+        }
+        if (k.filled && !moving && ts - k.ts in 0L..REFRESH_NS) return
+        val span = min(1.0, exp(log - WIDEST))
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, k.fbo)
+        GLES20.glViewport(0, 0, k.width, k.height)
+        GLES20.glUseProgram(keepProgram)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture)
+        GLES20.glUniform1i(keepNow, 0)
+        GLES20.glUniform1f(keepSpan, span.toFloat())
+        GLES20.glUniformMatrix4fv(keepMatrix, 1, false, ZoomCompositor.IDENTITY, 0)
+        ZoomCompositor.quad(keepPosition, keepTexCoord)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        k.filled = true
+        hasWide = true
+        k.ts = ts
+        k.goodTs = ts
+        k.lit = false
+        k.log = log - ln(span)
+        k.x = x
+        k.y = y
+        tone.copyInto(k.tone)
+        // Le immagini più strette e più vecchie di questa sono superate
+        for (n in i + 1 until kept.size) kept[n]?.filled = false
+    }
+
+    /** Quante immagini ampie ci sono. */
+    val count: Int get() = kept.count { it?.filled == true }
+
+    /**
+     * Immagine ampia da confrontare con quella dal vivo per ritrovare la posizione: posto in memoria, texture,
+     * ingrandimento, x, y. [turn] = 0 per la più stretta, poi via via le più ampie.
+     */
+    fun reference(turn: Int): DoubleArray? {
+        var left = turn
+        for (i in kept.indices.reversed()) {
+            val k = kept[i] ?: continue
+            if (k.filled && left-- == 0) return doubleArrayOf(i.toDouble(), k.texture.toDouble(), k.log, k.x, k.y)
+        }
+        return null
+    }
+
+    /**
+     * L'immagine nel posto [index] risulta spostata di tanto, e ingrandita [scale] in più (ln), rispetto al previsto. Le più
+     * ampie si spostano con lei: la loro posizione era stata misurata partendo da lì. Le più strette no: tra le due può
+     * esserci stato un cambio di lente.
+     */
+    fun nudge(index: Int, dx: Double, dy: Double, scale: Double = 0.0) {
+        for (i in 0..min(index, kept.size - 1)) kept[i]?.let {
+            it.x += dx
+            it.y += dy
+            it.log += scale
+        }
+    }
+
+    /** True se un fotogramma con questo zoom (ln, dichiarato) si mette da parte. */
+    fun wants(zoom: Double): Boolean = zoom + unitLog <= TOPS.last()
+
+    /**
+     * L'immagine nel posto [index] combacia ancora con quella dal vivo, ripresa all'ora [ts]; [tone] = la sua luminosità
+     * (ln) misurata adesso.
+     */
+    fun confirm(index: Int, ts: Long, tone: DoubleArray) {
+        relight(index, tone)
+        for (i in 0..index) kept[i]?.let { it.goodTs = max(it.goodTs, ts) }
+    }
+
+    /** Come [confirm], ma solo per la luminosità: la scena è troppo uniforme per dire se combacia ancora. */
+    fun relight(index: Int, tone: DoubleArray) {
+        val k = kept[index] ?: return
+        // La prima volta tutta insieme, poi un po' per volta: una misura sola può essere imprecisa
+        val part = if (k.lit) 0.35 else 1.0
+        k.lit = true
+        val d = DoubleArray(3) { c -> (tone[c] - k.tone[c]) * part }
+        for (i in 0..index) kept[i]?.let { for (c in 0..2) it.tone[c] += d[c] }
+    }
+
+    /**
+     * Disegna nella superficie attiva, grande [w] x [h]. [matrix] porta dallo schermo al fotogramma; [now] = fotogramma
+     * mostrato, ripreso all'ora [ts], con ingrandimento [log] ([shift] in più del dichiarato) e posizione [x], [y];
+     * [centerX], [centerY] = punto al centro del mirino.
+     */
+    fun draw(
+        custom: Pass?, matrix: FloatArray, w: Int, h: Int, now: Int, ts: Long, log: Double, shift: Double, x: Double, y: Double,
+        tone: DoubleArray, centerX: Double, centerY: Double
+    ) {
+        val pass = custom ?: plain ?: return
+        var wide: Kept? = null
+        var medium: Kept? = null
+        val usual = WINDOW_LOG - unitLog
+        for (k in kept) {
+            if (k == null || !k.filled) continue
+            // Dove si trovava, in quell'immagine, il punto che adesso è al centro
+            val z = exp(k.log)
+            k.map[0] = (0.5 + (centerX + k.x - x) * z).toFloat()
+            k.map[1] = (0.5 + (centerY + k.y - y) * z).toFloat()
+            if (ts - k.goodTs > OLD_NS) k.filled = false
+            // Più lontana di così non si vedrebbe
+            if (!k.filled || max(abs(k.map[0] - 0.5f), abs(k.map[1] - 0.5f)) > 0.5 + exp(k.log - usual) * 0.5) continue
+            if (wide == null) wide = k else if (medium == null) medium = k
+        }
+        hasWide = kept.any { it?.filled == true }
+        // Senza niente da mettere attorno il riquadro si riempie con ciò che si inquadra: meglio che un bordo nero
+        val window = if (!hasWide) log + 0.035 else max(usual + shift, min(wide?.log ?: usual, log - 0.2))
+        windowLog = window - shift + unitLog
+        val zoom = exp(log)
+        nowMap[0] = (0.5 + centerX * zoom).toFloat()
+        nowMap[1] = (0.5 + centerY * zoom).toFloat()
+        nowMap[2] = exp(log - window).toFloat()
+        for (k in arrayOf(wide, medium)) if (k != null) {
+            k.map[2] = exp(k.log - window).toFloat()
+            // L'esposizione intanto è cambiata: il contorno segue quella di adesso, come farebbe un'immagine dal vivo
+            for (c in 0..2) k.gain[c] = exp((tone[c] - k.tone[c]).coerceIn(-1.1, 1.1)).toFloat()
+            k.gain[3] = 1f
+        }
+        if (custom == null) GLES20.glUseProgram(pass.program)
+        bind(0, now, pass.now)
+        bind(1, wide?.texture ?: now, pass.wide)
+        bind(2, medium?.texture ?: now, pass.medium)
+        GLES20.glUniformMatrix4fv(pass.texMatrix, 1, false, matrix, 0)
+        GLES20.glUniform3fv(pass.nowMap, 1, nowMap, 0)
+        GLES20.glUniform3fv(pass.wideMap, 1, wide?.map ?: nowMap, 0)
+        GLES20.glUniform3fv(pass.mediumMap, 1, medium?.map ?: nowMap, 0)
+        GLES20.glUniform4fv(pass.wideGain, 1, wide?.gain ?: NOTHING, 0)
+        GLES20.glUniform4fv(pass.mediumGain, 1, medium?.gain ?: NOTHING, 0)
+        // Quanto è grande un punto del riquadro nel fotogramma intero (che è girato: il lato lungo è orizzontale)
+        GLES20.glUniform2f(pass.tap, 1f / max(w, h), 1f / min(w, h))
+        ZoomCompositor.quad(pass.position, pass.texCoord)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+    }
+
+    private val NOTHING = FloatArray(4)
+
+    private fun bind(unit: Int, texture: Int, location: Int) {
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0 + unit)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture)
+        GLES20.glUniform1i(location, unit)
+    }
+
+    private fun drop(i: Int) {
+        val k = kept[i] ?: return
+        GLES20.glDeleteFramebuffers(1, intArrayOf(k.fbo), 0)
+        GLES20.glDeleteTextures(1, intArrayOf(k.texture), 0)
+        kept[i] = null
+        hasWide = kept.any { it?.filled == true }
+    }
+
+    fun release(programs: Boolean = true) {
+        for (i in kept.indices) drop(i)
+        if (!programs) return
+        if (keepProgram != 0) GLES20.glDeleteProgram(keepProgram)
+        plain?.let { GLES20.glDeleteProgram(it.program) }
+        keepProgram = 0
+        plain = null
+    }
+}
+
+/**
+ * Come si è girato il telefono, dal sensore di rotazione (Kotlin puro): serve quando le immagini non bastano per capirlo,
+ * perché troppo mosse, buie o uniformi. Si può scrivere da un thread e leggere da un altro.
+ */
+class MotionTrack {
+
+    private companion object {
+        // Quasi cinque secondi: durante uno scatto lungo il mirino può restare fermo anche tre
+        private const val SIZE = 256
+        private const val STALE_NS = 160_000_000L
+    }
+
+    private val times = LongArray(SIZE)
+    private val turns = Array(SIZE) { FloatArray(9) }
+    private var count = 0
+
+    /** Da rotazione del telefono (tangenti verso destra e verso l'alto) a spostamento nel fotogramma, in campi a 1x. */
+    private val field = FloatArray(4)
+
+    /**
+     * [longSide], [shortSide] = quanto è largo il campo a 1x, in tangenti; [sensorDegrees] = come è girato il sensore
+     * rispetto al telefono. Tutto a zero = il movimento non si usa.
+     */
+    @Synchronized
+    fun setField(longSide: Float, shortSide: Float, sensorDegrees: Int) {
+        field.fill(0f)
+        if (longSide <= 0f || shortSide <= 0f) return
+        when (((sensorDegrees % 360) + 360) % 360) {
+            0 -> {
+                field[0] = -1f / longSide
+                field[3] = 1f / shortSide
+            }
+            90 -> {
+                field[1] = 1f / longSide
+                field[2] = 1f / shortSide
+            }
+            180 -> {
+                field[0] = 1f / longSide
+                field[3] = -1f / shortSide
+            }
+            270 -> {
+                field[1] = -1f / longSide
+                field[2] = -1f / shortSide
+            }
+        }
+    }
+
+    /** [turn] = matrice 3x3 per righe che porta dagli assi del telefono a quelli del mondo. */
+    @Synchronized
+    fun add(timeNs: Long, turn: FloatArray) {
+        if (count > 0 && timeNs <= times[(count - 1) % SIZE]) return
+        val i = count % SIZE
+        times[i] = timeNs
+        turn.copyInto(turns[i], 0, 0, 9)
+        count++
+    }
+
+    private fun at(timeNs: Long): FloatArray? {
+        var best = -1
+        var gap = STALE_NS
+        for (k in max(0, count - SIZE) until count) {
+            val g = abs(times[k % SIZE] - timeNs)
+            if (g < gap) {
+                gap = g
+                best = k
+            }
+        }
+        if (best < 0) return null
+        // Tra due letture si procede a velocità costante
+        val a = if (times[best % SIZE] <= timeNs || best == max(0, count - SIZE)) best else best - 1
+        if (a + 1 >= count) return turns[a % SIZE]
+        val span = (times[(a + 1) % SIZE] - times[a % SIZE]).toFloat()
+        val f = ((timeNs - times[a % SIZE]) / max(1f, span)).coerceIn(0f, 1f)
+        val p = turns[a % SIZE]
+        val q = turns[(a + 1) % SIZE]
+        return FloatArray(9) { p[it] + (q[it] - p[it]) * f }
+    }
+
+    /** Di quanto si è spostata la scena nel fotogramma tra due istanti, in campi a 1x. Zero se non si sa. */
+    @Synchronized
+    fun moved(fromNs: Long, toNs: Long, out: DoubleArray): Boolean {
+        out[0] = 0.0
+        out[1] = 0.0
+        if (count == 0 || (field[0] == 0f && field[1] == 0f)) return false
+        val p = at(fromNs) ?: return false
+        val q = at(toNs) ?: return false
+        // Direzione in cui si guarda adesso (-z), vista dal telefono di prima
+        var x = 0f
+        var y = 0f
+        var z = 0f
+        for (r in 0..2) {
+            val w = -q[r * 3 + 2]
+            x += p[r * 3] * w
+            y += p[r * 3 + 1] * w
+            z += p[r * 3 + 2] * w
+        }
+        if (z > -0.3f) return false
+        val u = x / -z
+        val v = y / -z
+        out[0] = (field[0] * u + field[1] * v).toDouble()
+        out[1] = (field[2] * u + field[3] * v).toDouble()
+        return true
+    }
+}
