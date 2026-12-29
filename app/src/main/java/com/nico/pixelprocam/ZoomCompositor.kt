@@ -360,6 +360,7 @@ class ZoomCompositor(
     // Quanto sensore e immagini vanno d'accordo: se si contraddicono il sensore non si usa
     private var motionTrust = 0.0
     private var lastAnchorNs = 0L
+    private var lastLookNs = 0L
     private var nudgeX = 0.0
     private var nudgeY = 0.0
     /** Si può arrivare oltre 15x: le immagini ampie si mettono da parte, serviranno alla miniatura. */
@@ -670,6 +671,8 @@ class ZoomCompositor(
             if (zoneOf(fresh.zoom) != zoneOf(old.zoom)) crossingUntil = fresh.ts + CROSSING_NS
             if (fresh.ts >= watchUntil || !model.isFed()) {
                 fresh.follow(old)
+                // Passaggio tra due lenti che il telefono ha raccordato da sé: non si è visto, ma ormai è avvenuto
+                if (fresh.ts > crossingUntil && declared.size < 2) fresh.label = labelFor(fresh)
                 fresh.placed = true
                 if (keepsWide) {
                     if (motionTrust > -0.5 && motion.moved(old.ts, fresh.ts, moved)) {
@@ -701,6 +704,9 @@ class ZoomCompositor(
 
     /** A zoom fermo, con la miniatura sullo schermo: segue i movimenti confrontando le immagini, senza farle aspettare. */
     private fun lookAround(fresh: Slot, last: Slot, nowNs: Long) {
+        // Nei video il confronto si fa sul posto: uno ogni tanto basta, in mezzo c'è il sensore
+        if (worker == null && nowNs - lastLookNs < 90_000_000L) return
+        lastLookNs = nowNs
         if (nowNs - lastAnchorNs > ANCHOR_NS && mini.reference() != null) {
             lastAnchorNs = nowNs
             comparison = Comparison(fresh, null, nowNs, crossing = false, aside = true)
@@ -811,7 +817,7 @@ class ZoomCompositor(
             if (changed) {
                 enter(fresh)
                 lensAligned++
-                if (old.label != fresh.label) memory.learn(old.label, fresh.label, moveX, moveY)
+                if (old.label != fresh.label) memory.learn(old.label, fresh.label, moveX, moveY, System.nanoTime())
                 onCrossing(
                     "%.1fx scala %+.1f%% spostata %+.0f%% %+.0f%% luce %+.0f%% (%.2f)".format(
                         java.util.Locale.US, exp(fresh.zoom), (exp(step) - 1) * 100, moveX * exp(c.windowLog) * 100,
@@ -831,7 +837,7 @@ class ZoomCompositor(
                 // Troppo buio o uniforme per confrontare: si usa ciò che si è imparato le altre volte, se c'è
                 val from = old.label
                 enter(fresh)
-                if (from != fresh.label) memory.expected(from, fresh.label)?.let {
+                if (from != fresh.label) memory.expected(from, fresh.label, System.nanoTime())?.let {
                     fresh.x += it[0]
                     fresh.y += it[1]
                 }
@@ -931,20 +937,21 @@ class ZoomCompositor(
         if (going || !plan.known || bridge.oldAlpha > 0f) stillSinceNs = nowNs
         // Zoom fermo da un po': è questa la lente che il telefono usa qui. La frontale ne ha una sola: niente da ricordare
         val several = model.lensStarts.isNotEmpty()
-        if (several && nowNs - stillSinceNs > 400_000_000L) memory.seen(zoneOf(plan.shownZoom), lens)
+        val named = declared.size > 1
+        if (several && named && nowNs - stillSinceNs > 400_000_000L) memory.seen(zoneOf(plan.shownZoom), lens)
         // Con il dito, verso il campo largo: il margine del fotogramma, o la vecchia immagine che copre, si consuma
         // allargando. Se finirà presto lo spostamento deve rientrare insieme a lui
         val covered = if (bridge.oldValid) plan.shownLog - bridge.oldZoomLog + 0.13 else 0.0
         val margin = max(plan.shownLog - plan.frameLog, covered)
         val shrink = if (!going && plan.velocity < -0.3 && margin > 0.02) (margin / -plan.velocity).takeIf { it < 0.45 } ?: 0.0 else 0.0
         val zone = zoneOf(plan.targetLog)
-        val home = if (going && several) memory.home(zone) else null
+        val home = if (going && several) (if (named) memory.home(zone) else "fascia$zone") else null
         val within = if (going) max(0.26, plan.remainingS) else 0.0
         when {
             !going || home == lens || (home == null && zoneOf(plan.frameZoom) == zone) ->
                 bridge.update(nowNs, 0.0, 0.0, within, plan.shownLog, shrink)
             else -> {
-                val ahead = home?.let { memory.expected(lens, it) }
+                val ahead = home?.let { memory.expected(lens, it, System.nanoTime()) }
                 if (ahead == null) bridge.update(nowNs, 0.0, 0.0, -1.0, plan.shownLog)
                 else bridge.update(nowNs, -ahead[0], -ahead[1], within, plan.shownLog)
             }

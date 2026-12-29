@@ -547,23 +547,26 @@ class ZoomFluidityTest {
     }
 
     @Test
-    fun `gli spostamenti imparati valgono anche passando da una lente intermedia e dopo un riavvio`() {
+    fun `gli spostamenti imparati valgono per la stessa scena anche passando da una lente intermedia`() {
         val memory = LensMemory()
-        repeat(4) { memory.learn("uw/2.2", "main/6.9", 0.05, 0.01) }
-        memory.learn("main/6.9", "tele/18.0", -0.03, 0.004)
+        val now = 500_000_000_000L
+        repeat(4) { memory.learn("uw/2.2", "main/6.9", 0.05, 0.01, now) }
+        memory.learn("main/6.9", "tele/18.0", -0.03, 0.004, now)
         memory.seen(2, "tele/18.0")
+        assertEquals("tele/18.0", memory.home(2))
+        assertEquals(0.03, memory.expected("tele/18.0", "main/6.9", now + 5_000_000_000L)!![0], 1e-6)
+        val through = memory.expected("uw/2.2", "tele/18.0", now + 5_000_000_000L)
+        assertNotNull(through)
+        assertEquals(0.02, through!![0], 1e-6)
+        assertEquals(0.014, through[1], 1e-6)
+        assertNull(memory.expected("uw/2.2", "frontale", now))
+        // Un minuto dopo si starà inquadrando altro, a un'altra distanza: meglio non prevedere che prevedere male
+        assertNull(memory.expected("uw/2.2", "main/6.9", now + 70_000_000_000L))
+        memory.learn("uw/2.2", "main/6.9", 0.01, 0.0, now + 80_000_000_000L)
+        assertEquals("si ricomincia dalla scena nuova", 0.01, memory.expected("uw/2.2", "main/6.9", now + 81_000_000_000L)!![0], 1e-6)
         val restored = LensMemory().apply { restore(memory.save()) }
-        for (m in listOf(memory, restored)) {
-            assertEquals("tele/18.0", m.home(2))
-            val direct = m.expected("tele/18.0", "main/6.9")
-            assertNotNull(direct)
-            assertEquals(0.03, direct!![0], 1e-6)
-            val through = m.expected("uw/2.2", "tele/18.0")
-            assertNotNull(through)
-            assertEquals(0.02, through!![0], 1e-6)
-            assertEquals(0.014, through[1], 1e-6)
-            assertNull(m.expected("uw/2.2", "frontale"))
-        }
+        assertEquals("quale lente lavora a ogni zoom resta", "tele/18.0", restored.home(2))
+        assertNull(restored.expected("uw/2.2", "main/6.9", now + 81_000_000_000L))
         LensMemory().restore("robaccia|m;x|z;;|m;a>b;NaN?;1|s;x|s;1.0>2.0;ciao|l;x")
     }
 

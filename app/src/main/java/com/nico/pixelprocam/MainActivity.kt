@@ -6185,7 +6185,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             zoomSync == null || !throttleCamera -> desiredHwZoom
             cameraLeadHardware != null -> limitHw(cameraLeadHardware)
             cameraLeadZoom != null -> limitHw(hardwareZoomFor(cameraLeadZoom.coerceIn(minAllowed, maxAllowed)))
-            isSmoothZoomLoopRunning -> limitHw(zoomSync.model.cameraZoomForScrub(desiredHwZoom, animTimeNs))
+            isSmoothZoomLoopRunning -> limitHw(zoomSync.model.cameraZoomForScrub(if (magnifies) requestedHwZoom else desiredHwZoom, animTimeNs))
             else -> desiredHwZoom
         }
 

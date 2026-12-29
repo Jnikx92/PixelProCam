@@ -231,6 +231,8 @@ class LensBridge {
 class LensMemory {
 
     companion object {
+        private const val SAME_SCENE_NS = 60_000_000_000L
+
         /**
          * Valori di partenza misurati nel video girato sul telefono (29/12/2026): il quadro a 1x è più largo dell'8% e
          * quello a 5x del 9% rispetto al dichiarato. Servono solo ai primi zoom, poi contano quelli imparati sul posto.
@@ -241,7 +243,7 @@ class LensMemory {
                 "s;0.5>10.0;-0.092|s;10.0>0.5;0.092|s;2.0>10.0;-0.10|s;10.0>2.0;0.10|s;1.0>10.0;-0.013|s;10.0>1.0;0.013"
     }
 
-    private class Move(var x: Double, var y: Double, var seen: Int)
+    private class Move(var x: Double, var y: Double, var seen: Int, var atNs: Long = 0L)
 
     private val moves = HashMap<String, Move>()
     private val scales = HashMap<String, Move>()
@@ -259,9 +261,9 @@ class LensMemory {
 
     /** Spostamento appena misurato passando da [from] a [to]. */
     @Synchronized
-    fun learn(from: String, to: String, x: Double, y: Double) {
-        record("$from>$to", x, y)
-        record("$to>$from", -x, -y)
+    fun learn(from: String, to: String, x: Double, y: Double, nowNs: Long) {
+        record("$from>$to", x, y, nowNs = nowNs)
+        record("$to>$from", -x, -y, nowNs = nowNs)
     }
 
     /** Finita una corsa tra due zoom (ln), l'immagine è risultata ingrandita [shift] in più del dichiarato (ln). */
@@ -280,8 +282,11 @@ class LensMemory {
 
     private fun trip(from: Double, to: Double) = "%.1f>%.1f".format(java.util.Locale.US, exp(from), exp(to))
 
-    private fun record(key: String, x: Double, y: Double, where: HashMap<String, Move> = moves) {
+    private fun record(key: String, x: Double, y: Double, where: HashMap<String, Move> = moves, nowNs: Long = 0L) {
         val m = where.getOrPut(key) { Move(x, y, 0) }
+        // Altra scena, altra distanza: si ricomincia da capo
+        if (where === moves && nowNs - m.atNs > SAME_SCENE_NS) m.seen = 0
+        m.atNs = nowNs
         // Le prime misure contano di più; poi segue lentamente (la distanza del soggetto cambia un po' il risultato)
         val k = if (m.seen < 3) 1.0 / (m.seen + 1) else 0.30
         m.x += (x - m.x) * k
@@ -289,13 +294,18 @@ class LensMemory {
         m.seen++
     }
 
-    /** Spostamento previsto da [from] a [to], anche passando per una lente intermedia. Null = mai visto. */
+    /**
+     * Spostamento previsto da [from] a [to], anche passando per una lente intermedia. Dipende dalla distanza del soggetto:
+     * vale solo se l'ultima misura è di poco fa, cioè quasi certamente della stessa scena. Null = non si sa.
+     */
     @Synchronized
-    fun expected(from: String, to: String): DoubleArray? {
-        moves["$from>$to"]?.let { return doubleArrayOf(it.x, it.y) }
-        for ((key, a) in moves) {
+    fun expected(from: String, to: String, nowNs: Long): DoubleArray? {
+        fun recent(key: String) = moves[key]?.takeIf { nowNs - it.atNs <= SAME_SCENE_NS }
+        recent("$from>$to")?.let { return doubleArrayOf(it.x, it.y) }
+        for (key in moves.keys) {
             if (!key.startsWith("$from>")) continue
-            val b = moves["${key.substring(from.length + 1)}>$to"] ?: continue
+            val a = recent(key) ?: continue
+            val b = recent("${key.substring(from.length + 1)}>$to") ?: continue
             return doubleArrayOf(a.x + b.x, a.y + b.y)
         }
         return null
@@ -303,7 +313,7 @@ class LensMemory {
 
     @Synchronized
     fun save(): String =
-        (homes.map { "z;${it.key};${it.value}" } + moves.map { "m;${it.key};${it.value.x};${it.value.y}" } +
+        (homes.map { "z;${it.key};${it.value}" } +
             scales.map { "s;${it.key};${it.value.x}" } + (if (latencyNs > 0L) listOf("l;$latencyNs") else emptyList())).joinToString("|")
 
     @Synchronized
@@ -317,11 +327,6 @@ class LensMemory {
                     if (abs(x) < 0.2) scales[f[1]] = Move(x, 0.0, 2)
                 }
                 f.size == 2 && f[0] == "l" -> latencyNs = f[1].toLongOrNull() ?: continue
-                f.size == 4 && f[0] == "m" -> {
-                    val x = f[2].toDoubleOrNull() ?: continue
-                    val y = f[3].toDoubleOrNull() ?: continue
-                    if (abs(x) < 0.3 && abs(y) < 0.3) moves[f[1]] = Move(x, y, 2)
-                }
             }
         }
     }
