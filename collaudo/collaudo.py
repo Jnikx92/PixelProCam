@@ -620,8 +620,12 @@ def report(p):
         new = [x for x in p.sh(f"ls {d} 2>/dev/null").split() if x not in old and x.endswith(".txt")]
         if new:
             text = p.sh(f"cat {d}/{new[-1]}")
-    # Sopra c'è la finestra "Condividi" di Android, che può comparire tardi: si torna indietro solo finché c'è lei davanti,
-    # o un Indietro di troppo chiuderebbe l'app
+    # La finestra "Condividi" di Android può comparire tardi: prima la si aspetta, poi si torna indietro solo finché c'è lei
+    # davanti, o un Indietro di troppo chiuderebbe l'app
+    end = time.time() + 12
+    while time.time() < end and p.focused():
+        time.sleep(0.7)
+    time.sleep(1.5)
     end = time.time() + 25
     while time.time() < end and not (p.focused() and p.find("btnCloseSettings")):
         if not p.focused():
