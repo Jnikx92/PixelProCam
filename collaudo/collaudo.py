@@ -1075,8 +1075,9 @@ def must_have(p, where, **wanted):
     return nodes
 
 
-@test("Frontale: 1x e 1,4x in foto e video, niente Macro né Notturna", "cambio")
+@test("Frontale: 0,7x e 1x in Foto, 1x e 1,4x in Video, niente Macro né Notturna", "cambio")
 def t_front_same(p):
+    """Gli stessi numeri della Fotocamera Pixel, e ogni modalità si apre a 1x."""
     p.fresh(clear=True)
     p.tap("btnModeNight", settle=2.0)
     p.tap("btnPrimaryVideo", settle=2.5)
@@ -1084,40 +1085,49 @@ def t_front_same(p):
     p.tap("btnSwitchCamera", settle=2.5)
     p.vf = None
     p.check_live("video frontale", 12)
-    must_have(p, "video frontale", btnVideoStd=True, btnVideoNight=False, nightVideoControls=False)
     p.snap("frontale_video")
-    first = check_bar(p, "frontale appena aperta", True)
-    if first != "1×|1,4":
-        raise Fail(f"la frontale si apre con {first}")
     out = []
-    for rid, label, ratio in (("btnLens1x", "1|1,4×", 1.4), ("btnLens05x", "1×|1,4", 1.0)):
-        p.tap(rid, settle=1.5)
-        seen = [(check_bar(p, "frontale video", True), asked_zoom(p))]
-        for go in ("btnPrimaryPhoto", "btnPrimaryVideo"):
-            p.tap(go, settle=2.5)
-            seen.append((check_bar(p, "frontale " + go[10:], True), asked_zoom(p)))
-        if any(t != label or z and abs(z - ratio) > 0.02 for t, z in seen):
-            raise Fail(f"{label} in video, foto, video: {seen}")
-        out.append(f"{label} = {seen[0][1]}x alla fotocamera")
+
+    def expect(where, label, ratio):
+        seen, asked = check_bar(p, where, True), asked_zoom(p)
+        if seen != label or asked and abs(asked - ratio) > 0.02:
+            raise Fail(f"{where}: {seen} con zoom {asked}, atteso {label} con {ratio}")
+        out.append(f"{where} {seen} = {asked}")
+
+    video = {"btnVideoStd": True, "btnVideoNight": False, "nightVideoControls": False}
+    photo = {"btnModeNight": False, "btnModeMacro": False, "btnModePortrait": True, "btnModePhotoStd": True}
+    must_have(p, "video frontale", **video)
+    expect("video", "1×|1,4", 1.0)
+    p.tap("btnLens1x", settle=1.5)
+    expect("video vicino", "1|1,4×", 1.4)
     p.tap("btnPrimaryPhoto", settle=2.5)
-    must_have(p, "frontale foto", btnModeNight=False, btnModeMacro=False, btnModePortrait=True, btnModePhotoStd=True)
     p.snap("frontale_foto")
+    must_have(p, "foto frontale", **photo)
+    expect("foto", "0,7|1×", 1.26)
+    p.tap("btnLens05x", settle=1.5)
+    expect("foto larga", "0,7×|1", 1.0)
+    p.tap("btnModePortrait", settle=2.0)
+    expect("ritratto", "0,7×|1", 1.0)
+    p.tap("btnModePhotoStd", settle=2.0)
+    p.tap("btnPrimaryVideo", settle=2.5)
+    expect("di nuovo video", "1×|1,4", 1.0)
     try:
         dock(p, "dockItemShadows")
-        must_have(p, "controlli rapidi della frontale", dockItemNight=False)
+        must_have(p, "controlli rapidi del video frontale", dockItemNight=False)
         p.tap("btnStylesToggle", settle=1.2)
     except Skip:
         pass
     p.tap("btnSwitchCamera", settle=2.5)
     p.vf = None
     p.check_live("posteriore", 12)
-    for go, name in (("", "Notturna"), ("btnPrimaryVideo", "Video Notturno")):
+    for go, name, back in (("", "Video Notturno", {"btnVideoNight": True}),
+                           ("btnPrimaryPhoto", "Notturna", {"btnModeNight": True, "btnModeMacro": True})):
         if go:
             p.tap(go, settle=2.5)
-        nodes = must_have(p, "posteriore", **({"btnVideoNight": True} if go else {"btnModeNight": True, "btnModeMacro": True}))
+        nodes = must_have(p, "posteriore", **back)
         if name not in status_text(p, nodes):
             raise Fail(f"tornando dietro non si ritrova '{name}': {status_text(p, nodes)}")
-    return "; ".join(out) + "; tornando dietro ritrova Notturna e Video Notturno"
+    return "; ".join(out) + "; tornando dietro ritrova Video Notturno e Notturna"
 
 
 @test("Scatto subito dopo aver cambiato modalità o fotocamera", "cambio")

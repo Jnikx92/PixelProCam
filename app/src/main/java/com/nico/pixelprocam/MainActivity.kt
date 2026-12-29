@@ -3210,7 +3210,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun stepZoomWithVolumeKey(zoomIn: Boolean) {
         if (isFrontCamera) {
-            val target = if (zoomIn) FrontZoom.CLOSE else FrontZoom.WIDE
+            val target = if (zoomIn) frontZoom.close else frontZoom.wide
             haptics.tick(binding.previewView)
             smoothAnimateZoomTo(target)
             return
@@ -5904,12 +5904,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         return null
     }
 
+    private val frontZoom: FrontZoom get() = if (isVideoMode) FrontZoom.VIDEO else FrontZoom.PHOTO
+
     private fun frontDisplayToHardwareZoom(displayZoom: Float): Float =
-        FrontZoom.toHardware(displayZoom, minZoomRatio, maxHardwareZoomRatio)
+        frontZoom.toHardware(displayZoom, minZoomRatio, maxHardwareZoomRatio)
 
     private fun getActiveZoomMilestones(): FloatArray {
         return when {
-            isFrontCamera -> FrontZoom.STOPS
+            isFrontCamera -> frontZoom.stops
             isRearPortraitMode() -> {
                 val midTele = getMidTelePresetZoom()
                 if (hasPhysicalTelephoto()) {
@@ -5963,7 +5965,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun getEffectiveMinDisplayZoom(): Float {
-        if (isFrontCamera) return FrontZoom.WIDE
+        if (isFrontCamera) return frontZoom.wide
         if (isRearPortraitMode() && !isBoundDirectlyToPhysicalSensor) {
             return when (selectedRearSensor) {
                 RearSensorSlot.TELEPHOTO -> getTelephotoOpticalZoom().coerceIn(minZoomRatio, max(maxHardwareZoomRatio, 5.0f))
@@ -5985,7 +5987,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun getEffectiveMaxDisplayZoom(): Float {
-        if (isFrontCamera) return FrontZoom.CLOSE
+        if (isFrontCamera) return frontZoom.close
         val uwZoom = getUltrawideOpticalZoom()
         val maxDeviceZoom = getEffectiveMaxContinuousZoom()
         val hasTele = hasPhysicalTelephoto()
@@ -6244,6 +6246,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         applyHybridZoom(finalZ, allowMicroCrossfade = false, throttleCamera = false, usePredictiveGpuBridge = false, urgent = true)
     }
 
+    // In Foto frontale (0.7x..1.05x) il sensore 42 MP resta fisso sul grandangolo nativo e lo zoom 0.7x <-> 1x
+    // gira al 100% su GPU 120Hz: zero coda Camera2 HAL, zero lag anche su tocchi rapidissimi (identico a Pixel Camera stock).
     private fun shouldUsePureGpuFrontZoom(displayZoom: Float): Boolean {
         // Usa sempre lo zoom hardware nativo ISP sulla frontale (sia Foto che Ritratto):
         // elimina il ritaglio software 1,43x via BitmapRegionDecoder che tagliava il mento e riduceva i MP!
@@ -6338,7 +6342,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
 
         val pureGpuFront = shouldUsePureGpuFrontZoom(clamped)
-        val frontWideHw = frontDisplayToHardwareZoom(FrontZoom.WIDE)
+        val frontWideHw = FrontZoom.widest(minZoomRatio).coerceIn(minZoomRatio, maxHardwareZoomRatio)
         fun limitHw(requested: Float): Float = when {
             pureGpuFront -> frontWideHw
             // In Macro su multi-camera logica (Pixel): resta bloccato <= 0.95x sull'Ultrawide 48 MP senza mai saltare sulla Principale 1x!
@@ -6377,7 +6381,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 val shouldDispatchFront = if (stepwise) {
                     stepAllowed()
                 } else if (pureGpuFront) {
-                    // Aggancia una sola volta il grandangolo hardware: zero chiamate HAL durante il cambio
+                    // In Foto frontale 0.7x..1.0x aggancia UNA SOLA VOLTA il grandangolo hardware: ZERO chiamate HAL durante il cambio!
                     frontChanged
                 } else {
                     !throttleCamera ||
@@ -6417,7 +6421,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             }
         }
 
-        // Fattore digitale reale (oltre il massimo della fotocamera, per esempio 30x->120x), usato anche nel salvataggio JPEG.
+        // Fattore digitale reale (frontale Foto 0.7x->1x su sensore 42 MP oppure posteriore 30x->120x), usato anche nel salvataggio JPEG.
         // Nessuno scaling predittivo artificiale sulla preview hardware: elimina completamente il "pop-up" / doppio rimbalzo allo zoom!
         val extraScale = when {
             pureGpuFront -> (requestedHwZoom / max(0.05f, frontWideHw)).coerceAtLeast(1.0f)
@@ -6483,7 +6487,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     /** Inverso di [hardwareZoomFor]: lo zoom scritto sui pulsanti quando la fotocamera è a [hardware]. */
     private fun displayZoomFor(hardware: Float): Float {
         if (!isFrontCamera) return if (isBoundDirectlyToPhysicalSensor) hardware * directSensorOpticalFactor else hardware
-        return FrontZoom.toDisplay(hardware, minZoomRatio)
+        return frontZoom.toDisplay(hardware, minZoomRatio)
     }
 
     /** Zoom (in logaritmo) a cui il telefono passa alla lente successiva: principale e teleobiettivo. */
@@ -9415,7 +9419,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             haptics.tick(it)
             pulseTapAnimation(it)
             if (isFrontCamera) {
-                smoothAnimateZoomTo(FrontZoom.WIDE)
+                smoothAnimateZoomTo(frontZoom.wide)
             } else if (isRearMacroMode()) {
                 smoothAnimateZoomTo(getEffectiveMinDisplayZoom())
             } else {
@@ -9426,7 +9430,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             haptics.tick(it)
             pulseTapAnimation(it)
             if (isFrontCamera) {
-                smoothAnimateZoomTo(FrontZoom.CLOSE)
+                smoothAnimateZoomTo(frontZoom.close)
             } else if (isRearMacroMode()) {
                 smoothAnimateZoomTo(1.0f)
             } else {
@@ -9471,6 +9475,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             setStylesPanelVisible(false)
             setMagicPanelVisible(false)
             startCameraTransition()
+            // Davanti Foto e Video hanno numeri diversi: si riparte da 1x, come aprendo la frontale
+            if (isFrontCamera) desiredZoomRatio = FrontZoom.START
             updateViewfinderDimensions(animate = true)
             syncZoomWheelConfig()
             updateLensButtonsUi()
@@ -9509,8 +9515,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 flashMode = FlashMode.OFF
             }
             startCameraTransition()
-            // Lo zoom resta quello scelto, anche sulla frontale: l'inquadratura non deve cambiare da sola
-            if (!isFrontCamera && desiredZoomRatio > 20.0f) desiredZoomRatio = 20.0f
+            if (isFrontCamera) desiredZoomRatio = FrontZoom.START
+            else if (desiredZoomRatio > 20.0f) desiredZoomRatio = 20.0f
             updateViewfinderDimensions(animate = true)
             syncZoomWheelConfig()
             updateLensButtonsUi()
@@ -9679,7 +9685,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             isFrontCamera = goingToFront
             carryModesAcross(toFront = goingToFront)
             if (isFrontCamera) {
-                desiredZoomRatio = FrontZoom.WIDE
+                desiredZoomRatio = FrontZoom.START
                 if (videoFps !in listOf(30, 60)) {
                     videoFps = 30
                 }
@@ -10667,7 +10673,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         autoNightShotActive = true
         autoNightStartedMs = SystemClock.elapsedRealtime()
         showCrispHandoffSnapshot(captureFastPreviewSnapshot())
-        showModeBanner(if (isFrontCamera) "Poca luce • Tieni fermo" else "Notturna automatica • Tieni fermo", durationMs = 2400L)
+        showModeBanner("Notturna automatica • Tieni fermo", durationMs = 2400L)
         bindCameraUseCases(animateTransition = false, alreadyCapturedTransition = true)
         if (activeExtensionMode != ExtensionMode.NIGHT) {
             // Night Sight non si è agganciata su questa lente: la sessione normale è già pronta, scatta con quella
@@ -10676,7 +10682,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             captureStandardJpegPhoto()
             return
         }
-        showStatus(if (isFrontCamera) "Poca luce • Tieni fermo..." else "Poca luce • Notturna automatica, tieni fermo...")
+        showStatus("Poca luce • Notturna automatica, tieni fermo...")
         mainHandler.postDelayed(autoNightCaptureRunnable, 120L)
     }
 
@@ -12204,7 +12210,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         val minZ = getEffectiveMinDisplayZoom().coerceAtLeast(0.5f)
                         // In Video Rapido resta entro lo zoom hardware del sensore (max 20x) così anteprima e MP4 coincidono al 100%
                         val maxQuickZ = if (isFrontCamera) {
-                            FrontZoom.CLOSE
+                            frontZoom.close
                         } else {
                             maxHardwareZoomRatio.coerceAtMost(20.0f).coerceAtLeast(minZ + 0.5f)
                         }
@@ -13186,7 +13192,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun shouldUseHighResPhotoCapture(): Boolean {
         // Sulla frontale usa sempre la pipeline binnata nativa CameraX HDR+ multi-frame (~10.5-13 MP):
-        // scatto istantaneo senza micromosso e zero grana da remosaic!
+        // scatto istantaneo senza micromosso a 0,7x e zero grana da remosaic!
         if (isFrontCamera) return false
         if (selectedRearSensor == RearSensorSlot.MACRO) return false
         if (currentPhotoMode == PhotoMode.MACRO) return false
@@ -14690,6 +14696,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         setSegmentStyle(binding.pixelStylesOverlay.btnDockNightOff, effectiveNight == NightSightQuickMode.OFF)
         setSegmentStyle(binding.pixelStylesOverlay.btnDockNightAuto, effectiveNight == NightSightQuickMode.AUTO)
         setSegmentStyle(binding.pixelStylesOverlay.btnDockNightOn, effectiveNight == NightSightQuickMode.ON)
+        // Sulla frontale in Foto resta la scelta tra automatica e spenta; nei video la Notturna non c'è
+        binding.pixelStylesOverlay.btnDockNightOn.visibility = if (isFrontCamera) View.GONE else View.VISIBLE
+        binding.stylesPanelInclude.dockItemNight.visibility = if (isFrontCamera && isVideoMode) View.GONE else View.VISIBLE
 
         val showFloating = isPixelFloatingControlActive()
         binding.pixelStylesOverlay.pixelFloatingControlBox.visibility = if (showFloating) View.VISIBLE else View.GONE
@@ -16251,7 +16260,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     /** I pulsanti che sulla frontale non servono spariscono, gli altri scivolano al centro. */
     private fun syncModesForCamera(animate: Boolean) {
         val wanted = if (isFrontCamera) View.GONE else View.VISIBLE
-        val rearOnly = listOf(binding.btnModeNight, binding.btnModeMacro, binding.btnVideoNight, binding.stylesPanelInclude.dockItemNight)
+        val rearOnly = listOf(binding.btnModeNight, binding.btnModeMacro, binding.btnVideoNight)
         if (rearOnly.all { it.visibility == wanted }) return
         if (animate) {
             val slide = AutoTransition().apply {
@@ -17023,19 +17032,19 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             if (binding.btnLens10x.visibility != View.GONE) binding.btnLens10x.visibility = View.GONE
             if (binding.btnZoomWheelToggle.visibility != View.GONE) binding.btnZoomWheelToggle.visibility = View.GONE
 
-            val splitPoint = (FrontZoom.WIDE + FrontZoom.CLOSE) * 0.5f
+            val splitPoint = (frontZoom.wide + frontZoom.close) * 0.5f
             val frontTarget = when {
                 presetTapTargetDisplayZoom != null -> presetTapTargetDisplayZoom!!
                 isSmoothZoomLoopRunning && !isUserActivelyScrubbingZoom -> smoothZoomTarget
                 else -> desiredZoomRatio
             }
             val isWideFront = frontTarget < splitPoint
-            val wideLabel = when {
-                !isWideFront -> "1"
-                abs(frontTarget - FrontZoom.WIDE) >= 0.05f -> String.format(Locale.ITALY, "%.1f×", frontTarget)
-                else -> "1×"
+            fun number(zoom: Float): String {
+                val tenths = (zoom * 10f).roundToInt()
+                return if (tenths % 10 == 0) "${tenths / 10}" else String.format(Locale.ITALY, "%.1f", tenths / 10f)
             }
-            val closeLabel = if (isWideFront) "1,4" else String.format(Locale.ITALY, "%.1f×", frontTarget)
+            val wideLabel = if (isWideFront) "${number(frontTarget)}×" else number(frontZoom.wide)
+            val closeLabel = if (isWideFront) number(frontZoom.close) else "${number(frontTarget)}×"
             if (binding.btnLens05x.text != wideLabel) binding.btnLens05x.text = wideLabel
             if (binding.btnLens1x.text != closeLabel) binding.btnLens1x.text = closeLabel
 

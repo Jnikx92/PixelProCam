@@ -1,8 +1,8 @@
 ## Novità v6.16 (`versionCode = 130`)
 
-- **Zoom della frontale: 1× e 1,4×**, i numeri della Fotocamera Pixel, uguali in Foto, Ritratto e Video (`FrontZoom`). 1× è tutto il campo della lente, e la frontale si apre così; 1,4× lo ingrandisce davvero 1,4 volte. Prima erano 0,7× e 1×, e il secondo ingrandiva di 1,26 volte.
-- **Niente Notturna sulla frontale, nemmeno nei video**: tolti Video Notturno e il comando Notturna dei controlli rapidi. Tornando dietro si ritrova la modalità di prima. Se in Foto è molto buio lo scatto resta aiutato da solo, senza cambiare modalità.
-- **Controllo Notturna dei comandi rapidi**: passando tra Foto e Video restava acceso anche fuori dalla Notturna, e in Foto spegneva lo scatto automatico al buio.
+- **Video con la frontale: 1× e 1,4×**, come nella Fotocamera Pixel (`FrontZoom`). 1× è tutto il campo della lente, e si apre così; 1,4× lo ingrandisce davvero 1,4 volte, come misurato in una registrazione della Fotocamera Pixel. In Foto e Ritratto restano 0,7× e 1×. Passando tra Foto e Video si riparte da 1×.
+- **Video Notturno solo con le lenti posteriori**: sulla frontale non c'è più, né tra le modalità né nei comandi rapidi. Tornando dietro lo si ritrova, se c'era.
+- **Comando Notturna dei controlli rapidi**: uscendo da Video Notturno restava acceso, e in Foto spegneva lo scatto automatico al buio.
 
 ## Novità v6.15 (`versionCode = 129`)
 

@@ -7,7 +7,7 @@ import kotlin.math.max
 
 /**
  * Motore di uniformazione cromatica multi-lente (Foto + Video + Anteprima live):
- * - Allinea Ultra-grandangolare (0.5x/0.6x), Teleobiettivo periscopico (5x+) e Frontale
+ * - Allinea Ultra-grandangolare (0.5x/0.6x), Teleobiettivo periscopico (5x+) e Frontale (0.7x/1x)
  *   al profilo cromatico Master del sensore Principale (1x).
  * - Calibrazione adattiva giorno/notte (stile Apple) per i 4 sensori del Pixel 11 Pro XL:
  *   elimina dominanti verdi/fredde su frontale 42 MP e secondarie al buio e mantiene neri puliti.
