@@ -212,26 +212,46 @@ class ZoomMiniature {
         for (n in i + 1 until kept.size) kept[n]?.filled = false
     }
 
-    /** Immagine ampia da confrontare con quella dal vivo per ritrovare la posizione: texture, ingrandimento, x, y. */
-    fun reference(): DoubleArray? =
-        kept.lastOrNull { it?.filled == true }?.let { doubleArrayOf(it.texture.toDouble(), it.log, it.x, it.y) }
+    /** Quante immagini ampie ci sono. */
+    val count: Int get() = kept.count { it?.filled == true }
 
-    /** Tutto il contorno risulta spostato di tanto rispetto al previsto. */
-    fun nudge(dx: Double, dy: Double) {
-        for (k in kept) if (k != null) {
-            k.x += dx
-            k.y += dy
+    /**
+     * Immagine ampia da confrontare con quella dal vivo per ritrovare la posizione: posto in memoria, texture,
+     * ingrandimento, x, y. [turn] = 0 per la più stretta, poi via via le più ampie.
+     */
+    fun reference(turn: Int): DoubleArray? {
+        var left = turn
+        for (i in kept.indices.reversed()) {
+            val k = kept[i] ?: continue
+            if (k.filled && left-- == 0) return doubleArrayOf(i.toDouble(), k.texture.toDouble(), k.log, k.x, k.y)
         }
+        return null
     }
 
     /**
-     * L'immagine di [reference] combacia ancora con quella dal vivo, ripresa all'ora [ts]; [tone] = la sua luminosità (ln)
-     * misurata adesso.
+     * L'immagine nel posto [index] risulta spostata di tanto, e ingrandita [scale] in più (ln), rispetto al previsto. Le più
+     * ampie si spostano con lei: la loro posizione era stata misurata partendo da lì. Le più strette no: tra le due può
+     * esserci stato un cambio di lente.
      */
-    fun confirm(ts: Long, tone: DoubleArray) {
-        val k = kept.lastOrNull { it?.filled == true } ?: return
+    fun nudge(index: Int, dx: Double, dy: Double, scale: Double = 0.0) {
+        for (i in 0..min(index, kept.size - 1)) kept[i]?.let {
+            it.x += dx
+            it.y += dy
+            it.log += scale
+        }
+    }
+
+    /** True se un fotogramma con questo zoom (ln, dichiarato) si mette da parte. */
+    fun wants(zoom: Double): Boolean = zoom + unitLog <= TOPS.last()
+
+    /**
+     * L'immagine nel posto [index] combacia ancora con quella dal vivo, ripresa all'ora [ts]; [tone] = la sua luminosità
+     * (ln) misurata adesso.
+     */
+    fun confirm(index: Int, ts: Long, tone: DoubleArray) {
+        val k = kept[index] ?: return
         val d = DoubleArray(3) { c -> (tone[c] - k.tone[c]) * 0.35 }
-        for (q in kept) if (q != null) {
+        for (i in 0..index) kept[i]?.let { q ->
             q.goodTs = max(q.goodTs, ts)
             for (c in 0..2) q.tone[c] += d[c]
         }

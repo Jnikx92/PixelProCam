@@ -1013,6 +1013,21 @@ def probe_video(path):
             "audio": a["codec_name"] if a else None, "rot": rot, "mb": os.path.getsize(path) / 1e6}
 
 
+def read_video(p, row, patience=15):
+    """CameraX mostra il video in galleria mentre lo sta ancora chiudendo, e su un telefono lento la prima copia può essere
+    monca: si riprova per qualche secondo prima di dire che è rovinato."""
+    end = time.time() + patience
+    while True:
+        path = p.fetch(row)
+        try:
+            return path, probe_video(path)
+        except Fail as e:
+            if time.time() > end:
+                size = p.sh(f"stat -c %s '{row['_data']}'").strip()
+                raise Fail(f"{e} (sul telefono {size} byte, copiati {os.path.getsize(path)})")
+            time.sleep(1.5)
+
+
 def vfmt(v):
     return f"{v['w']}x{v['h']} {v['codec']}, {v['fps']:.1f} fps reali, {v['durata']:.1f}s, audio {v['audio']}, {v['mb']:.1f} MB"
 
@@ -1055,8 +1070,7 @@ def record(p, sec=5, during=None):
     got = p.wait_new(before, "video", sec=25)
     if not got:
         raise Fail("il video non è stato salvato")
-    path = p.fetch(got[0])
-    v = probe_video(path)
+    path, v = read_video(p, got[0])
     video_frame_ok(p, path)
     if v["durata"] < sec * 0.5:
         raise Fail(f"video troppo corto: {vfmt(v)}")
@@ -1167,8 +1181,7 @@ def t_quick(p):
     got = p.wait_new(before, "video", sec=25)
     if not got:
         raise Fail("il video rapido non è stato salvato")
-    path = p.fetch(got[0])
-    v = probe_video(path)
+    path, v = read_video(p, got[0])
     video_frame_ok(p, path)
     time.sleep(1.5)
     p.vf = None
@@ -1195,16 +1208,7 @@ def t_video_home(p):
         where = "solo al rientro nell'app"
     if not got:
         raise Fail("il video interrotto è andato perso")
-    # CameraX lo mostra in galleria mentre lo sta ancora chiudendo: su un telefono lento servono alcuni secondi
-    end = time.time() + 15
-    while True:
-        try:
-            v = probe_video(p.fetch(got[0]))
-            break
-        except Fail:
-            if time.time() > end:
-                raise
-            time.sleep(1.5)
+    _, v = read_video(p, got[0])
     p.start(3)
     p.vf = None
     p.check_live("rientro dopo il video interrotto", 12)
@@ -1636,7 +1640,7 @@ def main():
     ap.add_argument("--pkg", required=True)
     ap.add_argument("--apk")
     ap.add_argument("--out", required=True)
-    ap.add_argument("--solo", default="")
+    ap.add_argument("--solo", default="", help="gruppi separati da virgole; ~testo sceglie le prove per nome")
     ap.add_argument("--salta", default="")
     ap.add_argument("--nome", default="", help="solo le prove il cui nome contiene questa espressione")
     ap.add_argument("--monkey", type=int, default=0)
@@ -1672,7 +1676,8 @@ def main():
     if only and "avvio" not in only:
         p.grant()  # di solito li concede il gruppo "avvio"
     for name, group, fn in TESTS:
-        if (only and group not in only) or group in skip or (group == "monkey" and a.monkey <= 0):
+        chosen = not only or group in only or any(x[0] == "~" and re.search(x[1:], name, re.I) for x in only)
+        if not chosen or group in skip or (group == "monkey" and a.monkey <= 0):
             continue
         if a.nome and not re.search(a.nome, name, re.I):
             continue

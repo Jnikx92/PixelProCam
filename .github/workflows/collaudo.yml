@@ -12,7 +12,7 @@ on:
         description: 'Versioni di Android da provare (anche 29, 31, 36)'
         default: '["34", "37.2"]'
       prove:
-        description: 'Gruppi di prove dall esterno, uno per telefono emulato ([] = nessuno)'
+        description: 'Gruppi di prove dall esterno, uno per telefono emulato ([] = nessuno; ~testo sceglie per nome)'
         default: '["avvio,foto,modi,zoom,cambio,pro,raw", "video,ciclo,opzioni,memoria,monkey"]'
   push:
     branches: [ 'collaudo/**' ]
@@ -88,7 +88,7 @@ jobs:
       - name: Prove
         run: |
           python3 collaudo/collaudo.py --titolo "Android ${{ matrix.android }}" --pkg com.nico.gcampro.prova --apk apk/prova.apk \
-            --schermo "$RUNNER_TEMP/schermo.jar" --out risultati --solo ${{ matrix.prove }} --monkey 4500 --max-min 85
+            --schermo "$RUNNER_TEMP/schermo.jar" --out risultati --solo "${{ matrix.prove }}" --monkey 4500 --max-min 85
       - uses: actions/upload-artifact@v4
         if: always()
         with:

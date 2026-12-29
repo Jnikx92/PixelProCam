@@ -48,7 +48,7 @@ class ZoomCompositor(
         private const val SCALE_JUMP_CROSSING = 0.012
         private const val MOVE_JUMP = 0.08
         private const val MOVE_JUMP_CROSSING = 0.012
-        private const val TONE_JUMP_CROSSING = 0.05
+        private const val TONE_JUMP = 0.05
         private const val SCALE_NOISE = 0.0015
         private const val SURE_SCALE = 0.012f
         private const val MAX_SHIFT_STEP = 0.18
@@ -282,6 +282,9 @@ class ZoomCompositor(
      */
     private class Comparison(val fresh: Slot, val old: Slot?, val askedNs: Long, val crossing: Boolean, val aside: Boolean = false) {
         val freshTs = fresh.ts
+        /** Per i confronti con un'immagine ampia: quale (0 = la più stretta) e in che posto di memoria si trova. */
+        var turn = 0
+        var index = 0
         var started = false
         var narrowIsFresh = true
         var windowLog = 0.0
@@ -384,10 +387,18 @@ class ZoomCompositor(
     private var keptTs = 0L
     private var nudgeX = 0.0
     private var nudgeY = 0.0
+    private var nudgeIndex = 0
+    // Confronti con le immagini ampie fatti da quando la miniatura è sullo schermo
+    @Volatile private var anchors = 0
+    private var anchoredLast = false
     /** Si può arrivare oltre 15x: le immagini ampie si mettono da parte, serviranno alla miniatura. */
     @Volatile var keepsWide = false
     /** La miniatura è sullo schermo: la posizione si segue anche a zoom fermo. */
     @Volatile var showsMiniature = false
+        set(value) {
+            if (value && !field) anchors = 0
+            field = value
+        }
 
     val animating: Boolean get() = bridge.active || comparison?.aside == false
     /** C'è un confronto da avviare: vedi [compare]. */
@@ -679,7 +690,7 @@ class ZoomCompositor(
             val fresh = s ?: return
             val old = newest { it.placed && it.ts < fresh.ts } ?: look.slot?.takeIf { it.placed && it !== fresh }
             if (old == null) {
-                fresh.shift = model.drift
+                fresh.shift = model.holdDrift()
                 fresh.x = 0.0
                 fresh.y = 0.0
                 fresh.tone.fill(0.0)
@@ -703,6 +714,8 @@ class ZoomCompositor(
             if (zoneOf(fresh.zoom) != zoneOf(old.zoom)) crossingUntil = fresh.ts + CROSSING_NS
             if (fresh.ts >= watchUntil || !model.isFed()) {
                 fresh.follow(old)
+                // A zoom fermo il mirino deve finire esattamente sull'immagine della fotocamera, comunque sia andata la corsa
+                model.onMeasured(fresh.zoom, fresh.shift)
                 // Passaggio tra due lenti che il telefono ha raccordato da sé: non si è visto, ma ormai è avvenuto
                 if (fresh.ts > crossingUntil && declared.size < 2) fresh.label = labelFor(fresh)
                 fresh.placed = true
@@ -730,8 +743,9 @@ class ZoomCompositor(
 
     /** Se il fotogramma è ampio si mette da parte per la miniatura. */
     private fun keep(s: Slot, moving: Boolean) {
-        if (!keepsWide) return
+        if (!keepsWide || !mini.wants(s.zoom)) return
         keptTs = s.ts
+        finishNudge()
         mini.offer(s.picture.texture, width, height, s.ts, s.zoom, s.zoom + s.shift, s.x, s.y, s.tone, moving) { w, h ->
             picture(w, h).let { intArrayOf(it.texture, it.fbo) }
         }
@@ -742,10 +756,16 @@ class ZoomCompositor(
         // Nei video il confronto si fa sul posto: uno ogni tanto basta, in mezzo c'è il sensore
         if ((worker == null && nowNs - lastLookNs < 90_000_000L) || resting(nowNs)) return
         lastLookNs = nowNs
-        if (nowNs - lastAnchorNs > ANCHOR_NS && mini.reference() != null) {
+        // Appena aperta la miniatura si controllano subito tutte le immagini attorno, poi una ogni tanto. In mezzo si segue
+        // il movimento da un fotogramma all'altro
+        val count = mini.count
+        val pause = if (anchors < count) 0L else ANCHOR_NS
+        if (count > 0 && !anchoredLast && nowNs - lastAnchorNs > pause) {
             lastAnchorNs = nowNs
-            comparison = Comparison(fresh, null, nowNs, crossing = false, aside = true)
+            anchoredLast = true
+            comparison = Comparison(fresh, null, nowNs, crossing = false, aside = true).also { it.turn = anchors++ % count }
         } else {
+            anchoredLast = false
             val seen = newest { it.placed && it.seen && it.ts < fresh.ts } ?: last
             comparison = Comparison(fresh, seen, nowNs, crossing = false, aside = true)
         }
@@ -795,12 +815,13 @@ class ZoomCompositor(
             )
         } else {
             // La parte dell'immagine ampia in cui il fotogramma dovrebbe trovarsi
-            val ref = mini.reference() ?: return conclude(c, null)
+            val ref = mini.reference(c.turn) ?: return conclude(c, null)
+            c.index = ref[0].toInt()
             c.windowLog = c.fresh.zoom + c.fresh.shift
-            val zoom = exp(ref[1])
+            val zoom = exp(ref[2])
             thumbnails(
-                c.fresh, ref[0].toInt(), (exp(ref[1] - c.windowLog) * LensAligner.CANVAS).toFloat(),
-                (0.5 + (ref[2] - c.fresh.x) * zoom).toFloat(), (0.5 + (ref[3] - c.fresh.y) * zoom).toFloat()
+                c.fresh, ref[1].toInt(), (exp(ref[2] - c.windowLog) * LensAligner.CANVAS).toFloat(),
+                (0.5 + (ref[3] - c.fresh.x) * zoom).toFloat(), (0.5 + (ref[4] - c.fresh.y) * zoom).toFloat()
             )
         }
         val born = generation
@@ -849,7 +870,7 @@ class ZoomCompositor(
             val ratio = DoubleArray(3) { k -> ln((to[k] + 4.0) / (from[k] + 4.0)) }
             val tone = ratio.maxOf { abs(it) }
             changed = changed || abs(step) > SCALE_JUMP || move > max(MOVE_JUMP, usualMove * 4) ||
-                (c.crossing && (abs(step) > SCALE_JUMP_CROSSING || move > max(MOVE_JUMP_CROSSING, usualMove * 3) || tone > TONE_JUMP_CROSSING))
+                (c.crossing && (abs(step) > SCALE_JUMP_CROSSING || move > max(MOVE_JUMP_CROSSING, usualMove * 3) || tone > TONE_JUMP))
             fresh.shift = old.shift + step
             fresh.x = old.x + moveX
             fresh.y = old.y + moveY
@@ -867,6 +888,8 @@ class ZoomCompositor(
                     )
                 )
             } else {
+                // Stessa inquadratura, ma di colpo più chiara o più scura: anche la luce si raccorda
+                if (tone > TONE_JUMP) fresh.view = ++views
                 usualMove += (min(move, 0.06) - usualMove) * 0.2
             }
         } else {
@@ -904,9 +927,14 @@ class ZoomCompositor(
         val field = exp(-c.windowLog)
         if (old == null) {
             // Rispetto all'immagine ampia: si sposta il contorno, un po' per volta
+            finishNudge()
             nudgeX = m.shiftX * field
             nudgeY = m.shiftY * field
-            mini.confirm(fresh.ts, DoubleArray(3) { k -> fresh.tone[k] - ln((m.narrowRgb[k] + 4.0) / (m.wideRgb[k] + 4.0)) })
+            nudgeIndex = c.index
+            // Se il cambio di lente non si era potuto misurare, anche l'ingrandimento del contorno può essere sbagliato
+            val scale = ln(m.scale.toDouble())
+            if (m.scaleError < SURE_SCALE && abs(scale) > 0.004) mini.nudge(c.index, 0.0, 0.0, scale * 0.5)
+            mini.confirm(c.index, fresh.ts, DoubleArray(3) { k -> fresh.tone[k] - ln((m.narrowRgb[k] + 4.0) / (m.wideRgb[k] + 4.0)) })
             return
         }
         val sign = if (c.narrowIsFresh) -1.0 else 1.0
@@ -933,17 +961,21 @@ class ZoomCompositor(
     fun drawMiniature(matrix: FloatArray, w: Int, h: Int, custom: ZoomMiniature.Pass? = null) {
         val slot = look.slot ?: return
         if (nudgeX != 0.0 || nudgeY != 0.0) {
-            mini.nudge(nudgeX * 0.3, nudgeY * 0.3)
+            mini.nudge(nudgeIndex, nudgeX * 0.3, nudgeY * 0.3)
             nudgeX *= 0.7
             nudgeY *= 0.7
-            if (abs(nudgeX) + abs(nudgeY) < 1e-5) {
-                nudgeX = 0.0
-                nudgeY = 0.0
-            }
+            if (abs(nudgeX) + abs(nudgeY) < 1e-5) finishNudge()
         }
         mini.draw(
             custom, matrix, w, h, slot.picture.texture, slot.ts, look.frameLog, slot.shift, slot.x, slot.y, slot.tone, look.x, look.y
         )
+    }
+
+    /** La correzione del contorno si vede piano; quella che resta si applica prima di cominciarne un'altra. */
+    private fun finishNudge() {
+        if (nudgeX != 0.0 || nudgeY != 0.0) mini.nudge(nudgeIndex, nudgeX, nudgeY)
+        nudgeX = 0.0
+        nudgeY = 0.0
     }
 
     /** Zoom inquadrato dal riquadro della miniatura, come sui pulsanti. */

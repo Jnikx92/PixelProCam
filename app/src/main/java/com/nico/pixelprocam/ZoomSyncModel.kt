@@ -240,6 +240,16 @@ class ZoomSyncModel {
         driftGoal = shift
     }
 
+    /** Non c'è un fotogramma precedente con cui confrontarsi: la differenza resta quella di adesso, che viene restituita. */
+    fun holdDrift(): Double = synchronized(lock) {
+        driftGoal = driftLog
+        driftFrom = driftLog
+        driftAim = driftLog
+        driftAimSpeed = 0.0
+        driftExpected = false
+        driftLog
+    }
+
     /** Tutto fermo: la scala vera riparte da quella dichiarata. Ritorna quanto togliere ai fotogrammi in memoria. */
     fun settle(): Double = synchronized(lock) {
         val d = driftLog

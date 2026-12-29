@@ -1568,15 +1568,25 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         override fun onDisplayAdded(displayId: Int) = Unit
         override fun onDisplayRemoved(displayId: Int) = Unit
         override fun onDisplayChanged(displayId: Int) {
-            val rotation = getCurrentDisplayRotation()
-            if ((rotation - lastDisplayRotation + 4) % 4 != 2) return
-            lastDisplayRotation = rotation
-            currentTargetRotation = rotation
-            activePreview?.setTargetRotation(rotation)
-            imageCapture?.setTargetRotation(rotation)
-            videoCapture?.setTargetRotation(rotation)
-            if (isDualStreamZoomActive) dualStreamController?.updateDisplayRotation(rotation)
+            followDisplayFlip()
+            // Fino ad Android 14 l'avviso può arrivare prima che lo schermo dica di essersi girato: si riguarda poco dopo
+            mainHandler.removeCallbacks(displayFlipCheck)
+            mainHandler.postDelayed(displayFlipCheck, 400L)
         }
+    }
+
+    private val displayFlipCheck = Runnable { followDisplayFlip() }
+
+    private fun followDisplayFlip() {
+        if (isDestroyed) return
+        val rotation = getCurrentDisplayRotation()
+        if ((rotation - lastDisplayRotation + 4) % 4 != 2) return
+        lastDisplayRotation = rotation
+        currentTargetRotation = rotation
+        activePreview?.setTargetRotation(rotation)
+        imageCapture?.setTargetRotation(rotation)
+        videoCapture?.setTargetRotation(rotation)
+        if (isDualStreamZoomActive) dualStreamController?.updateDisplayRotation(rotation)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {

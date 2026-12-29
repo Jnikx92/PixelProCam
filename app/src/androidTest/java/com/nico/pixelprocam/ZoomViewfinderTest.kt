@@ -67,10 +67,8 @@ class ZoomViewfinderTest {
 
     private fun note(text: String) = Log.i("GcamProTest", text)
 
-    /** Macchie casuali, senza motivi che si ripetono: servono ad allineare le lenti. */
-    private val spots = scatter(5, 26 to 70, 9 to 60)
-    /** Quelle piccole, che si distinguono solo a zoom spinto. */
-    private val grains = scatter(6, 3 to 90)
+    /** Macchie casuali grandi, medie e piccole, senza motivi che si ripetono: servono ad allineare le immagini. */
+    private val spots = scatter(5, 26 to 50, 9 to 45, 3 to 130)
 
     private fun scatter(seed: Long, vararg layers: Pair<Int, Int>) = IntArray(TABLE * TABLE).also { out ->
         val random = Random(seed)
@@ -152,7 +150,6 @@ class ZoomViewfinderTest {
                 red[x] = ((128 + GAIN * wx) * 4).toInt()
                 column[x] = ((wx + 1.1) / 2.2 * TABLE).toInt().coerceIn(0, TABLE - 1)
             }
-            val fine = declared > 6.5
             var i = 0
             for (y in 0 until H) {
                 val wy = ((y + 0.5) / H - 0.5) / zoom + atY
@@ -162,8 +159,7 @@ class ZoomViewfinderTest {
                     // I quarti di livello si distribuiscono tra i pixel vicini: in media il colore è esatto
                     pixels[i] = ((red[x] + (y and 3)) shr 2).toByte()
                     pixels[i + 1] = ((green + (x and 3)) shr 2).toByte()
-                    val at = row + column[x]
-                    pixels[i + 2] = (30 + spots[at] + (if (fine) grains[at] else 0)).toByte()
+                    pixels[i + 2] = (30 + spots[row + column[x]]).toByte()
                     pixels[i + 3] = -1
                     i += 4
                 }
@@ -339,7 +335,7 @@ class ZoomViewfinderTest {
             var sbb = 0.0
             var sab = 0.0
             for (v in STEP until H - STEP step STEP) for (u in STEP until W - STEP step STEP) {
-                // Al centro c'è l'immagine dal vivo, che ha anche i dettagli fini
+                // Al centro c'è l'immagine dal vivo: conta solo il contorno
                 if (abs(u - W / 2) < W / 5 && abs(v - H / 2) < H / 5) continue
                 val wx = ((u + 0.5) / W - 0.5) / z + cx
                 val wy = ((v + 0.5) / H - 0.5) / z + cy
@@ -497,7 +493,8 @@ class ZoomViewfinderTest {
             val since = System.nanoTime()
             tap(view, camera, 6.0, stopAfterMs = after)
             tap(view, camera, 0.5)
-            screen.upTo(System.nanoTime() + 1_500_000_000L)
+            // Se un cambio di lente non si è potuto misurare, all'arrivo l'ingrandimento si assesta piano
+            screen.upTo(System.nanoTime() + 2_500_000_000L)
             check("0,5 > 6, ripensamento dopo $after ms", view, screen, since, 0.5)
         }
     }

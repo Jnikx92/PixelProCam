@@ -9,6 +9,8 @@ Zoom tra 0,5× e 1× e zoom oltre 15×, corretti guardando fotogramma per fotogr
 - **Stabilizzazione oltre 15×**: quella elettronica si accende solo con il suo pulsante. Accendendosi da sola a metà zoom fermava l'immagine.
 - **Oltre lo zoom massimo della fotocamera** (30×) ingrandisce il mirino, allo stesso passo del resto della corsa. Il tocco per mettere a fuoco lì cadeva nel punto sbagliato.
 - **Rientrando nell'app** con uno zoom diverso da 1× la fotocamera ripartiva da 1×: mirino sgranato e foto più larghe di ciò che si vedeva. Ora riprende zoom, esposizione e torcia di prima.
+- **Mirino fluido**: se la fotocamera tardava ad aprirsi l'app ci rinunciava per tutta la sessione e tornavano gli scatti. Ora aspetta.
+- **Telefono girato di 180°** (da un lato orizzontale all'altro) su Android 14: le foto potevano uscire capovolte.
 - **Diagnostica**: aggiunge i confronti tra immagini, i cambi di lente visti e come è disegnata la miniatura.
 
 ## Novità v6.13 (`versionCode = 127`)
@@ -42,7 +44,7 @@ Comprende la 6.10 e la 6.11, uscite lo stesso giorno. Versione di sola revisione
 
 ### Controlli automatici
 
-- A ogni APK: 50 test sulle regole di fps, risoluzione, esposizione, fusione, EXIF e zoom fluido con i ritardi misurati sul Pixel (`app/src/test`).
+- A ogni APK: 51 test sulle regole di fps, risoluzione, esposizione, fusione, EXIF e zoom fluido con i ritardi misurati sul Pixel (`app/src/test`).
 - A ogni AAB: identità, versione, firma e librerie a 16 KB (`collaudo/controlla_aab.py`).
 - A richiesta, da Actions → "Collaudo su telefoni emulati": 51 prove dall'esterno (`collaudo/collaudo.py`) e 16 dall'interno per RAW, massima risoluzione, zoom oltre 15× e mirino con una fotocamera finta (`app/src/androidTest`).
 
