@@ -182,6 +182,25 @@ class CameraChoicesTest {
         }
     }
 
+    // ------------------------------------------------------------------ zoom della frontale
+
+    @Test
+    fun `davanti 1x prende tutto il campo e il secondo pulsante ingrandisce quanto dice`() {
+        // Limiti veri di alcune frontali: solita, con una lente più ampia, con poco zoom digitale
+        for ((least, most) in listOf(1f to 8f, 0.7f to 7f, 1f to 1.5f)) {
+            val wide = FrontZoom.toHardware(FrontZoom.WIDE, least, most)
+            val close = FrontZoom.toHardware(FrontZoom.CLOSE, least, most)
+            assertEquals("1x è il campo più ampio", least, wide, 0.001f)
+            assertEquals("il numero deve essere quello vero", 1.4f, close / wide, 0.001f)
+            for (stop in FrontZoom.STOPS) {
+                assertEquals("andata e ritorno", stop, FrontZoom.toDisplay(FrontZoom.toHardware(stop, least, most), least), 0.001f)
+            }
+        }
+        assertEquals("mai oltre i limiti della fotocamera", 1.2f, FrontZoom.toHardware(FrontZoom.CLOSE, 1f, 1.2f), 0.001f)
+        assertEquals(FrontZoom.WIDE, FrontZoom.STOPS.first(), 0f)
+        assertEquals(FrontZoom.CLOSE, FrontZoom.STOPS.last(), 0f)
+    }
+
     // ------------------------------------------------------------------ modi supportati
 
     @Test

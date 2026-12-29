@@ -1066,38 +1066,58 @@ def t_bar_always(p):
     return f"{steps} passaggi, luce minima durante i passaggi {darkest:.0f}"
 
 
-@test("Frontale: solo Foto e Ritratto, zoom uguale in foto e video", "cambio")
+def must_have(p, where, **wanted):
+    """I pulsanti che devono esserci (True) e quelli che non devono (False)."""
+    nodes = p.dump()
+    for rid, there in wanted.items():
+        if bool(p.find(rid, nodes)) != there:
+            raise Fail(f"{where}: '{rid}' {'manca' if there else 'è ancora lì'}")
+    return nodes
+
+
+@test("Frontale: 1x e 1,4x in foto e video, niente Macro né Notturna", "cambio")
 def t_front_same(p):
     p.fresh(clear=True)
     p.tap("btnModeNight", settle=2.0)
+    p.tap("btnPrimaryVideo", settle=2.5)
+    p.tap("btnVideoNight", settle=2.5)
     p.tap("btnSwitchCamera", settle=2.5)
     p.vf = None
-    p.check_live("frontale", 12)
-    nodes = p.dump()
-    p.snap("frontale_modi")
-    for rid, wanted in (("btnModeNight", False), ("btnModeMacro", False), ("btnModePortrait", True), ("btnModePhotoStd", True)):
-        if bool(p.find(rid, nodes)) != wanted:
-            raise Fail(f"frontale: '{rid}' {'manca' if wanted else 'è ancora lì'}")
+    p.check_live("video frontale", 12)
+    must_have(p, "video frontale", btnVideoStd=True, btnVideoNight=False, nightVideoControls=False)
+    p.snap("frontale_video")
+    first = check_bar(p, "frontale appena aperta", True)
+    if first != "1×|1,4":
+        raise Fail(f"la frontale si apre con {first}")
     out = []
-    for rid in ("btnLens05x", "btnLens1x"):
+    for rid, label, ratio in (("btnLens1x", "1|1,4×", 1.4), ("btnLens05x", "1×|1,4", 1.0)):
         p.tap(rid, settle=1.5)
-        seen = [(check_bar(p, "frontale foto", True), asked_zoom(p))]
-        for go in ("btnPrimaryVideo", "btnPrimaryPhoto"):
+        seen = [(check_bar(p, "frontale video", True), asked_zoom(p))]
+        for go in ("btnPrimaryPhoto", "btnPrimaryVideo"):
             p.tap(go, settle=2.5)
             seen.append((check_bar(p, "frontale " + go[10:], True), asked_zoom(p)))
-        zooms = [z for _, z in seen if z]
-        if len({t for t, _ in seen}) > 1 or zooms and max(zooms) - min(zooms) > 0.03:
-            raise Fail(f"foto, video, foto: {seen}")
-        out.append(f"{seen[0][0]} = {seen[0][1]}x alla fotocamera")
-    if out[0].split(" ")[0] == out[1].split(" ")[0]:
-        raise Fail(f"i due pulsanti fanno lo stesso: {out}")
+        if any(t != label or z and abs(z - ratio) > 0.02 for t, z in seen):
+            raise Fail(f"{label} in video, foto, video: {seen}")
+        out.append(f"{label} = {seen[0][1]}x alla fotocamera")
+    p.tap("btnPrimaryPhoto", settle=2.5)
+    must_have(p, "frontale foto", btnModeNight=False, btnModeMacro=False, btnModePortrait=True, btnModePhotoStd=True)
+    p.snap("frontale_foto")
+    try:
+        dock(p, "dockItemShadows")
+        must_have(p, "controlli rapidi della frontale", dockItemNight=False)
+        p.tap("btnStylesToggle", settle=1.2)
+    except Skip:
+        pass
     p.tap("btnSwitchCamera", settle=2.5)
     p.vf = None
     p.check_live("posteriore", 12)
-    nodes = p.dump()
-    if not p.find("btnModeNight", nodes) or not p.find("btnModeMacro", nodes) or "Notturna" not in status_text(p, nodes):
-        raise Fail(f"tornando dietro non si ritrova la Notturna: {status_text(p, nodes)}")
-    return "; ".join(out) + "; tornando dietro ritrova la Notturna"
+    for go, name in (("", "Notturna"), ("btnPrimaryVideo", "Video Notturno")):
+        if go:
+            p.tap(go, settle=2.5)
+        nodes = must_have(p, "posteriore", **({"btnVideoNight": True} if go else {"btnModeNight": True, "btnModeMacro": True}))
+        if name not in status_text(p, nodes):
+            raise Fail(f"tornando dietro non si ritrova '{name}': {status_text(p, nodes)}")
+    return "; ".join(out) + "; tornando dietro ritrova Notturna e Video Notturno"
 
 
 @test("Scatto subito dopo aver cambiato modalità o fotocamera", "cambio")

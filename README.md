@@ -1,3 +1,9 @@
+## Novità v6.16 (`versionCode = 130`)
+
+- **Zoom della frontale: 1× e 1,4×**, i numeri della Fotocamera Pixel, uguali in Foto, Ritratto e Video (`FrontZoom`). 1× è tutto il campo della lente, e la frontale si apre così; 1,4× lo ingrandisce davvero 1,4 volte. Prima erano 0,7× e 1×, e il secondo ingrandiva di 1,26 volte.
+- **Niente Notturna sulla frontale, nemmeno nei video**: tolti Video Notturno e il comando Notturna dei controlli rapidi. Tornando dietro si ritrova la modalità di prima. Se in Foto è molto buio lo scatto resta aiutato da solo, senza cambiare modalità.
+- **Controllo Notturna dei comandi rapidi**: passando tra Foto e Video restava acceso anche fuori dalla Notturna, e in Foto spegneva lo scatto automatico al buio.
+
 ## Novità v6.15 (`versionCode = 129`)
 
 Zoom coerente su tutte le fotocamere e in tutte le modalità. Punto di partenza: una registrazione dello schermo sul Pixel 11 Pro XL, passando più volte tra frontale, posteriore, Foto e Video.
