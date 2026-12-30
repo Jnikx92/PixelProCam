@@ -39,6 +39,9 @@ class ZoomSyncModel {
         private const val LATE_RESULTS_NS = 12_000_000.0
         private const val LENS_STEADY = 4
         private const val HISTORY = 48
+        // Quanto campo in più tenere pronto mentre il dito corre: al massimo il 22%, in proporzione alla velocità
+        private const val SPARE_MOST = 0.20
+        private const val SPARE_PER_SPEED = 0.10
         private const val NEW_LENS_MARGIN = 0.33
         private const val STEP_AHEAD = 0.45
         private const val LATCHED_RING = 15
@@ -597,8 +600,10 @@ class ZoomSyncModel {
     fun measuredFps(): Float = synchronized(lock) { (1e9 / frameIntervalNs).toFloat() }
 
     /**
-     * Zoom da chiedere alla fotocamera durante pinch e slider. In avanti coincide con quello desiderato (la GPU
-     * ingrandisce il fotogramma più ampio); indietro anticipa di una latenza, così il campo largo è già pronto.
+     * Zoom da chiedere alla fotocamera durante pinch e slider. In avanti è quello desiderato (la GPU ingrandisce il
+     * fotogramma più ampio); indietro anticipa di una latenza, così il campo largo è già pronto. Finché il dito corre si
+     * chiede sempre un campo un po' più largo del necessario: se torna indietro di colpo c'è già qualcosa da mostrare,
+     * invece di un'immagine ferma che aspetta la fotocamera. Con il dito fermo il valore è esatto e il dettaglio torna.
      * [stepwise] = si può chiedere uno zoom alla volta ([ZoomSteps]): tornando indietro si anticipa il doppio, e subito.
      */
     fun cameraZoomForScrub(desired: Float, nowNs: Long, stepwise: Boolean = false): Float = synchronized(lock) {
@@ -609,9 +614,10 @@ class ZoomSyncModel {
         val span = (wantTs[a] - wantTs[b]) / 1e9
         if (span <= 0.004 || span > 0.120) return@synchronized desired
         val velocity = ((wantLog[a] - wantLog[b]) / span).coerceIn(-9.0, 9.0)
-        if (velocity >= -0.05) return@synchronized desired
+        val spare = if (stepwise) 0.0 else min(SPARE_MOST, abs(velocity) * SPARE_PER_SPEED)
+        if (velocity >= -0.05) return@synchronized (desired * exp(-spare)).toFloat()
         val leadS = max(latencyNs, frameIntervalNs * 2.4).coerceIn(MIN_LATENCY_NS, MAX_LATENCY_NS) / 1e9 * 1.15
-        val ahead = if (stepwise) (velocity * leadS * 2.2).coerceIn(-1.1, -STEP_AHEAD) else max(velocity * leadS, -0.85)
+        val ahead = if (stepwise) (velocity * leadS * 2.2).coerceIn(-1.1, -STEP_AHEAD) else max(velocity * leadS, -0.85) - spare
         var ask = ln(desired.toDouble()) + ahead
         // Appena si passa alla lente più larga conviene che inquadri un po' di più del necessario: con quel margine lo
         // spostamento tra le due lenti può rientrare piano, invece che tutto in un colpo

@@ -175,8 +175,8 @@ class LensBridge {
      */
     fun fit(shownLog: Double, frameLog: Double) {
         val k = 1.0 - exp(-stepS / ROOM_S)
-        val freeX = room(offsetX, shownLog, frameLog)
-        val freeY = room(offsetY, shownLog, frameLog)
+        val freeX = room(offsetX, oldX, shownLog, frameLog)
+        val freeY = room(offsetY, oldY, shownLog, frameLog)
         roomX = if (freeX < roomX) freeX else roomX + (freeX - roomX) * k
         roomY = if (freeY < roomY) freeY else roomY + (freeY - roomY) * k
         visibleX = offsetX.coerceIn(-roomX, roomX)
@@ -184,21 +184,28 @@ class LensBridge {
     }
 
     /** Lo stesso spostamento per un altro fotogramma (quello del filmato), senza scoprirne i bordi. */
-    fun limited(visible: Double, shownLog: Double, frameLog: Double): Double {
-        val free = room(visible, shownLog, frameLog)
+    fun limitedX(shownLog: Double, frameLog: Double): Double = limited(visibleX, oldX, shownLog, frameLog)
+    fun limitedY(shownLog: Double, frameLog: Double): Double = limited(visibleY, oldY, shownLog, frameLog)
+
+    fun limited(visible: Double, old: Double, shownLog: Double, frameLog: Double): Double {
+        val free = room(visible, old, shownLog, frameLog)
         return visible.coerceIn(-free, free)
     }
 
     /**
-     * Spostamento che si può mostrare senza bordi scoperti: quello coperto dal margine del fotogramma, o tutto se la
-     * vecchia immagine riempie lo schermo. [frameLog] = zoom del fotogramma mostrato.
+     * Spostamento che si può mostrare senza bordi scoperti: quello coperto dal margine del fotogramma, o quello a cui il
+     * bordo lo riempie la vecchia immagine, congelata in [old]. [frameLog] = zoom del fotogramma mostrato.
+     *
+     * Allargando, la vecchia immagine si ritira dal bordo dello schermo: più si allarga, meno spostamento copre. Contarla
+     * intera lasciava strisce che nessuna delle due immagini aveva, e la scheda grafica le riempiva stirando il bordo.
      */
-    fun room(offset: Double, shownLog: Double, frameLog: Double): Double {
+    fun room(offset: Double, old: Double, shownLog: Double, frameLog: Double): Double {
         val slack = max(0.0, (exp(-frameLog) - exp(-shownLog)) / 2.0)
-        // La vecchia immagine smette di coprire quando lo schermo si allarga oltre, o quando diventa troppo vecchia
-        val covers = if (!oldValid) 0.0 else
-            (1.0 - (oldZoomLog - 0.01 - shownLog) / 0.25).coerceIn(0.0, 1.0) * ((STILL_VALID_S - age) / 0.25).coerceIn(0.0, 1.0)
-        return slack + covers * abs(offset)
+        if (!oldValid || offset * old <= 0.0) return slack
+        // Il bordo della vecchia immagine è sfumato: conta il doppio di quanto si è ritirata
+        val gone = max(0.0, exp(-shownLog) - exp(-oldZoomLog))
+        val fresh = ((STILL_VALID_S - age) / 0.25).coerceIn(0.0, 1.0)
+        return max(slack, min(abs(offset), max(0.0, abs(old) - gone)) * fresh)
     }
 
     fun clear() {

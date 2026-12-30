@@ -1024,7 +1024,12 @@ class ZoomCompositor(
     private fun lightStep(m: LensAligner.Match, c: Comparison): DoubleArray {
         val from = if (c.narrowIsFresh) m.wideRgb else m.narrowRgb
         val to = if (c.narrowIsFresh) m.narrowRgb else m.wideRgb
-        return DoubleArray(3) { k -> ln((to[k] + 4.0) / (from[k] + 4.0)) }
+        val step = DoubleArray(3) { k -> ln((to[k] + 4.0) / (from[k] + 4.0)) }
+        // La luce si crede sempre; la tinta solo se la zona in comune è abbastanza chiara. Nel buio bastano due livelli di
+        // grana per far sembrare rossa o azzurra una lente, e quella tinta finirebbe su tutta l'immagine
+        val light = step.average()
+        val trust = (((from.sum() + to.sum()) / 6.0 - 14.0) / 46.0).coerceIn(0.0, 1.0)
+        return DoubleArray(3) { k -> light + ((step[k] - light) * trust).coerceIn(-0.10, 0.10) }
     }
 
     /** Luminosità dell'immagine ampia (ln), misurata confrontandola con [fresh]. */
@@ -1188,8 +1193,7 @@ class ZoomCompositor(
     }
 
     private fun film(slot: Slot, shown: Double, frameLog: Double) = compose(
-        recording, slot, shown, frameLog,
-        bridge.limited(bridge.visibleX, shown, frameLog), bridge.limited(bridge.visibleY, shown, frameLog)
+        recording, slot, shown, frameLog, bridge.limitedX(shown, frameLog), bridge.limitedY(shown, frameLog)
     )
 
     /** Disegna l'immagine preparata da [prepareRecording]. [camera] > 0 = texture della fotocamera da usare al posto della copia. */

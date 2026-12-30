@@ -29,6 +29,30 @@ ACTIVITY = "com.nico.pixelprocam.MainActivity"
 PREFS = "gcampro_prefs"
 
 
+# Tasti che non hanno un identificativo proprio: si trovano con le parole che dicono a chi usa TalkBack
+SPOKEN = {
+    "btnPrimaryPhoto": "Foto", "btnPrimaryVideo": "Video",
+    "btnModeNight": "Modalità Notturna", "btnModePortrait": "Modalità Ritratto", "btnModePhotoStd": "Modalità Foto",
+    "btnModeMacro": "Modalità Macro", "btnVideoNight": "Modalità Notturno", "btnVideoStd": "Modalità Video",
+    "btnLens07x": "Zoom 0,7×", "btnLens05x": "Zoom 0,5×", "btnLens1x": "Zoom 1×", "btnLens14x": "Zoom 1,4×", "btnLens2x": "Zoom 2×",
+    "btnLens5x": "Zoom 5×", "btnLens10x": "Zoom 10×",
+    "btnCloseSettings": "Fatto", "btnMore": "Altro", "btnManual": "Manuale",
+    "btnRatio43": "Formato: 4:3", "btnRatio169": "Formato: 16:9",
+    "btnSettingsTimer0": "Timer: No", "btnSettingsTimer3": "Timer: 3",
+    "btnSettingsFlashOn": "Flash: Sì", "btnSettingsFlashOff": "Flash: No",
+    "btnRes12Mp": "Dettaglio: 12 MP", "btnRes50Mp": "Dettaglio: 50 MP",
+    "btnSettingsRawOn": "RAW: Sì", "btnSettingsRawOff": "RAW: No",
+    "btnSettingsVidFhd": "Qualità: 1080p", "btnSettingsVid4k": "Qualità: 4K",
+    "btnSettingsFps24": "Fluidità: 24", "btnSettingsFps30": "Fluidità: 30", "btnSettingsFps60": "Fluidità: 60",
+    "btnSettingsHdrOn": "HDR: Sì", "btnSettingsHdrOff": "HDR: No",
+    "btnSettingsExportDiag": "Condividi", "switchUhdr": "Ultra HDR", "switchShadows": "Ombre aperte", "switchLevel": "Livella",
+    "toolLight": "Luce", "toolShadows": "Ombre", "toolWhite": "Bianco", "toolFocus": "Fuoco", "toolTime": "Tempo", "toolIso": "ISO",
+    "badgeManual": "Manuale: tocca per spegnere",
+}
+# Stanno nella pagina "Altro", non nel pannello
+ON_MORE_PAGE = ("btnSettingsExportDiag", "switchUhdr", "switchShadows", "switchLevel")
+
+
 class Fail(Exception):
     pass
 
@@ -207,8 +231,10 @@ class Phone:
         raise Fail("schermo non leggibile da uiautomator: " + last[:160].replace("\n", " "))
 
     def find(self, rid, nodes=None):
+        """[rid]: l'identificativo di una vista, oppure un nome di SPOKEN (dalla 6.17 molti tasti sono disegni con una voce)."""
+        said = SPOKEN.get(rid)
         for n in nodes if nodes is not None else self.dump():
-            if n.id == rid and n.w > 2 and n.h > 2:
+            if (n.desc == said if said else n.id == rid) and n.w > 2 and n.h > 2:
                 return n
         return None
 
@@ -490,12 +516,15 @@ def max_jpeg(p, facing="back"):
 
 
 def open_settings(p):
-    if not p.find("btnCloseSettings"):
+    if not p.find("settingsSheet"):
         p.tap("btnCameraSettings", settle=1.2)
-    p.wait_id("settingsScrollView")
+    p.wait_id("settingsSheet")
 
 
 def close_settings(p):
+    if p.find("morePage"):
+        p.sh("input keyevent BACK")
+        time.sleep(1.0)
     n = p.find("btnCloseSettings")
     if n:
         p.tap_xy(n.cx, n.cy)
@@ -503,62 +532,48 @@ def close_settings(p):
 
 
 def setting(p, rid, close=True, must=True):
-    """Tocca un'opzione delle impostazioni, scorrendo finché non è tutta visibile."""
+    """Tocca una scelta delle impostazioni, o un interruttore della pagina Altro. Se non è in vista fa scorrere."""
     open_settings(p)
-    sv = p.wait_id("settingsScrollView")
-    for direction in ("giu", "su"):
-        for _ in range(9):
-            nodes = p.dump()
-            n = p.find(rid, nodes)
-            sv = p.find("settingsScrollView", nodes) or sv
-            if n and n.t >= sv.t and n.b <= sv.b:
-                p.tap_xy(n.cx, n.cy)
-                time.sleep(1.0)
-                if close:
-                    close_settings(p)
-                return True
-            a, b = sv.t + sv.h * 0.78, sv.t + sv.h * 0.30
-            if direction == "su":
-                a, b = b, a
-            before = [(x.id, x.t) for x in nodes]
-            p.swipe(sv.l + sv.w * 0.18, a, sv.l + sv.w * 0.18, b, 500)
-            time.sleep(0.6)
-            if [(x.id, x.t) for x in p.dump()] == before:
-                break
+    if rid in ON_MORE_PAGE:
+        p.tap("btnMore", settle=1.2)
+    root = p.wait_id("rootLayout")
+    for step in (0, 1, 1, -1, -1, -1):
+        if step:
+            box = p.find("morePage") or p.find("settingsSheet")
+            a, b = box.t + box.h * 0.7, box.t + box.h * 0.35
+            p.swipe(root.w * 0.3, a if step > 0 else b, root.w * 0.3, b if step > 0 else a, 400)
+            time.sleep(0.7)
+        nodes = p.dump()
+        n, done = p.find(rid, nodes), p.find("btnCloseSettings", nodes)
+        if n and (rid in ON_MORE_PAGE or not done or n.b <= done.t + 4):
+            p.tap_xy(n.cx, n.cy)
+            time.sleep(1.0)
+            if close:
+                close_settings(p)
+            return True
     if close:
         close_settings(p)
     if must:
-        raise Skip(f"opzione '{rid}' non disponibile su questo telefono")
+        raise Skip(f"«{SPOKEN.get(rid, rid)}» non disponibile su questo telefono")
     return False
 
 
-LENSES = ("btnLens05x", "btnLens1x", "btnLens2x", "btnLens5x", "btnLens10x")
-
-
 def zoom_bar(p, nodes=None):
-    """Pulsanti dello zoom sullo schermo, da sinistra a destra. Uno trasparente per Android non c'è."""
-    return sorted((n for n in (p.dump() if nodes is None else nodes) if n.id in LENSES and n.w > 2 and n.h > 2), key=lambda n: n.l)
+    """I numeri dello zoom sulla barra, da sinistra a destra."""
+    nodes = p.dump() if nodes is None else nodes
+    return sorted((n for n in nodes if n.desc.startswith("Zoom ") and n.w > 2 and n.h > 2), key=lambda n: n.l)
 
 
 def check_bar(p, where, front=None, sec=8):
-    """I pulsanti dello zoom devono esserci e vedersi davvero: quello scelto è bianco pieno con la scritta scura."""
-    end, blind = time.time() + sec, time.time() + 40
+    """La barra dello zoom deve esserci, con i numeri giusti: davanti sono due, dietro almeno due e c'è il 2x."""
+    end = time.time() + sec
     while True:
-        nodes = p.dump()
-        bar = zoom_bar(p, nodes)
-        ids = [n.id for n in bar]
-        white = dark = 0.0
-        if bar:
-            box = (min(n.l for n in bar), min(n.t for n in bar), max(n.r for n in bar), max(n.b for n in bar))
-            a = np.asarray(p.screen().crop(box), dtype=np.int16)
-            white, dark = float((a.min(axis=2) > 247).mean()), float((a.max(axis=2) < 70).mean())
-        right = ids == ["btnLens05x", "btnLens1x"] if front else len(ids) >= 2 and "btnLens2x" in ids if front is False else len(ids) >= 2
-        if right and white > 0.08 and dark > 0.002:
-            return "|".join(n.text for n in bar)
-        # Un telefono emulato in affanno può non dire che cosa c'è sullo schermo: non vuol dire che i pulsanti manchino
-        if time.time() > (end if sum(n.pkg == p.pkg for n in nodes) > 5 else blind):
-            p.snap("pulsanti_zoom")
-            raise Fail(f"{where}: pulsanti dello zoom {[n.text for n in bar] or 'assenti'} (bianco {white:.2f}, scritta {dark:.3f})")
+        names = [n.desc[5:] for n in zoom_bar(p)]
+        if len(names) == 2 if front else len(names) >= 2 and (front is None or "2×" in names):
+            return "|".join(names)
+        if time.time() > end:
+            p.snap("barra_zoom")
+            raise Fail(f"{where}: numeri dello zoom {names or 'assenti'}")
         time.sleep(0.4)
 
 
@@ -607,10 +622,6 @@ def photo_as_seen(p, path, seen, where):
         p.snap("inquadratura")
         raise Fail(f"{where}: la foto non inquadra ciò che si vedeva (rapporto {ratio:.2f}, somiglianza {like:.2f})")
     return f"foto/mirino {ratio:.2f} ({like:.2f})"
-
-
-def status_text(p, nodes=None):
-    return next((n.text for n in (p.dump() if nodes is None else nodes) if n.id == "tvStatus"), "")
 
 
 def report(p):
@@ -779,7 +790,7 @@ def t_zoom(p):
         seen = view(p)
         row = p.shoot()[0]
         i = good_photo(p, row, flat=True)
-        done.append(f"{n.text or rid}: {i['w']}x{i['h']}, {photo_as_seen(p, p.fetch(row), seen, n.text)}")
+        done.append(f"{n.desc[5:]}: {i['w']}x{i['h']}, {photo_as_seen(p, p.fetch(row), seen, n.desc)}")
     if not done:
         raise Skip("nessun pulsante zoom")
     return "; ".join(done)
@@ -935,7 +946,7 @@ def t_uhdr_zoom(p):
         raise Skip("Ultra HDR c'è da Android 14")
     p.fresh(clear=True)
     p.check_live("avvio", 15)
-    setting(p, "btnSettingsUhdrOn")
+    setting(p, "switchUhdr")
     out = []
     for where, front in (("posteriore", False), ("frontale", True), ("di nuovo posteriore", False)):
         if out:
@@ -972,7 +983,7 @@ def t_zoom_modes(p):
         for n in zoom_bar(p)[::-1]:
             p.tap_xy(n.cx, n.cy)
             time.sleep(1.8)
-            p.check_live(f"{where}, zoom {n.text}", 12, flat=True)
+            p.check_live(f"{where}, zoom {n.desc}", 12, flat=True)
         check_bar(p, where + " dopo lo zoom", front)
         text = must_be_fluid(p, where)
         trips = re.findall(r"^    (\S.*)$", text, re.M)
@@ -999,8 +1010,9 @@ def t_makers_night(p):
         p.tap("btnModeNight", settle=4)
         p.vf = None
         live = p.check_live(f"Notturna {kind}", 25)
-        if "Night Sight" not in status_text(p):
-            raise Skip("questo telefono non offre la sua Notturna alle app: " + status_text(p))
+        kind_now = told(report(p), "Estensione attiva")
+        if kind_now != "NOTTURNA":
+            raise Skip("questo telefono non offre la sua Notturna alle app: " + kind_now)
         p.snap("notturna_del_telefono")
         time.sleep(3)
         wide = view(p)
@@ -1077,13 +1089,11 @@ def must_have(p, where, **wanted):
     return nodes
 
 
-@test("Frontale: 0,7x e 1x in Foto, 1x e 1,4x in Video, niente Macro né Notturna", "cambio")
+@test("Frontale: 0,7x e 1x in Foto, 1x e 1,4x in Video, tutte le modalità", "cambio")
 def t_front_same(p):
     """Gli stessi numeri della Fotocamera Pixel, e ogni modalità si apre a 1x."""
     p.fresh(clear=True)
-    p.tap("btnModeNight", settle=2.0)
     p.tap("btnPrimaryVideo", settle=2.5)
-    p.tap("btnVideoNight", settle=2.5)
     p.tap("btnSwitchCamera", settle=2.5)
     p.vf = None
     p.check_live("video frontale", 12)
@@ -1096,40 +1106,25 @@ def t_front_same(p):
             raise Fail(f"{where}: {seen} con zoom {asked}, atteso {label} con {ratio}")
         out.append(f"{where} {seen} = {asked}")
 
-    video = {"btnVideoStd": True, "btnVideoNight": False, "nightVideoControls": False}
-    photo = {"btnModeNight": False, "btnModeMacro": False, "btnModePortrait": True, "btnModePhotoStd": True}
-    must_have(p, "video frontale", **video)
-    expect("video", "1×|1,4", 1.0)
-    p.tap("btnLens1x", settle=1.5)
-    expect("video vicino", "1|1,4×", 1.4)
+    must_have(p, "video frontale", btnVideoStd=True, btnVideoNight=True)
+    expect("video", "1×|1,4×", 1.0)
+    p.tap("btnLens14x", settle=1.8)
+    expect("video vicino", "1×|1,4×", 1.4)
     p.tap("btnPrimaryPhoto", settle=2.5)
     p.snap("frontale_foto")
-    must_have(p, "foto frontale", **photo)
-    expect("foto", "0,7|1×", 1.26)
-    p.tap("btnLens05x", settle=1.5)
-    expect("foto larga", "0,7×|1", 1.0)
+    must_have(p, "foto frontale", btnModeNight=True, btnModeMacro=True, btnModePortrait=True, btnModePhotoStd=True)
+    expect("foto", "0,7×|1×", 1.26)
+    p.tap("btnLens07x", settle=1.8)
+    expect("foto larga", "0,7×|1×", 1.0)
     p.tap("btnModePortrait", settle=2.0)
-    expect("ritratto", "0,7×|1", 1.0)
+    expect("ritratto", "0,7×|1×", 1.0)
     p.tap("btnModePhotoStd", settle=2.0)
     p.tap("btnPrimaryVideo", settle=2.5)
-    expect("di nuovo video", "1×|1,4", 1.0)
-    try:
-        dock(p, "dockItemShadows")
-        must_have(p, "controlli rapidi del video frontale", dockItemNight=False)
-        p.tap("btnStylesToggle", settle=1.2)
-    except Skip:
-        pass
+    expect("di nuovo video", "1×|1,4×", 1.0)
     p.tap("btnSwitchCamera", settle=2.5)
     p.vf = None
     p.check_live("posteriore", 12)
-    for go, name, back in (("", "Video Notturno", {"btnVideoNight": True}),
-                           ("btnPrimaryPhoto", "Notturna", {"btnModeNight": True, "btnModeMacro": True})):
-        if go:
-            p.tap(go, settle=2.5)
-        nodes = must_have(p, "posteriore", **back)
-        if name not in status_text(p, nodes):
-            raise Fail(f"tornando dietro non si ritrova '{name}': {status_text(p, nodes)}")
-    return "; ".join(out) + "; tornando dietro ritrova Video Notturno e Notturna"
+    return "; ".join(out)
 
 
 @test("Scatto subito dopo aver cambiato modalità o fotocamera", "cambio")
@@ -1187,75 +1182,40 @@ def t_switch_many(p):
     return fmt(i)
 
 
-@test("Selezione di ogni lente dalle impostazioni", "cambio")
-def t_sensors(p):
-    p.fresh()
-    done = []
-    for rid in ("btnSensorUw", "btnSensorMain", "btnSensorTele", "btnSensorMacro"):
-        try:
-            setting(p, rid)
-        except Skip:
-            continue
-        time.sleep(1.5)
-        p.vf = None
-        p.check_live(rid, 12)
-        i = good_photo(p, p.shoot()[0])
-        done.append(f"{rid[9:]} {i['w']}x{i['h']}")
-    try:
-        setting(p, "btnSensorAuto")
-    except Skip:
-        pass
-    if not done:
-        raise Skip("il telefono ha una sola lente")
-    p.vf = None
-    p.check_live("Auto", 12)
-    return "; ".join(done)
+def tool(p, item):
+    """Apre i controlli manuali e sceglie [item]: toolLight, toolShadows, toolWhite, toolFocus, toolTime, toolIso."""
+    if not p.find("manualSlider"):
+        open_settings(p)
+        p.tap("btnManual", settle=1.4)
+    p.tap(item, settle=0.9)
 
 
-def dock(p, item):
-    """Apre il pannello con i controlli manuali e sceglie [item]."""
-    nodes = p.dump()
-    if not p.find("stylesDockScroll", nodes):
-        if not p.find("stylesSubDockScroll", nodes):
-            p.tap("btnStylesToggle", settle=1.2)
-        # Il pannello si apre sugli Stili: "Indietro" porta ai controlli manuali
-        n = p.find("dockSubBack")
-        if n:
-            p.tap_xy(n.cx, n.cy)
-            time.sleep(0.9)
-    for _ in range(6):
-        nodes = p.dump()
-        n = p.find(item, nodes)
-        sc = p.find("stylesDockScroll", nodes)
-        if n and sc and n.l >= sc.l - 2 and n.r <= sc.r + 2:
-            p.tap_xy(n.cx, n.cy)
-            time.sleep(0.9)
-            return
-        if not sc:
-            raise Skip("controlli manuali non mostrati")
-        p.swipe(sc.l + sc.w * 0.85, sc.cy, sc.l + sc.w * 0.25, sc.cy, 350)
-        time.sleep(0.6)
-    raise Skip(f"{item} non trovato")
+def back_to_auto(p):
+    """Chiude i controlli manuali e spegne la targhetta che dice che sono in uso."""
+    if p.find("manualSlider"):
+        p.tap("btnStylesToggle", settle=1.2)
+    if p.find("badgeManual"):
+        p.tap("badgeManual", settle=1.5)
 
 
 def slide(p, frac):
-    s = p.wait_id("dockParamSeekBar")
-    x = s.l + s.w * (0.06 + 0.88 * frac)
+    s = p.wait_id("manualSlider")
+    x = s.l + s.w * (0.16 + 0.78 * frac)
     p.swipe(s.l + s.w * 0.5, s.cy, x, s.cy, 400)
     time.sleep(1.4)
-    v = p.find("btnPixelFloatValue")
+    v = p.find("manualSlider")
     if not v:
         p.snap("cursore_sparito")
-        raise Fail("trascinando il cursore dal centro il pannello si chiude: i tocchi vanno a qualcos'altro")
-    return v.text
+        raise Fail("trascinando il cursore i controlli manuali si chiudono: i tocchi vanno a qualcos'altro")
+    return v.desc
 
 
 @test("PRO: ISO e tempo manuali arrivano al sensore", "pro")
 def t_pro_exposure(p):
     p.fresh(clear=True)
-    dock(p, "dockItemIso")
+    tool(p, "toolIso")
     iso_txt = slide(p, 0.55)
-    dock(p, "dockItemShutter")
+    tool(p, "toolTime")
     sh_txt = slide(p, 0.45)
     time.sleep(1.0)
     p.snap("pro_iso_tempo")
@@ -1278,7 +1238,7 @@ def t_pro_exposure(p):
 
 @test("PRO: ripristino degli automatismi", "pro")
 def t_pro_reset(p):
-    dock(p, "dockItemReset")
+    back_to_auto(p)
     time.sleep(1.5)
     r = p.last_request()
     ae = r.get("control.aeMode", "?")
@@ -1294,23 +1254,19 @@ def t_pro_reset(p):
 def t_pro_others(p):
     p.fresh(clear=True)
     out = []
-    dock(p, "dockItemExposure")
+    tool(p, "toolLight")
     out.append("luce " + slide(p, 0.85))
     r = p.last_request()
     out.append("aeExposureCompensation=" + r.get("control.aeExposureCompensation", "?"))
-    dock(p, "dockItemWb")
-    n = p.find("btnDockWb3")
-    if n:
-        p.tap_xy(n.cx, n.cy)
-        time.sleep(1.2)
-        out.append("awbMode=" + p.last_request().get("control.awbMode", "?"))
-    dock(p, "dockItemFocus")
+    tool(p, "toolWhite")
+    out.append("bianco " + slide(p, 0.6) + ", awbMode=" + p.last_request().get("control.awbMode", "?"))
+    tool(p, "toolFocus")
     out.append("fuoco " + slide(p, 0.6))
     r = p.last_request()
     out.append("afMode=" + r.get("control.afMode", "?") + ", distanza=" + r.get("lens.focusDistance", "?"))
     p.check_live("controlli manuali")
     good_photo(p, p.shoot()[0])
-    dock(p, "dockItemReset")
+    back_to_auto(p)
     return "; ".join(out)
 
 
@@ -1322,14 +1278,11 @@ def t_flash(p):
     good_photo(p, p.shoot(sec=30)[0])
     auto_s = time.time() - t
     ae_auto = p.last_request().get("control.aeMode", "?")
-    dock(p, "dockItemWb")
-    n = p.find("btnDockWb1")
-    if n:
-        p.tap_xy(n.cx, n.cy)
-        time.sleep(1.2)
+    tool(p, "toolWhite")
+    slide(p, 0.6)
     ae_wb = p.last_request().get("control.aeMode", "?")
-    dock(p, "dockItemIso")
-    slide(p, 0.5)
+    tool(p, "toolIso")
+    slide(p, 0.6)
     before = p.media()
     t = time.time()
     p.tap("btnShutter", settle=0.1)
@@ -1337,7 +1290,7 @@ def t_flash(p):
     manual_s = time.time() - t
     if not got:
         raise Fail("con flash e ISO manuale la foto non arriva")
-    dock(p, "dockItemReset")
+    back_to_auto(p)
     msg = f"aeMode con flash={ae_auto}, con flash e bianco manuale={ae_wb}; foto con flash {auto_s:.1f}s, con flash e ISO manuale {manual_s:.1f}s"
     if ae_auto != ae_wb and "FLASH" in ae_auto:
         raise Fail("il bianco manuale spegne il flash: " + msg)
@@ -1545,8 +1498,7 @@ for _name, _res, _fps, _codec in (
     ("Video 1080p 60", "btnSettingsVidFhd", "btnSettingsFps60", None),
     ("Video 1080p 24", "btnSettingsVidFhd", "btnSettingsFps24", None),
     ("Video 4K 60 (o il massimo possibile)", "btnSettingsVid4k", "btnSettingsFps60", None),
-    ("Video 8K (o il massimo possibile)", "btnSettingsVid8k", "btnSettingsFps30", None),
-    ("Video H.265", "btnSettingsVidFhd", "btnSettingsFps30", "btnSettingsCodecHevc"),
+    ("Video in HDR", "btnSettingsVidFhd", "btnSettingsFps30", "btnSettingsHdrOn"),
 ):
     test(_name, "video")(video_combo(_res, _fps, _codec))
 
@@ -1562,7 +1514,7 @@ def t_video_zoom(p):
             n = p.find(rid)
             if n:
                 p.tap_xy(n.cx, n.cy)
-                done.append(n.text or rid)
+                done.append(n.desc[5:])
                 time.sleep(0.9)
 
     v = record(p, 8, taps)
@@ -1684,28 +1636,31 @@ def t_timer_home(p):
     return "lo scatto funziona ancora: " + fmt(i)
 
 
-@test("Rotazione dello schermo e foto in orizzontale", "ciclo")
+@test("Telefono girato: la schermata resta ferma, le foto escono dritte", "ciclo")
 def t_rotate(p):
     p.fresh(clear=True)
     turned = {}
+    before = p.wait_id("btnShutter")
     try:
-        p.sh("settings put system accelerometer_rotation 0")
+        p.sh("settings put system accelerometer_rotation 1")
         out = []
-        for rot in (1, 3, 0):
-            p.sh(f"settings put system user_rotation {rot}")
+        for name, force in (("di lato", "9.81:0:0"), ("dall'altro lato", "-9.81:0:0"), ("in piedi", "0:9.81:0")):
+            run(["adb", "emu", "sensor", "set", "acceleration", force])
             time.sleep(3)
-            p.vf = None
-            p.check_live(f"rotazione {rot}", 12)
-            p.snap(f"rotazione_{rot}")
+            p.check_live(name, 12)
+            p.snap("girato_" + re.sub(r"\W+", "_", name))
+            n = p.wait_id("btnShutter")
+            if abs(n.cx - before.cx) + abs(n.cy - before.cy) > 6:
+                raise Fail(f"{name}: lo scatto si è spostato")
             i = good_photo(p, p.shoot()[0])
-            out.append(f"rot {rot}: {i['w']}x{i['h']} orientamento {i['orient']}")
-            turned[rot] = i["orient"]
-        if turned[1] == turned[3]:
-            raise Fail("girando il telefono di 180° la foto resta capovolta: " + "; ".join(out))
+            out.append(f"{name}: {i['w']}x{i['h']} orientamento {i['orient']}")
+            turned[name] = i["orient"]
+        if len(set(turned.values())) < 3:
+            raise Fail("girando il telefono la foto non cambia verso: " + "; ".join(out))
         return "; ".join(out)
     finally:
-        p.sh("settings put system user_rotation 0")
-        time.sleep(2)
+        run(["adb", "emu", "sensor", "set", "acceleration", "0:9.81:0"])
+        time.sleep(1)
         p.vf = None
 
 
@@ -1917,30 +1872,23 @@ def t_modes_many(p):
     return msg
 
 
-@test("Interruttori: fusione, zoom fluido, Ultra HDR, qualità, stili", "opzioni")
+@test("Interruttori della pagina Altro", "opzioni")
 def t_toggles(p):
     p.fresh(clear=True)
     out = []
-    for rid in ("btnSettingsBurstOff", "btnSettingsZoomSyncOff", "btnSettingsUhdrOff", "btnSettingsQualityStd",
-                "btnSettingsUhdrOn", "btnSettingsZoomSyncOn", "btnSettingsBurstOn", "btnSettingsQualityMax",
-                "btnSettingsMiniatureLive", "btnSettingsMiniatureFluid",
-                "btnSettingsShadowBoostOn", "btnSettingsColorHarmonyLock", "btnSettingsAfTouch", "btnSettingsOisOff"):
-        try:
-            setting(p, rid)
-        except Skip:
-            out.append(rid[11:] + " assente")
-            continue
+    for rid in ("switchUhdr", "switchShadows", "switchLevel", "switchUhdr"):
+        setting(p, rid)
         p.vf = None
         p.check_live(rid, 12)
         i = good_photo(p, p.shoot(sec=30)[0])
-        out.append(f"{rid[11:]} {i['w']}x{i['h']}")
+        out.append(f"{SPOKEN[rid]} {i['w']}x{i['h']}")
     return "; ".join(out)
 
 
 @test("Gesto Indietro: chiude i pannelli, non l'app", "opzioni")
 def t_back(p):
     p.fresh()
-    for opener, panel in (("btnCameraSettings", "settingsScrollView"), ("btnStylesToggle", "stylesSubDockScroll")):
+    for opener, panel in (("btnCameraSettings", "settingsSheet"), ("btnStylesToggle", "styleScroll")):
         p.tap(opener, settle=1.3)
         p.wait_id(panel, 4)
         p.sh("input keyevent BACK")

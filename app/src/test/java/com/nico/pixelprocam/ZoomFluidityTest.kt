@@ -14,6 +14,7 @@ import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.ln
 import kotlin.math.max
+import kotlin.math.min
 
 /**
  * Lo zoom deve scorrere senza salti anche se la fotocamera risponde tardi. La fotocamera finta di questi test ha i ritardi
@@ -171,6 +172,39 @@ class ZoomFluidityTest {
 
     private fun firstMove(shown: List<Shown>, after: Double) =
         shown.zipWithNext().first { (a, b) -> b.t > after && abs(stops(a.zoom, b.zoom)) > 0.004 }.second.t - after
+
+    // ------------------------------------------------------------------ dito che cambia idea
+
+    /** Il dito va da [a] a [b] in [up] ms e torna subito a [c] in [down] ms. Ritorna quanto l'immagine resta ferma in media. */
+    private fun stuckTurningBack(a: Double, b: Double, c: Double, up: Double, down: Double): Double {
+        fun ease(f0: Double): Double { val f = f0.coerceIn(0.0, 1.0); return f * f * (3 - 2 * f) }
+        val want = { t: Double ->
+            if (t < up) exp(ln(a) + (ln(b) - ln(a)) * ease(t / up)) else exp(ln(b) + (ln(c) - ln(b)) * ease((t - up) / down))
+        }
+        var sum = 0.0
+        for (seed in 1L..6L) {
+            val shown = play(listOf(0.0 to a), 30.0, 120.0, up + down + 900, seed, scrub = want).filter { it.t >= -20 }
+            for (s in shown) assertTrue("bordo a ${s.t}", s.zoom >= s.frameZoom * 0.997)
+            assertEquals("alla fine lo zoom è quello del dito", c, shown.last().zoom, c * 0.012)
+            var run = 0.0
+            var longest = 0.0
+            for ((p, q) in shown.filter { it.t >= up }.zipWithNext()) {
+                val behind = stops(want(q.t), q.zoom) > 0.15
+                run = if (behind && abs(stops(p.zoom, q.zoom)) < 0.004) run + q.t - p.t else 0.0
+                longest = max(longest, run)
+            }
+            sum += longest
+        }
+        return sum / 6
+    }
+
+    @Test
+    fun `tornando indietro di colpo l'immagine riparte presto`() {
+        // Nella registrazione del 29/12 restava ferma 150-250 ms e poi cadeva tutta insieme
+        assertTrue("1 > 10 > 2: ${stuckTurningBack(1.0, 10.0, 2.0, 700.0, 500.0)} ms", stuckTurningBack(1.0, 10.0, 2.0, 700.0, 500.0) < 40)
+        assertTrue("5 > 12 > 5: ${stuckTurningBack(5.0, 12.0, 5.0, 500.0, 350.0)} ms", stuckTurningBack(5.0, 12.0, 5.0, 500.0, 350.0) < 80)
+        assertTrue("1 > 4 > 1: ${stuckTurningBack(1.0, 4.0, 1.0, 500.0, 350.0)} ms", stuckTurningBack(1.0, 4.0, 1.0, 500.0, 350.0) < 95)
+    }
 
     // ------------------------------------------------------------------ tocco sui pulsanti
 
@@ -694,11 +728,43 @@ class ZoomFluidityTest {
     @Test
     fun `senza margine lo spostamento non scopre mai i bordi`() {
         val bridge = LensBridge()
-        assertEquals("fotogramma grande quanto lo schermo", 0.0, bridge.limited(0.1, ln(5.0), ln(5.0)), 1e-9)
+        assertEquals("fotogramma grande quanto lo schermo", 0.0, bridge.limited(0.1, 0.0, ln(5.0), ln(5.0)), 1e-9)
         // Fotogramma largo il doppio: avanza metà schermo per parte
         val free = (1 / 2.5 - 1 / 5.0) / 2
-        assertEquals(free, bridge.limited(0.5, ln(5.0), ln(2.5)), 1e-9)
-        assertEquals(-0.01, bridge.limited(-0.01, ln(5.0), ln(2.5)), 1e-9)
+        assertEquals(free, bridge.limited(0.5, 0.0, ln(5.0), ln(2.5)), 1e-9)
+        assertEquals(-0.01, bridge.limited(-0.01, 0.0, ln(5.0), ln(2.5)), 1e-9)
+    }
+
+    @Test
+    fun `tornando indietro con il telefono che si muove non restano strisce scoperte`() {
+        // Nella registrazione del 29/12, 5 ritorni su 5 da oltre 15x mostravano pezzi di immagine stirati ai bordi
+        var worst = 0.0
+        for (screenMove in listOf(0.05, 0.15, 0.30, 0.45)) for (speed in listOf(-0.5, -2.0, -5.0, -9.0)) for (late in listOf(0.0, 0.12, 0.3)) for (side in listOf(1, -1)) {
+            val bridge = LensBridge()
+            var shown = ln(12.0)
+            val move = side * screenMove / 12.0
+            var t = 1_000_000_000L
+            bridge.begin(t, 0.0, 0.0, move, 0.0, null, shown, LensBridge.FADE_WIDER_S)
+            repeat(90) {
+                t += 16_666_667L
+                shown = max(ln(0.6), shown + speed / 60)
+                bridge.update(t, 0.0, 0.0, 0.0, shown)
+                // Il fotogramma non è mai più stretto dello schermo; [late] = quanto è più largo
+                val frame = shown - late
+                bridge.fit(shown, frame)
+                val x = bridge.visibleX
+                for (c in listOf(-0.5, 0.5)) {
+                    val now = c * exp(frame - shown) + 0.5 + x * exp(frame)
+                    val span = exp(bridge.oldZoomLog - shown)
+                    val feather = ((span - 1.0) * 0.5).coerceIn(0.0005, 0.12)
+                    val old = c * span + 0.5 + (x - bridge.oldX) * exp(bridge.oldZoomLog)
+                    val byNew = max(0.0, max(-now, now - 1.0))
+                    val byOld = if (bridge.oldValid && min(old, 1 - old) >= feather - 0.001) 0.0 else 1.0
+                    if (byOld > 0.0) worst = max(worst, byNew)
+                }
+            }
+        }
+        assertTrue("striscia scoperta larga il ${"%.1f".format(worst * 100)}% dello schermo", worst < 0.002)
     }
 
     @Test

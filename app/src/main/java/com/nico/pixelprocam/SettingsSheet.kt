@@ -106,7 +106,18 @@ class SettingsSheet @JvmOverloads constructor(context: Context, attrs: Attribute
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        post { dress() }
+        post { dress(); fit() }
+    }
+
+    /** Le righe si stringono un filo, prima di dover scorrere. */
+    private fun fit() {
+        val room = getChildAt(0).height
+        if (lines.isEmpty() || room <= 0) return
+        val tall = ((room - px(3f) * (lines.size - 1)) / lines.size).coerceIn(px(42f), px(47f))
+        for (l in lines) if (l.view.layoutParams.height != tall) {
+            l.view.layoutParams.height = tall
+            l.view.requestLayout()
+        }
     }
 
     private fun dress() {
@@ -140,7 +151,7 @@ class SettingsSheet @JvmOverloads constructor(context: Context, attrs: Attribute
                 val group = ConnectedGroup(context).apply {
                     tall = 36f; pad = 12f; least = 40f; inner = 11f; textSize = 14f; onPanel = true
                     colors = this@SettingsSheet.colors
-                    setPadding(0, px(6f), 0, px(5f))
+                    setPadding(0, px(3f), 0, px(3f))
                     onPick = { k -> rows.getOrNull(i)?.pick?.invoke(k) }
                 }
                 val line = LinearLayout(context).apply {
@@ -161,6 +172,7 @@ class SettingsSheet @JvmOverloads constructor(context: Context, attrs: Attribute
             l.group.isEnabled = row.enabled
             l.name.alpha = if (row.enabled) 1f else 0.5f
         }
+        fit()
     }
 }
 
