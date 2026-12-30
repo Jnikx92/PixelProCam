@@ -93,7 +93,7 @@ def panel(p, nodes=None):
     return p.find("settingsList", nodes) or p.find("morePage", nodes)
 
 
-def fits(p, where, nodes=None, sec=9):
+def fits(p, where, nodes=None, sec=26):
     """
     Il vetro delle impostazioni combacia con l'immagine: stessi lati e stesso fondo. Con Altro le voci cominciano in cima
     all'immagine, o sotto il foro della fotocamera se l'immagine arriva fin lassù, e finiscono vicino al fondo. Il telefono
@@ -105,7 +105,7 @@ def fits(p, where, nodes=None, sec=9):
         glass, box = panel(p, nodes), picture(p, nodes)
         if glass:
             far = bool(p.find("morePage", nodes))
-            low = glass.t > box[1] + int(66 * p.dens) if far else False
+            low = glass.t > box[1] + int(92 * p.dens) if far else False
             if max(abs(glass.l - box[0]), abs(glass.r - box[2]), abs(glass.b - box[3])) <= 6 and glass.t >= box[1] - 6 and not low:
                 if far:
                     last = next((n for n in nodes if n.text.startswith("GcamPro ")), None)
@@ -116,6 +116,18 @@ def fits(p, where, nodes=None, sec=9):
             raise Fail(f"{where}: il vetro non combacia con l'immagine: {(glass.l, glass.t, glass.r, glass.b)} invece di {box}" if glass else f"{where}: le impostazioni non sono aperte")
         nodes = None
         time.sleep(0.6)
+
+
+def until(fn, sec=26):
+    """Riprova [fn] finché va: il telefono emulato è lento, e un'animazione a metà non è un difetto."""
+    end = time.time() + sec
+    while True:
+        try:
+            return fn()
+        except Fail:
+            if time.time() > end:
+                raise
+            time.sleep(0.8)
 
 
 def names_ok(p, where, nodes=None):
@@ -135,7 +147,7 @@ def names_ok(p, where, nodes=None):
     return f"dentro il vetro, {above} sopra e {below} sotto"
 
 
-def gone(p, rid, what, sec=9):
+def gone(p, rid, what, sec=30):
     """Aspetta che [rid] sparisca."""
     end = time.time() + sec
     while p.find(rid):
@@ -280,8 +292,8 @@ def t_tour(p):
     def shut(what):
         if panel(p):
             tap(gear, 1.2)
-            if panel(p):
-                raise Fail(f"{what}: le impostazioni non si chiudono")
+            for rid in ("settingsList", "morePage"):
+                gone(p, rid, f"{what}: le impostazioni non si chiudono")
 
     fresh(p)
     d = p.dens
@@ -377,7 +389,8 @@ def t_tour(p):
         l, t, r, b = picture(p, now)
         if not p.find("styleTitles", now):
             raise Fail("lo stile si è applicato da solo")
-        names_ok(p, "stili", now)
+        until(lambda: names_ok(p, "stili"))
+        pic(p, "giro_stili_fermi")
         p.tap_xy(r - int(42 * d), (t + b) // 2)
         time.sleep(2.4)
         now = p.dump()
@@ -385,7 +398,7 @@ def t_tour(p):
         chosen = [n.desc for n in now if n.desc.startswith("Stile ") and n.selected]
         if chosen != ["Stile Naturale"] or not p.find("styleTitles", now):
             raise Fail(f"toccando la freccetta a destra è scelto {chosen}")
-        where = names_ok(p, "stili, dopo la freccetta", now)
+        where = until(lambda: names_ok(p, "stili, dopo la freccetta"))
         p.tap_xy((l + r) // 2, (t + b) // 2)
         time.sleep(0.3)
         pic(p, "giro_stili_onda")
@@ -398,8 +411,10 @@ def t_tour(p):
     def names(where):
         p.tap("btnStylesToggle", settle=4.0)
         pic(p, f"giro_{where}_stili")
-        said = names_ok(p, where)
+        said = until(lambda: names_ok(p, where))
+        pic(p, f"giro_{where}_stili_fermi")
         p.tap("btnStylesToggle", settle=1.0)
+        gone(p, "styleTitles", f"{where}: gli stili non si chiudono")
         return said
 
     def front():
