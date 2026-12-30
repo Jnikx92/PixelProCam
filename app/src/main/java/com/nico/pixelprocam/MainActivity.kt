@@ -6565,7 +6565,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         fadeTo(b.settingsHandle, !quiet && !manual && !isStylesPanelVisible && activeCountdown == null)
         b.settingsHandle.contentDescription = if (isSettingsPanelVisible) "Chiudi le impostazioni" else "Apri le impostazioni"
         fadeTo(b.manualTools, !quiet && manual)
-        fadeTo(b.badges, !quiet && !isMorePageVisible)
+        // Dove le targhette stanno sull'immagine, con gli stili aperti finirebbero a cavallo del vetro e addosso al nome dello stile
+        val onGlass = isStylesPanelVisible && stage?.badgeOver(isWide16x9ViewfinderActive()) == true
+        fadeTo(b.badges, !quiet && !isMorePageVisible && !onGlass)
         fadeTo(b.btnOneHandZoom, oneHandZoomEnabled && !(isQuickVideoRecording && !isQuickVideoLocked))
         b.btnQuickShareToggle.on = isShareDockVisible
         b.btnGallery.isEnabled = !quiet

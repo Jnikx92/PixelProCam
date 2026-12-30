@@ -1,6 +1,6 @@
-## Novità v6.20 (`versionCode = 134`)
+## Novità v6.21 (`versionCode = 135`)
 
-Prima versione pubblicata con la schermata nuova: riunisce le prove dalla 6.17 alla 6.20.
+Prima versione pubblicata con la schermata nuova: riunisce le prove dalla 6.17 alla 6.21.
 
 - **Schermata "punta e scatta"** (`StageGeometry`, `ControlViews`): Material 3 Expressive con un tocco di vetro. In basso, a portata di pollice, galleria, Condividi, scatto, Zoom+ e cambio di fotocamera, poi Stili, Foto/Video e impostazioni. Passando da 4:3 a 16:9 o ai video l'immagine cresce verso l'alto e i tasti restano dove sono, dietro e davanti.
 - **Stili** (`LiquidGlass`): vetri che scorrono davanti al mirino con lo stile già applicato dal vivo. Si applicano solo toccandoli; il nome scelto sta sempre in mezzo, e nei video e in 16:9 la riga sta dentro il vetro senza toccarne il bordo.

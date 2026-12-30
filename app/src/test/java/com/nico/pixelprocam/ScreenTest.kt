@@ -141,6 +141,18 @@ class ScreenTest {
         assertEquals("Pixel 11 Pro XL: quanto salgono", 22f, pixel.slotY - pixel.namesY(1f), 0.5f)
     }
 
+    /** Con gli stili aperti si nascondono le targhette che finirebbero sul vetro (Flash, Timer, 50 MP...), e solo quelle. */
+    @Test
+    fun `le targhette sull'immagine si riconoscono, quelle sopra restano`() {
+        for (s in screens) {
+            val g = stage(s)
+            assertTrue("in 16:9 stanno sull'immagine", g.badgeOver(true))
+            assertEquals("in 4:3 solo se in alto manca il posto", g.badgeTop(0f) >= g.photo[1], g.badgeOver(false))
+            if (!g.badgeOver(false)) assertTrue("sopra l'immagine non la toccano", g.badgeTop(0f) + g.badge <= g.photo[1])
+        }
+        assertFalse("sul Pixel 11 Pro XL in 4:3 stanno sopra", stage(screens[1]).badgeOver(false))
+    }
+
     /**
      * La pagina Altro: ci sta tutta senza scorrere, con la riga Diagnostica dell'app di prova e senza, come nella versione finale.
      * In 16:9 e nei video il vetro arriva in cima allo schermo, ma le scritte cominciano sotto il foro della fotocamera.

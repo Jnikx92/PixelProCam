@@ -28,7 +28,7 @@ sed -i -E '/^(hw\.lcd\.|hw\.ramSize|hw\.cpu\.ncore|hw\.camera|hw\.keyboard|vm\.h
   echo "hw.ramSize=3584"; echo "hw.cpu.ncore=$(nproc)"; echo "disk.dataPartition.size=4G"
   echo "hw.camera.back=$CAM"; echo "hw.camera.front=emulated"; echo "hw.keyboard=yes"; echo "vm.heapSize=512"
 } >> "$INI"
-nohup "$ANDROID_HOME/emulator/emulator" -avd tel -no-window -no-snapshot -no-boot-anim -gpu swiftshader_indirect \
+nohup "$ANDROID_HOME/emulator/emulator" -avd tel -no-window -no-snapshot -no-boot-anim -gpu "${EMU_GPU:-swiftshader_indirect}" \
   -camera-back "$CAM" -camera-front emulated -memory 3584 -no-metrics ${EMU_EXTRA:-} > "${RUNNER_TEMP:-/tmp}/emulatore.log" 2>&1 &
 EMU=$!
 for _ in $(seq 1 200); do

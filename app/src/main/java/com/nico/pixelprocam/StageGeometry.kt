@@ -119,6 +119,9 @@ class StageGeometry(
         return still + (high - still) * tall
     }
 
+    /** Vero se le targhette stanno sull'immagine, e non sopra: sempre in 16:9 e nei video, in 4:3 solo dove in alto non c'è posto. */
+    fun badgeOver(tall: Boolean): Boolean = badgeTop(if (tall) 1f else 0f) >= (if (tall) wide[1] else photo[1])
+
     companion object {
         /** Con gli stili aperti: quanto si alza la barra dello zoom, e quanto il vetro sta dentro l'immagine. */
         const val LIFT = 10f

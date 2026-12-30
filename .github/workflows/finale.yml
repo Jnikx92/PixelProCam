@@ -56,6 +56,8 @@ jobs:
         env:
           SCHERMO_L: 784
           SCHERMO_A: 1744
+          # Da Android 16 il disegnatore solito del telefono emulato si chiude da solo quando si applica uno stile
+          EMU_GPU: ${{ (matrix.android == '36' || matrix.android == '37.2') && 'swangle_indirect' || 'swiftshader_indirect' }}
       - name: Prove
         env:
           MESSAGGIO: ${{ github.event.head_commit.message }}

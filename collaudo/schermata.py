@@ -382,6 +382,32 @@ def t_tour(p):
             raise Fail(f"foto prima di alzare il dito {len(early)}, dopo {len(got)}, video {len(set(p.media('video')) - set(videos))}")
     step("scatto tenuto premuto", held)
 
+    def badges():
+        """In 16:9 le targhette stanno sull'immagine: aprendo gli stili se ne vanno, chiudendoli tornano; toccandole si spengono."""
+        name = "Timer 3 s: tocca per spegnere"
+
+        def shown(want, when):
+            def look():
+                if bool(by_desc(p, name)) != want:
+                    raise Fail(f"{when} la targhetta del timer {'manca' if want else 'si vede ancora'}")
+            until(look)
+        if not panel(p):
+            tap(gear)
+        fits(p, "targhette")
+        tap(node("Timer: 3", p.dump()))
+        shut("targhette")
+        shown(True, "chiuse le impostazioni")
+        pic(p, "giro_targhetta")
+        p.tap("btnStylesToggle", settle=3.0)
+        shown(False, "con gli stili aperti")
+        pic(p, "giro_targhetta_stili")
+        p.tap("btnStylesToggle", settle=1.5)
+        gone(p, "styleTitles", "targhette: gli stili non si chiudono")
+        shown(True, "chiusi gli stili")
+        tap(by_desc(p, name))
+        shown(False, "dopo averla toccata")
+    step("targhette", badges)
+
     def styles():
         p.tap("btnStylesToggle", settle=4.0)
         now = p.dump()
