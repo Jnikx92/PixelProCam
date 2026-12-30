@@ -37,7 +37,15 @@ class ZoomCompositor(
         /** Lato massimo dei fotogrammi in memoria video: di più, sullo schermo di un telefono, non si vedrebbe. */
         private const val MAX_SIDE = 1600
         private const val THUMB_W = 144
-        private const val COMPARE_TIMEOUT_NS = 90_000_000L
+        // Un confronto che tarda non deve fermare il mirino: più di così non si aspetta
+        private const val COMPARE_TIMEOUT_NS = 45_000_000L
+        // Telefono in movimento, in schermi al secondo: da qui in su la mano copre ogni cambio di lente, e raccordarlo farebbe
+        // solo restare indietro l'immagine. Per tornare alla calma bisogna rallentare di più, e per un po'
+        private const val RUSH_ON = 1.0
+        private const val RUSH_OFF = 0.6
+        private const val RUSH_CALM_NS = 140_000_000L
+        // Una dissolvenza già cominciata si porta a termine: ricominciandola a ogni fotogramma l'immagine vecchia non se ne va mai
+        private const val FADE_BUSY = 0.10f
         // Dopo l'ultimo cambio di zoom si continua a guardare per un po': la lente nuova può arrivare in ritardo
         private const val WATCH_NS = 700_000_000L
         private const val CROSSING_NS = 600_000_000L
@@ -265,6 +273,9 @@ class ZoomCompositor(
         /** Dove si trova uno stesso punto della scena, in campi a 1x. Conta solo la differenza tra due fotogrammi. */
         var x = 0.0
         var y = 0.0
+        /** La parte di [x] e [y] dovuta al cambio di lente e non alla mano: solo questa si raccorda. */
+        var lensX = 0.0
+        var lensY = 0.0
         /** Luminosità di rosso, verde e blu (ln). Anche qui conta solo la differenza. */
         val tone = DoubleArray(3)
         /** Cambia ogni volta che cambia la lente o il modo di riprendere. */
@@ -279,6 +290,8 @@ class ZoomCompositor(
             shift = other.shift
             x = other.x
             y = other.y
+            lensX = other.lensX
+            lensY = other.lensY
             other.tone.copyInto(tone)
             view = other.view
             label = other.label
@@ -413,6 +426,12 @@ class ZoomCompositor(
     /** Movimenti del telefono, per la miniatura. */
     val motion = MotionTrack()
     private val moved = DoubleArray(2)
+    private var rushing = false
+    private var calmSinceNs = 0L
+    // Senza sensore la corsa si riconosce dalle immagini: fino a quando si crede che la mano si muova
+    private var handUntilNs = 0L
+    /** Il telefono si sta muovendo in fretta: i fotogrammi vanno dritti sullo schermo. */
+    val inRush: Boolean get() = rushing
     // Quanto sensore e immagini vanno d'accordo: se si contraddicono il sensore non si usa
     private var motionTrust = 0.0
     private var lastAnchorNs = 0L
@@ -497,6 +516,9 @@ class ZoomCompositor(
         crossingUntil = 0L
         usualMove = 0.01
         bridge.clear()
+        rushing = false
+        model.rushing = false
+        handUntilNs = 0L
         drawnSignature = 0
     }
 
@@ -614,6 +636,7 @@ class ZoomCompositor(
      */
     fun prepare(nowNs: Long): Boolean {
         if (slots.isEmpty()) return false
+        feelRush(nowNs)
         place(nowNs)
         settle(nowNs)
 
@@ -636,10 +659,16 @@ class ZoomCompositor(
         slot ?: return false
 
         val before = look.slot
-        if (before != null && before !== slot && plan.known) {
+        if (rushing) bridge.clear()
+        else if (before != null && before !== slot && slot.view == before.view) bridge.carry(slot.x - before.x, slot.y - before.y)
+        if (before != null && before !== slot && plan.known && !rushing) {
             val span = exp(plan.frameLog - plan.shownLog)
             val free = bridge.oldAlpha < 0.02f
             when {
+                slot.view != before.view && bridge.oldValid && bridge.oldAlpha > FADE_BUSY -> {
+                    bridge.retarget(slot.lensX - before.lensX, slot.lensY - before.lensY)
+                    bridge.carry(slot.x - before.x - slot.lensX + before.lensX, slot.y - before.y - slot.lensY + before.lensY)
+                }
                 slot.view != before.view -> crossTo(
                     slot, nowNs,
                     // Se le due immagini non combaciano, sovrapposte a lungo si vedrebbero doppie
@@ -664,6 +693,24 @@ class ZoomCompositor(
         for (v in look.nowGain) sum = sum * 31 + v.toRawBits()
         signature = sum
         return signature != drawnSignature
+    }
+
+    /** Capisce se il telefono si muove in fretta: dal sensore, o dalle immagini se il sensore non c'è. */
+    private fun feelRush(nowNs: Long) {
+        val v = motion.speed(nowNs) * exp(plan.shownZoom)
+        val hand = nowNs < handUntilNs
+        val fast = if (v.isNaN()) hand else v > RUSH_ON || (hand && v > RUSH_OFF)
+        when {
+            fast -> {
+                rushing = true
+                calmSinceNs = 0L
+            }
+            !rushing -> Unit
+            !v.isNaN() && v > RUSH_OFF -> calmSinceNs = 0L
+            calmSinceNs == 0L -> calmSinceNs = nowNs
+            nowNs - calmSinceNs > RUSH_CALM_NS -> rushing = false
+        }
+        model.rushing = rushing
     }
 
     /** L'immagine preparata è andata sullo schermo. */
@@ -808,6 +855,9 @@ class ZoomCompositor(
             s.known = true
             s.lens?.let { if (declared.size < 8) declared.add(it) }
         }
+        val rush = rushing && !guesses
+        // In corsa non si confronta e non si aspetta: il fotogramma che lo stava facendo si mostra come gli altri, qui sotto
+        if (rush && comparison?.aside == false) comparison = null
         comparison?.let {
             val late = nowNs - it.askedNs > COMPARE_TIMEOUT_NS
             if (it.aside) {
@@ -848,30 +898,29 @@ class ZoomCompositor(
             if (zoneOf(fresh.zoom) != zoneOf(old.zoom)) crossingUntil = fresh.ts + CROSSING_NS
             // Con una lente sola, e lo stesso zoom di prima, non c'è niente da scoprire
             val certain = model.lensStarts.isEmpty() && !otherLens && abs(fresh.zoom - old.zoom) <= SCALE_NOISE
-            if (fresh.ts >= watchUntil || certain || !model.isFed()) {
+            val rest = resting(nowNs)
+            if (fresh.ts >= watchUntil || certain || rush || rest || !model.isFed()) {
                 fresh.follow(old)
                 // A zoom fermo il mirino deve finire esattamente sull'immagine della fotocamera, comunque sia andata la corsa
                 model.onMeasured(fresh.zoom, fresh.shift)
                 // Passaggio tra due lenti che il telefono ha raccordato da sé: non si è visto, ma ormai è avvenuto
-                if (fresh.ts > crossingUntil && declared.size < 2) fresh.label = labelFor(fresh)
+                if (rush || rest || (fresh.ts > crossingUntil && declared.size < 2)) fresh.label = labelFor(fresh)
                 fresh.placed = true
+                if (motionTrust > -0.5 && motion.moved(old.ts, fresh.ts, moved)) {
+                    fresh.x += moved[0]
+                    fresh.y += moved[1]
+                }
                 if (keepsWide) {
-                    if (motionTrust > -0.5 && motion.moved(old.ts, fresh.ts, moved)) {
-                        fresh.x += moved[0]
-                        fresh.y += moved[1]
-                    }
                     keep(fresh, moving = false)
                     if (showsMiniature && comparison == null) lookAround(fresh, old, nowNs)
                 }
                 continue
             }
             // Più fotogrammi di quanti se ne riesca a confrontare: si guarda il più recente
-            val rest = resting(nowNs)
-            if (waiting > (if (rest) 1 else 2) && fresh !== look.slot) {
+            if (waiting > 2 && fresh !== look.slot) {
                 fresh.filled = false
                 continue
             }
-            if (rest) return
             comparison = Comparison(fresh, old, nowNs, fresh.ts < crossingUntil)
             return
         }
@@ -1019,7 +1068,7 @@ class ZoomCompositor(
             else if (m != null && m.light && old == null) mini.relight(c.index, toneOfWide(fresh, m))
             return
         }
-        val turned = keepsWide && motion.moved(old.ts, fresh.ts, moved)
+        val turned = motion.moved(old.ts, fresh.ts, moved)
         fresh.follow(old)
         fresh.placed = true
         compared++
@@ -1036,10 +1085,18 @@ class ZoomCompositor(
             if (abs(step) < SCALE_NOISE) step = 0.0
             var moveX = m.shiftX * unit
             var moveY = m.shiftY * unit
-            val move = max(abs(m.shiftX), abs(m.shiftY)).toDouble()
+            // Il movimento della mano non è un cambio di lente: si toglie, se il sensore è stato d'accordo con le immagini
+            val known = turned && motionTrust > 0.2
+            val handX = if (known) moved[0] else 0.0
+            val handY = if (known) moved[1] else 0.0
+            val move = max(abs(moveX - handX), abs(moveY - handY)) * exp(c.windowLog)
             val ratio = lightStep(m, c)
             val tone = ratio.maxOf { abs(it) }
-            changed = changed || abs(step) > SCALE_JUMP || move > max(MOVE_JUMP, usualMove * 4) ||
+            val far = move > max(MOVE_JUMP, usualMove * 4)
+            // Senza sensore, uno spostamento e nient'altro è la mano: cambiando lente cambiano anche scala o luce
+            val slid = far && !known && !otherLens && !c.crossing && abs(step) < SCALE_JUMP && tone < TONE_JUMP * 2
+            if (slid) handUntilNs = placedAtNs + 200_000_000L
+            changed = changed || abs(step) > SCALE_JUMP || (far && !slid) ||
                 (c.crossing && (abs(step) > SCALE_JUMP_CROSSING || move > max(MOVE_JUMP_CROSSING, usualMove * 3) || tone > TONE_JUMP))
             var guessed = changed && !m.whole
             if (guessed) {
@@ -1059,6 +1116,10 @@ class ZoomCompositor(
             fresh.shift = old.shift + step
             fresh.x = old.x + moveX
             fresh.y = old.y + moveY
+            if (changed) {
+                fresh.lensX = old.lensX + moveX - handX
+                fresh.lensY = old.lensY + moveY - handY
+            }
             fresh.seen = true
             fresh.doubtful = guessed
             for (k in 0..2) fresh.tone[k] = old.tone[k] + ratio[k]
@@ -1066,7 +1127,7 @@ class ZoomCompositor(
             if (changed) {
                 enter(fresh)
                 lensAligned++
-                if (old.label != fresh.label && m.whole) memory.learn(old.label, fresh.label, moveX, moveY, System.nanoTime())
+                if (old.label != fresh.label && m.whole) memory.learn(old.label, fresh.label, moveX - handX, moveY - handY, System.nanoTime())
                 onCrossing(
                     "%.1fx scala %+.1f%% spostata %+.0f%% %+.0f%% luce %+.0f%% (%.2f)".format(
                         java.util.Locale.US, exp(fresh.zoom), (exp(step) - 1) * 100, moveX * exp(c.windowLog) * 100,
@@ -1104,6 +1165,8 @@ class ZoomCompositor(
                 if (from != fresh.label) memory.expected(from, fresh.label, System.nanoTime())?.let {
                     fresh.x += it[0]
                     fresh.y += it[1]
+                    fresh.lensX += it[0]
+                    fresh.lensY += it[1]
                 }
                 onCrossing("%.1fx non confrontabile".format(java.util.Locale.US, exp(fresh.zoom)))
             }
@@ -1325,10 +1388,16 @@ class ZoomCompositor(
         if (apart) bridge.begin(
             nowNs, 0.0, 0.0, 0.0, 0.0, FloatArray(3) { k -> exp(before.tone[k] - slot.tone[k]).toFloat() }, look.shownLog,
             LensBridge.FADE_DOUBTFUL_S
-        ) else bridge.begin(
-            nowNs, look.x, look.y, slot.x - before.x, slot.y - before.y,
-            FloatArray(3) { k -> exp(before.tone[k] - slot.tone[k]).toFloat() }, look.shownLog, seconds
-        )
+        ) else {
+            // Si raccorda solo ciò che ha spostato la lente; quello che ha fatto la mano si deve vedere subito
+            val lensX = slot.lensX - before.lensX
+            val lensY = slot.lensY - before.lensY
+            bridge.begin(
+                nowNs, look.x, look.y, lensX, lensY,
+                FloatArray(3) { k -> exp(before.tone[k] - slot.tone[k]).toFloat() }, look.shownLog, seconds
+            )
+            bridge.carry(slot.x - before.x - lensX, slot.y - before.y - lensY)
+        }
     }
 
     private fun compose(l: Look, slot: Slot, shown: Double, frameLog: Double, x: Double, y: Double) {
@@ -1352,8 +1421,8 @@ class ZoomCompositor(
         }
         val oldZoom = exp(b.oldZoomLog)
         val span = exp(b.oldZoomLog - shown)
-        l.oldMap[0] = (0.5 + (x - b.oldX) * oldZoom).toFloat()
-        l.oldMap[1] = (0.5 + (y - b.oldY) * oldZoom).toFloat()
+        l.oldMap[0] = (0.5 + (x - b.oldX - b.carryX) * oldZoom).toFloat()
+        l.oldMap[1] = (0.5 + (y - b.oldY - b.carryY) * oldZoom).toFloat()
         l.oldMap[2] = span.toFloat()
         l.blend[0] = b.oldAlpha
         // Bordi sfumati solo dove una delle due immagini finisce dentro lo schermo

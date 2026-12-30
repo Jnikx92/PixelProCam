@@ -84,6 +84,8 @@ class ZoomSyncModel {
         private const val FIT_TOLERANCE = 0.0015
         private const val FREE_UPSCALE = 0.25       // fino a 1,28x la perdita di dettaglio non si nota
         private const val UPSCALE_COST_MS = 230.0   // quanto può essere più vecchio un fotogramma per ogni 2,7x in meno
+        // Con il telefono in movimento un'immagine vecchia è un'immagine ferma: conta solo la più recente
+        private const val UPSCALE_COST_RUSH_MS = 12.0
 
         // Dal comando all'immagine più ampia pronta da mostrare: stessa lente, oppure lente da accendere
         private const val DEFAULT_WIDE_NS = 170_000_000.0
@@ -156,6 +158,9 @@ class ZoomSyncModel {
      * superarlo; con 0 gli sta attaccata.
      */
     @Volatile var glide = 0.0
+
+    /** Il telefono si sta muovendo in fretta: meglio un'immagine morbida e nuova di una nitida e vecchia. */
+    @Volatile var rushing = false
 
     /** Un dito è appoggiato sui comandi dello zoom: può partire da un momento all'altro, in un verso o nell'altro. */
     @Volatile var held = false
@@ -517,7 +522,7 @@ class ZoomSyncModel {
                 continue
             }
             val age = (ts[newest] - ts[i]) / 1e6
-            val cost = age + UPSCALE_COST_MS * max(0.0, shown - v - FREE_UPSCALE)
+            val cost = age + (if (rushing) UPSCALE_COST_RUSH_MS else UPSCALE_COST_MS) * max(0.0, shown - v - FREE_UPSCALE)
             if (cost < cheapest) {
                 cheapest = cost
                 pick = i

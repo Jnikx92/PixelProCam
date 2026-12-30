@@ -57,6 +57,11 @@ class LensBridge {
         private set
     var oldZoomLog = 0.0
         private set
+    /** Di quanto la scena si è spostata da quando la vecchia immagine è congelata: la si disegna spostata insieme a lei. */
+    var carryX = 0.0
+        private set
+    var carryY = 0.0
+        private set
     val oldGain = floatArrayOf(1f, 1f, 1f)
 
     val active: Boolean get() = oldValid || moving
@@ -99,6 +104,8 @@ class LensBridge {
         }
         oldX = offsetX
         oldY = offsetY
+        carryX = 0.0
+        carryY = 0.0
         oldZoomLog = shownLog
         oldAlpha = 1f
         oldValid = true
@@ -110,6 +117,21 @@ class LensBridge {
         gainClock = 0.0
         age = 0.0
         lastNs = nowNs
+    }
+
+    /** La mano ha spostato la scena di tanto: la vecchia immagine che si dissolve le va dietro, o si vedrebbe doppio. */
+    fun carry(dx: Double, dy: Double) {
+        if (!oldValid) return
+        carryX += dx
+        carryY += dy
+    }
+
+    /** Un altro cambio di vista a dissolvenza in corso: si prosegue quella, senza ricominciare da un'immagine già vecchia. */
+    fun retarget(dx: Double, dy: Double) {
+        offsetX += dx
+        offsetY += dy
+        oldX += dx
+        oldY += dy
     }
 
     /**
@@ -209,7 +231,7 @@ class LensBridge {
         // Il bordo della vecchia immagine è sfumato: conta il doppio di quanto si è ritirata
         val gone = max(0.0, exp(-shownLog) - exp(-oldZoomLog))
         val fresh = ((STILL_VALID_S - age) / 0.25).coerceIn(0.0, 1.0)
-        return max(slack, min(abs(offset), max(0.0, abs(old) - gone)) * fresh)
+        return max(slack, min(abs(offset), max(0.0, abs(old) - gone - max(abs(carryX), abs(carryY)))) * fresh)
     }
 
     fun clear() {
@@ -221,6 +243,8 @@ class LensBridge {
         visibleY = 0.0
         roomX = 0.0
         roomY = 0.0
+        carryX = 0.0
+        carryY = 0.0
         oldValid = false
         oldAlpha = 0f
         fade = 1.0

@@ -353,9 +353,10 @@ class ZoomMiniature {
 class MotionTrack {
 
     private companion object {
-        // Quasi cinque secondi: durante uno scatto lungo il mirino può restare fermo anche tre
-        private const val SIZE = 256
+        // Cinque secondi a cento letture al secondo: durante uno scatto lungo il mirino può restare fermo anche tre
+        private const val SIZE = 512
         private const val STALE_NS = 160_000_000L
+        private const val SPEED_NS = 45_000_000L
     }
 
     private val times = LongArray(SIZE)
@@ -404,24 +405,33 @@ class MotionTrack {
     }
 
     private fun at(timeNs: Long): FloatArray? {
-        var best = -1
-        var gap = STALE_NS
-        for (k in max(0, count - SIZE) until count) {
-            val g = abs(times[k % SIZE] - timeNs)
-            if (g < gap) {
-                gap = g
-                best = k
-            }
-        }
-        if (best < 0) return null
+        val oldest = max(0, count - SIZE)
+        // Quasi sempre si chiede un istante di poco fa: si cerca dalla fine
+        var a = count - 1
+        while (a > oldest && times[a % SIZE] > timeNs) a--
+        if (a < 0 || (abs(times[a % SIZE] - timeNs) > STALE_NS && (a + 1 >= count || times[(a + 1) % SIZE] - timeNs > STALE_NS))) return null
         // Tra due letture si procede a velocità costante
-        val a = if (times[best % SIZE] <= timeNs || best == max(0, count - SIZE)) best else best - 1
         if (a + 1 >= count) return turns[a % SIZE]
         val span = (times[(a + 1) % SIZE] - times[a % SIZE]).toFloat()
         val f = ((timeNs - times[a % SIZE]) / max(1f, span)).coerceIn(0f, 1f)
         val p = turns[a % SIZE]
         val q = turns[(a + 1) % SIZE]
         return FloatArray(9) { p[it] + (q[it] - p[it]) * f }
+    }
+
+    private val step = DoubleArray(2)
+
+    /** Quanto corre la scena nel fotogramma adesso, in campi a 1x al secondo. NaN = il sensore non c'è o tace. */
+    @Synchronized
+    fun speed(nowNs: Long): Double {
+        if (count < 2) return Double.NaN
+        val last = times[(count - 1) % SIZE]
+        if (nowNs - last > STALE_NS) return Double.NaN
+        var k = count - 1
+        while (k > max(0, count - SIZE) && last - times[k % SIZE] < SPEED_NS) k--
+        val span = last - times[k % SIZE]
+        if (span < 4_000_000L || span > STALE_NS * 2 || !moved(times[k % SIZE], last, step)) return Double.NaN
+        return kotlin.math.hypot(step[0], step[1]) / (span / 1e9)
     }
 
     /** Di quanto si è spostata la scena nel fotogramma tra due istanti, in campi a 1x. Zero se non si sa. */
