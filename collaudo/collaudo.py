@@ -2056,7 +2056,8 @@ def main():
     if only and "avvio" not in only:
         p.grant()  # di solito li concede il gruppo "avvio"
     for name, group, fn in TESTS:
-        chosen = not only or group in only or any(x[0] == "~" and re.search(x[1:], name, re.I) for x in only)
+        # Il giro unico ripete in breve le altre prove: si fa solo chiedendolo
+        chosen = (not only and group != "giro") or group in only or any(x[0] == "~" and re.search(x[1:], name, re.I) for x in only)
         if not chosen or group in skip or (group == "monkey" and a.monkey <= 0):
             continue
         if a.nome and not re.search(a.nome, name, re.I):
