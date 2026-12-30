@@ -645,6 +645,79 @@ def t_styles(p):
     return f"mirino {seen:.1f}, foto {grey:.1f} (0 = grigio); {fmt(i)}"
 
 
+@test("Nomi degli stili: la riga scorre col dito, in 4:3, in 16:9 e nei video", "schermata")
+def t_names(p):
+    """Un movimento per volta, con calma: così conta ciò che fa l'app e non quanto è lento il telefono emulato."""
+    fresh(p)
+    said = []
+
+    def names():
+        return {n.desc[6:]: n for n in p.dump() if n.desc.startswith("Stile ") and n.w > 8}
+
+    def pull(row, px, steps=8):
+        x = row.cx + px // 2
+        p.sh(f"input motionevent DOWN {x} {row.cy}")
+        for k in range(1, steps + 1):
+            p.sh(f"input motionevent MOVE {x - px * k // steps} {row.cy}")
+            time.sleep(0.12)
+        time.sleep(0.4)
+        p.sh(f"input motionevent UP {x - px} {row.cy}")
+        time.sleep(1.2)
+
+    def check(where):
+        p.tap("btnStylesToggle", settle=2.0)
+        until(lambda: names_ok(p, where))
+        row, before = p.find("styleScroll"), names()
+        first = next(n for n in before.values() if n.selected)
+        pull(row, int(170 * p.dens))
+        after = names()
+        both = [k for k in before if k in after and before[k].w > int(50 * p.dens) and after[k].w > int(50 * p.dens)]
+        moved = max((before[k].cx - after[k].cx for k in both), default=None)
+        pic(p, f"nomi_{where}_tirati".replace(":", "_"))
+        for _ in range(12):
+            now = names()
+            if "Minimal" in now and now["Minimal"].w > int(40 * p.dens):
+                break
+            pull(row, int(200 * p.dens))
+        else:
+            raise Fail(f"{where}: tirando la riga non si arriva all'ultimo stile; si vedono {', '.join(names())}, spostamento {moved}")
+        n = names()["Minimal"]
+        p.tap_xy(n.cx, n.cy)
+        time.sleep(1.5)
+        until(lambda: names_ok(p, where + ", ultimo stile"))
+        mine = [k for k, n in names().items() if n.selected]
+        pic(p, f"nomi_{where}_ultimo".replace(":", "_"))
+        if mine != ["Minimal"]:
+            raise Fail(f"{where}: toccando l'ultimo nome è scelto {mine}")
+        said.append(f"{where}: da {first.desc[6:]}, tirata di {int(170 * p.dens)} si sposta di {moved}")
+        for _ in range(12):
+            now = names()
+            if "Originale" in now and now["Originale"].w > int(40 * p.dens):
+                break
+            pull(row, -int(200 * p.dens))
+        else:
+            raise Fail(f"{where}: tirando la riga non si torna al primo stile; si vedono {', '.join(names())}")
+        n = names()["Originale"]
+        p.tap_xy(n.cx, n.cy)
+        time.sleep(1.5)
+        until(lambda: names_ok(p, where + ", primo stile"))
+        p.tap("btnStylesToggle", settle=1.5)
+        gone(p, "styleTitles", f"{where}: gli stili non si chiudono")
+
+    check("4:3")
+    setting(p, "Formato: 16:9")
+    time.sleep(2)
+    check("16:9")
+    setting(p, "Formato: 4:3")
+    time.sleep(1.5)
+    go(p, "Video")
+    time.sleep(1.5)
+    check("video")
+    p.tap("btnSwitchCamera", settle=3.0)
+    check("video davanti")
+    return "; ".join(said)
+
+
 @test("Video: stile nel filmato, notturno, tasti fermi", "schermata")
 def t_video(p):
     fresh(p)
