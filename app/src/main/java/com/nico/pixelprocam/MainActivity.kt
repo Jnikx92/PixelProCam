@@ -51,7 +51,9 @@ import android.os.Bundle
 import android.os.CountDownTimer
 import android.os.Environment
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
+import android.os.Process
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.Settings
@@ -530,6 +532,19 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var zoomStabOffsetPxX: Float = 0f
     private var zoomStabOffsetPxY: Float = 0f
     private var isSensorHighRate: Boolean = false
+    private var motionThread: HandlerThread? = null
+    /** I mirini che vogliono sapere come si muove il telefono. */
+    @Volatile private var motionTracks: List<MotionTrack> = emptyList()
+    private val motionFeed = object : SensorEventListener {
+        private val turn = FloatArray(9)
+
+        override fun onSensorChanged(event: SensorEvent) {
+            SensorManager.getRotationMatrixFromVector(turn, event.values)
+            for (track in motionTracks) track.add(event.timestamp, turn)
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+    }
     private var hasValidOrientationMatrix: Boolean = false
     private val lastWorldLook = FloatArray(3) { if (it == 2) -1f else 0f }
     private val lastWorldRight = FloatArray(3) { if (it == 0) 1f else 0f }
@@ -1261,6 +1276,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         cameraWasStopped = false
         needsRebindOnResume = false
         registerOrientationSensor(highRate = isZoomMinimapVisible)
+        startMotionFeed()
         verifyOrRefreshLastSavedMedia()
         syncStage(animate = false)
         refreshScreen()
@@ -1408,6 +1424,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         orientationListener?.disable()
         sensorManager?.unregisterListener(this)
         isSensorHighRate = false
+        stopMotionFeed()
         super.onPause()
     }
 
@@ -1542,6 +1559,30 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
+    /**
+     * Movimenti del telefono per il mirino, cento volte al secondo: servono a sapere quando si muove in fretta, e allora le
+     * immagini vanno dritte sullo schermo. Arrivano su un thread loro: la schermata, anche occupata, non li ritarda.
+     */
+    private fun startMotionFeed() {
+        val sensors = sensorManager ?: return
+        if (motionThread != null) return
+        // Senza bussola: vicino al metallo e alle calamite quella dà scatti che non sono movimenti
+        val sensor = sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR) ?: rotationVectorSensor ?: return
+        val thread = HandlerThread("GcamPro-Movimento", Process.THREAD_PRIORITY_DISPLAY).apply { start() }
+        motionThread = thread
+        try {
+            sensors.registerListener(motionFeed, sensor, 10_000, Handler(thread.looper))
+        } catch (_: Exception) {
+            stopMotionFeed()
+        }
+    }
+
+    private fun stopMotionFeed() {
+        sensorManager?.unregisterListener(motionFeed)
+        motionThread?.quitSafely()
+        motionThread = null
+    }
+
     private fun registerOrientationSensor(highRate: Boolean) {
         val mgr = sensorManager ?: return
         val sensor = rotationVectorSensor ?: accelerometer ?: return
@@ -1553,8 +1594,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     // Livella elettronica + tracciamento 3D giroscopico per Mirino Zoom PiP >= 15x
     override fun onSensorChanged(event: SensorEvent) {
-        val follower = zoomFollower?.takeIf { it.keepsWide }
-        val trackZoomMap = !isFrontCamera && (isZoomMinimapVisible || desiredZoomRatio >= 3.5f || follower != null)
+        val trackZoomMap = !isFrontCamera && (isZoomMinimapVisible || desiredZoomRatio >= 3.5f)
         if (!gridMode.showLevel && !trackZoomMap) return
 
         val gx: Float
@@ -1563,7 +1603,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         when (event.sensor.type) {
             Sensor.TYPE_ROTATION_VECTOR -> {
                 SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
-                follower?.motion?.add(event.timestamp, rotationMatrix)
                 gx = rotationMatrix[6]
                 gy = rotationMatrix[7]
 
@@ -4582,7 +4621,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         follower.model.topLog = if (viewfinderMagnifies()) ln(cameraZoomLimit().toDouble()) else Double.POSITIVE_INFINITY
         follower.keepsWide = !isFrontCamera && !secondCameraMiniature && getEffectiveMaxDisplayZoom() >= 15f
         follower.zoomUnit = if (isBoundDirectlyToPhysicalSensor) directSensorOpticalFactor.coerceAtLeast(0.1f) else 1f
-        if (follower.keepsWide) tuneMotionTrack(follower)
+        tuneMotionTrack(follower)
         val stored = if (photo) lensMemory.ifEmpty { LensMemory.measuredOn(Build.MODEL) } else lensMemoryVideo
         if (stored.isNotEmpty() && follower.lensMemory.save().isEmpty()) {
             follower.lensMemory.restore(stored)
@@ -4596,11 +4635,21 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             val manager = getSystemService(Context.CAMERA_SERVICE) as CameraManager
             val chars = manager.getCameraCharacteristics(activeBoundCameraId ?: return)
             val size = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE) ?: return
-            val focal = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull()?.takeIf { it > 0f } ?: return
+            val side = max(size.width, size.height)
+            // Se le lenti sono più d'una conta quella di 1x: la grandangolare di un telefono inquadra circa 1,4 volte la distanza
+            val focal = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.filter { it > 0f }
+                ?.minByOrNull { abs(ln(side / it / 1.4f)) } ?: return
             val wide = isVideoMode || photoAspectRatio == PhotoAspectRatio.RATIO_16_9
-            val long = max(size.width, size.height) / focal
+            val long = side / focal
             val short = if (wide) long * 9f / 16f else min(size.width, size.height) / focal
-            follower.motion.setField(long, short, chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90)
+            // Quasi tutte le fotocamere usano lo stesso orologio dei sensori; per le altre si tiene conto della differenza
+            val shared = chars.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE) ==
+                CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME
+            follower.motion.setField(
+                long, short, chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90, isFrontCamera,
+                if (shared) 0L else SystemClock.elapsedRealtimeNanos() - System.nanoTime()
+            )
+            motionTracks = listOfNotNull(zoomSyncProcessor?.viewfinder?.motion, activeVideoGlProcessor?.viewfinder?.motion)
         } catch (_: Exception) {
             follower.motion.setField(0f, 0f, 0)
         }
