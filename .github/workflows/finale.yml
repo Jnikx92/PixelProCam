@@ -64,7 +64,7 @@ jobs:
             --schermo "$RUNNER_TEMP/schermo.jar" --out risultati --solo "${SOLO:-~Giro,icona,monkey}" --monkey 1500 --max-min 26
       - name: Registro
         if: always()
-        run: adb logcat -d -v time | grep -E "GcamPro|AndroidRuntime|FATAL|RuntimeShader|SkSL" | tail -400 > risultati/registro.txt || true
+        run: timeout 60 adb logcat -d -v time | grep -E "GcamPro|AndroidRuntime|FATAL|RuntimeShader|SkSL" | tail -400 > risultati/registro.txt || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:

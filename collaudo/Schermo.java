@@ -4,6 +4,7 @@ import android.graphics.Rect;
 import android.os.HandlerThread;
 import android.os.Looper;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
 import java.io.BufferedReader;
 import java.io.FileDescriptor;
 import java.io.FileOutputStream;
@@ -35,7 +36,8 @@ public class Schermo {
         call(ui, "connect");
         AccessibilityServiceInfo info = ui.getServiceInfo();
         info.flags |= AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
-                | AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS;
+                | AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
+                | AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
         ui.setServiceInfo(info);
 
         BufferedReader in = new BufferedReader(new InputStreamReader(System.in));
@@ -47,7 +49,7 @@ public class Schermo {
             } catch (ReflectiveOperationException ignored) {
             }
             try {
-                AccessibilityNodeInfo root = ui.getRootInActiveWindow();
+                AccessibilityNodeInfo root = front(ui);
                 if (root != null) {
                     root.refresh();
                     walk(root, 0);
@@ -60,6 +62,16 @@ public class Schermo {
         }
         call(ui, "disconnect");
         System.exit(0);
+    }
+
+    /** La finestra che si vede. Dopo i tocchi a caso Android può credere ancora attiva la tendina delle notifiche, già chiusa. */
+    private static AccessibilityNodeInfo front(UiAutomation ui) {
+        AccessibilityNodeInfo root = ui.getRootInActiveWindow();
+        if (root != null && !"com.android.systemui".contentEquals(clean(root.getPackageName()))) return root;
+        for (AccessibilityWindowInfo w : ui.getWindows()) {
+            if (w.getType() == AccessibilityWindowInfo.TYPE_APPLICATION && w.isFocused() && w.getRoot() != null) return w.getRoot();
+        }
+        return root;
     }
 
     private static void call(UiAutomation ui, String name) throws ReflectiveOperationException {

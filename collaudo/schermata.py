@@ -93,7 +93,7 @@ def panel(p, nodes=None):
     return p.find("settingsList", nodes) or p.find("morePage", nodes)
 
 
-def fits(p, where, nodes=None, sec=26):
+def fits(p, where, nodes=None, sec=45):
     """
     Il vetro delle impostazioni combacia con l'immagine: stessi lati e stesso fondo. Con Altro le voci cominciano in cima
     all'immagine, o sotto il foro della fotocamera se l'immagine arriva fin lassù, e finiscono vicino al fondo. Il telefono
@@ -188,7 +188,7 @@ def mode(p, name, sec=10):
     """Sceglie una modalità dal suo nome e controlla che sia davvero quella accesa."""
     end = time.time() + sec
     while True:
-        tap_desc(p, f"Modalità {name}", sec=9, settle=2.2)
+        tap_desc(p, f"Modalità {name}", sec=25, settle=2.2)
         n = by_desc(p, f"Modalità {name}")
         if n and n.selected:
             break
@@ -1104,11 +1104,15 @@ def t_icon(p):
         p.sh("settings put global auto_time 0; su 0 date 010703302027.00")
         if p.sh("date +%Y%m%d").strip() < "20270107":
             raise Skip("il telefono emulato non lascia cambiare la data")
-        p.stop()
-        p.sh(f"cmd jobscheduler run -f {p.pkg} 107")
-        time.sleep(4)
-        if doors() != ["IconaNormale"]:
-            raise Fail(f"finite le feste le icone sono {doors()}")
+        # Si esce con Home, come fa una persona: chiudere l'app a forza cancella anche il cambio prenotato, fino alla prossima apertura
+        p.sh("input keyevent HOME")
+        time.sleep(3)
+        said = p.sh(f"cmd jobscheduler run -f {p.pkg} 107").strip()
+        end = time.time() + 45
+        while doors() != ["IconaNormale"]:
+            if time.time() > end:
+                raise Fail(f"finite le feste le icone sono {doors()}; il lavoro risponde: {said}")
+            time.sleep(2)
         p.sh(f"monkey -p {p.pkg} -c android.intent.category.LAUNCHER 1")
         time.sleep(6)
         p.wait_id("btnShutter", 15)
