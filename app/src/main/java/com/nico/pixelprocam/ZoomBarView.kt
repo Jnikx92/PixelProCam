@@ -24,6 +24,8 @@ import kotlin.math.roundToInt
  */
 class ZoomBarView @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null) : ViewGroup(context, attrs) {
     interface Listener {
+        /** Un dito si è appoggiato sulla barra, in qualunque punto, o si è alzato. */
+        fun onFinger(down: Boolean)
         /** Dito appoggiato su un numero, prima ancora che si alzi: la fotocamera può cominciare a prepararsi. */
         fun onPress(zoom: Float)
         fun onStop(zoom: Float)
@@ -219,6 +221,7 @@ class ZoomBarView @JvmOverloads constructor(context: Context, attrs: AttributeSe
                 moved = false
                 pressed = stopAt(event.x)
                 parent?.requestDisallowInterceptTouchEvent(true)
+                listener?.onFinger(true)
                 if (pressed >= 0) listener?.onPress(scale.stops[pressed])
                 return true
             }
@@ -232,6 +235,7 @@ class ZoomBarView @JvmOverloads constructor(context: Context, attrs: AttributeSe
                 return true
             }
             MotionEvent.ACTION_UP -> {
+                listener?.onFinger(false)
                 if (moved) listener?.onDragEnd()
                 else if (pressed >= 0) listener?.onStop(scale.stops[pressed])
                 else listener?.onLetGo()
@@ -240,6 +244,7 @@ class ZoomBarView @JvmOverloads constructor(context: Context, attrs: AttributeSe
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
+                listener?.onFinger(false)
                 if (moved) listener?.onDragEnd() else listener?.onLetGo()
                 moved = false
                 pressed = -1

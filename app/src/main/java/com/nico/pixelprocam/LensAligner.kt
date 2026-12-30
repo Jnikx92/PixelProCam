@@ -61,12 +61,16 @@ class LensAligner(val windowW: Int, val windowH: Int) {
         val scaleError: Float,
         /** False se lungo una direzione la scena è sempre uguale: lì lo spostamento non si conosce, ed è lasciato a zero. */
         val whole: Boolean,
+        /** Se non è [whole]: la direzione (in pixel) lungo cui lo spostamento si è misurato. */
+        val alongX: Float,
+        val alongY: Float,
         /**
          * True se le due luminosità si possono confrontare: la posizione è nota, oppure la scena è quasi tutta di un colore
          * (un muro, il cielo, il buio) e allora non serve.
          */
         val light: Boolean,
-        /** Luminosità media rosso, verde, blu della zona in comune: finestra stretta e immagine ampia. */
+        /** Luminosità media rosso, verde, blu della zona in comune: finestra stretta e immagine ampia. Se non è [light] sono
+         * quelle della parte centrale, come se le due immagini combaciassero già: un'indicazione, non una misura. */
         val narrowRgb: FloatArray,
         val wideRgb: FloatArray
     )
@@ -97,7 +101,10 @@ class LensAligner(val windowW: Int, val windowH: Int) {
      */
     private class Pose(
         var x: Float = 0f, var y: Float = 0f, var s: Float = 0f, var score: Float = -2f, var error: Float = 1f, var seen: Int = 0
-    )
+    ) {
+        var alongX = 1f
+        var alongY = 0f
+    }
 
     /**
      * Miniature RGBA. Nell'immagine ampia alfa = 0 vuol dire "fuori da ciò che la lente vede". [far] = le due immagini
@@ -146,10 +153,13 @@ class LensAligner(val windowW: Int, val windowH: Int) {
             averages(narrowRgba, wideRgba, best, narrowRgb, wideRgb)
             true
         } else {
-            plain(narrowRgba, windowW, windowH, narrowRgb) && plain(wideRgba, canvasW, canvasH, wideRgb) && sameHue(narrowRgb, wideRgb)
+            val even = plain(narrowRgba, windowW, windowH, narrowRgb) && plain(wideRgba, canvasW, canvasH, wideRgb) && sameHue(narrowRgb, wideRgb)
+            if (!even) averages(narrowRgba, wideRgba, Pose(), narrowRgb, wideRgb)
+            even
         }
         return Match(
-            found, sx, sy, if (found) exp(best.s) else 1f, best.score, second, best.error, best.seen == 2, light, narrowRgb, wideRgb
+            found, sx, sy, if (found) exp(best.s) else 1f, best.score, second, best.error, best.seen == 2, best.alongX, best.alongY, light,
+            narrowRgb, wideRgb
         )
     }
 
@@ -312,6 +322,8 @@ class LensAligner(val windowW: Int, val windowH: Int) {
         val a = if (big > gripFloor) p.x * c + p.y * s else 0.0
         val b = if (small > gripFloor) -p.x * s + p.y * c else 0.0
         p.seen = (if (big > gripFloor) 1 else 0) + (if (small > gripFloor) 1 else 0)
+        p.alongX = c.toFloat()
+        p.alongY = s.toFloat()
         if (p.seen == 2) return
         p.x = (a * c - b * s).toFloat()
         p.y = (a * s + b * c).toFloat()

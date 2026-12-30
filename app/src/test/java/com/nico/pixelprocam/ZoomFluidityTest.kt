@@ -37,7 +37,7 @@ class ZoomFluidityTest {
      */
     private fun play(
         taps: List<Pair<Double, Double>>, fps: Double, hz: Double = 60.0, until: Double = 1800.0, seed: Long = 1L,
-        dataLate: Double = -5.0, scrub: ((Double) -> Double)? = null
+        dataLate: Double = -5.0, top: Double = Double.POSITIVE_INFINITY, touch: Double = Double.NaN, scrub: ((Double) -> Double)? = null
     ): List<Shown> {
         val latency = if (fps > 25) 150.0 else 190.0
         val wake = doubleArrayOf(216.0, 229.0, 346.0) // accensione di ultragrandangolo, principale, teleobiettivo
@@ -45,11 +45,12 @@ class ZoomFluidityTest {
         val model = ZoomSyncModel()
         val starts = doubleArrayOf(0.0, ln(5.0))
         model.lensStarts = starts
+        model.topLog = ln(top)
         fun ns(t: Double) = ((t + 1e6) * 1e6).toLong()
 
         val first = taps[0].second
-        val commands = arrayListOf(-9e3 to first)
-        var sent = first
+        val commands = arrayListOf(-9e3 to min(first, 30.0))
+        var sent = min(first, 30.0)
         var sentAt = -1e9
         fun send(t: Double, zoom: Double, always: Boolean) {
             if (zoom == sent || (!always && abs(zoom - sent) < 0.003)) return
@@ -60,7 +61,7 @@ class ZoomFluidityTest {
         }
 
         var lens = lensFor(first)
-        var zoomNow = first
+        var zoomNow = min(first, 30.0)
         val images = ArrayList<Frame>()
         val data = ArrayList<Frame>()
         val ring = ArrayList<Frame>()
@@ -81,6 +82,7 @@ class ZoomFluidityTest {
             if (t >= uiAt) {
                 uiAt += 1000.0 / 60
                 if (scrub != null) {
+                    if (!touch.isNaN() && t >= touch) model.held = true
                     val want = scrub(t)
                     model.onDesiredZoom(want.toFloat(), ns(t))
                     if (t - sentAt >= 12) send(t, model.cameraZoomForScrub(want.toFloat(), ns(t)).toDouble().coerceIn(0.5, 30.0), false)
@@ -204,6 +206,107 @@ class ZoomFluidityTest {
         assertTrue("1 > 10 > 2: ${stuckTurningBack(1.0, 10.0, 2.0, 700.0, 500.0)} ms", stuckTurningBack(1.0, 10.0, 2.0, 700.0, 500.0) < 40)
         assertTrue("5 > 12 > 5: ${stuckTurningBack(5.0, 12.0, 5.0, 500.0, 350.0)} ms", stuckTurningBack(5.0, 12.0, 5.0, 500.0, 350.0) < 80)
         assertTrue("1 > 4 > 1: ${stuckTurningBack(1.0, 4.0, 1.0, 500.0, 350.0)} ms", stuckTurningBack(1.0, 4.0, 1.0, 500.0, 350.0) < 95)
+    }
+
+    /** Il dito, appoggiato da [rests] ms, è lanciato da [a] a [b]: accelera in 60 ms, corre a [speed] ln/s e frena in 90. */
+    private fun fling(a: Double, b: Double, speed: Double, rests: Double, check: (List<Shown>, (Double) -> Double, Double) -> Unit) {
+        val way = abs(ln(b / a))
+        val run = max(0.0, way / speed * 1000 - 75)
+        val top = if (run > 0) speed else way / 0.075
+        val end = 150 + run
+        val finger = { t: Double ->
+            val gone = when {
+                t <= 0 -> 0.0
+                t < 60 -> top * t * t / 120_000
+                t < 60 + run -> top * (t - 30) / 1000
+                t < end -> { val y = t - 60 - run; top * (30 + run + y - y * y / 180) / 1000 }
+                else -> way
+            }
+            exp(ln(a) + (if (b < a) -1 else 1) * min(way, gone))
+        }
+        for (seed in 1L..8L) check(play(listOf(0.0 to a), 30.0, 60.0, end + 900, seed, top = 30.0, touch = -rests, scrub = finger).filter { it.t >= -20 }, finger, end)
+    }
+
+    @Test
+    fun `lanciando il dito indietro da lontano l'immagine rallenta ma non si ferma`() {
+        // Nella registrazione del 30/12, da 120x o 30x a 9x in due decimi di secondo, restava ferma da 80 a 200 ms
+        val cases = listOf(
+            // da, a, velocità, da quanto è appoggiato il dito, pausa massima
+            listOf(120.0, 9.0, 12.0, 0.0, 40.0), listOf(120.0, 1.0, 13.0, 0.0, 40.0), listOf(60.0, 5.0, 12.0, 0.0, 40.0),
+            listOf(30.0, 9.0, 12.0, 90.0, 75.0), listOf(30.0, 1.0, 12.0, 90.0, 75.0), listOf(10.0, 1.0, 10.0, 90.0, 60.0), listOf(10.0, 2.0, 5.0, 90.0, 60.0)
+        )
+        for ((from, to, speed, rests, most) in cases) {
+            var pauses = 0.0
+            fling(from, to, speed, rests) { shown, finger, end ->
+                var run = 0.0
+                var longest = 0.0
+                for ((p, q) in shown.zipWithNext()) {
+                    run = if (stops(finger(q.t), q.zoom) > 0.15 && abs(stops(p.zoom, q.zoom)) < 0.012) run + q.t - p.t else 0.0
+                    longest = max(longest, run)
+                }
+                pauses += longest / 8
+                val arrived = shown.first { s -> shown.all { it.t < s.t || abs(ln(it.zoom / to)) < 0.03 } }.t - end
+                assertTrue("$from > $to: arriva dopo $arrived ms", arrived < 450)
+                // Mentre si accende la lente di arrivo la fotocamera riprende ancora più largo: il mirino non deve seguirla
+                assertTrue("$from > $to: si allarga fino a ${shown.minOf { it.zoom }}", shown.minOf { it.zoom } > to * 0.985)
+                for (s in shown) assertTrue("$from > $to: bordo a ${s.t}", s.zoom >= s.frameZoom * 0.997)
+            }
+            assertTrue("$from > $to: ferma $pauses ms", pauses < most)
+        }
+    }
+
+    @Test
+    fun `un dito appoggiato non fa cambiare lente`() {
+        val model = ZoomSyncModel()
+        model.lensStarts = doubleArrayOf(0.0, ln(5.0))
+        model.topLog = ln(30.0)
+        model.held = true
+        for ((zoom, least) in listOf(1.0 to 1.0, 1.1 to 1.0, 2.0 to 1.6, 5.0 to 5.0, 5.4 to 5.0, 10.0 to 8.0, 30.0 to 24.0, 120.0 to 24.0, 0.7 to 0.55)) {
+            val asked = model.cameraZoomForScrub(zoom.toFloat(), 1_000_000_000L).toDouble()
+            assertTrue("a $zoom chiede $asked", asked >= least * 0.9999 && asked <= zoom)
+        }
+        model.held = false
+        assertEquals(10f, model.cameraZoomForScrub(10f, 1_000_000_000L), 0f)
+    }
+
+    /** Fotocamera frontale: il dito passa da [a] a [b] in [ms]; la fotocamera resta larga, la corsa la fa il mirino. */
+    private fun flick(a: Double, b: Double, ms: Double, hz: Double): List<Double> {
+        val model = ZoomSyncModel()
+        model.glide = 24.0
+        fun ns(t: Double) = ((t + 1e6) * 1e6).toLong()
+        model.onCameraCommand(1f, ns(-300.0))
+        val plan = ZoomSyncModel.Plan()
+        val out = ArrayList<Double>()
+        val frames = ArrayList<Double>()
+        var t = -300.0
+        while (t < 900) {
+            model.onDesiredZoom(exp(ln(a) + (ln(b) - ln(a)) * (t / ms).coerceIn(0.0, 1.0)).toFloat(), ns(t))
+            if (frames.isEmpty() || t - frames.last() > 33) {
+                frames.add(t)
+                model.onFrameResult(ns(t - 60), 1f, "davanti", ns(t))
+            }
+            val ring = frames.takeLast(6)
+            model.plan(ns(t), LongArray(ring.size) { ns(ring[it] - 60) }, LongArray(ring.size) { ns(ring[it]) }, ring.size, plan)
+            if (t >= 0) out.add(exp(plan.shownLog))
+            t += 1000 / hz
+        }
+        return out
+    }
+
+    @Test
+    fun `davanti da un numero all'altro l'immagine scivola anche se il dito scatta`() {
+        // Nella registrazione del 30/12 da 1x a 1,4x si vedevano da due a quattro gradini, fino al 40% in un colpo
+        for (hz in listOf(60.0, 120.0)) for ((a, b) in listOf(1.0 to 1.4, 1.4 to 1.0)) for (ms in listOf(1.0, 35.0, 70.0, 200.0)) {
+            val shown = flick(a, b, ms, hz)
+            val name = "$a > $b in $ms ms, schermo $hz"
+            val steps = shown.zipWithNext { p, q -> abs(stops(p, q)) * hz / 60 }
+            assertTrue("$name: passo ${steps.max()}", steps.max() < 0.085)
+            assertTrue("$name: supera l'arrivo", shown.all { it in min(a, b) * 0.9995..max(a, b) * 1.0005 })
+            assertTrue("$name: torna indietro", shown.zipWithNext().all { (p, q) -> if (b > a) q >= p - 1e-6 else q <= p + 1e-6 })
+            val arrives = shown.indexOfFirst { abs(stops(it, b)) < 0.01 } * 1000 / hz
+            assertTrue("$name: arriva dopo $arrives ms", arrives < ms + 270)
+            assertEquals(name, b, shown.last(), 0.0005)
+        }
     }
 
     // ------------------------------------------------------------------ tocco sui pulsanti

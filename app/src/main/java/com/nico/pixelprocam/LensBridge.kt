@@ -26,6 +26,10 @@ class LensBridge {
         const val FADE_S = 0.15
         const val FADE_WIDER_S = 0.24
         const val FADE_SHARPER_S = 0.09
+        /** Quando non si sa se le due immagini combaciano. */
+        const val FADE_DOUBTFUL_S = 0.08
+        /** Oltre questa distanza, in schermi, due immagini non si raccordano: nessuna delle due coprirebbe il vuoto in mezzo. */
+        const val TOO_FAR = 0.60
         private const val GAIN_S = 0.50
         private const val SETTLE_S = 0.34
         private const val SETTLE_PER_SCREEN_S = 0.55

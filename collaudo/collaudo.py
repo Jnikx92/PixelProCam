@@ -1098,7 +1098,7 @@ def must_have(p, where, **wanted):
     return nodes
 
 
-@test("Frontale: 0,7x e 1x in Foto, 1x e 1,4x in Video, tutte le modalità", "cambio")
+@test("Frontale: 0,7x e 1x in Foto, 1x e 1,4x in Video, senza Notturna e Macro in Foto", "cambio")
 def t_front_same(p):
     """Gli stessi numeri della Fotocamera Pixel, e ogni modalità si apre a 1x."""
     p.fresh(clear=True)
@@ -1121,7 +1121,7 @@ def t_front_same(p):
     expect("video vicino", "1×|1,4×", 1.4)
     p.tap("btnPrimaryPhoto", settle=2.5)
     p.snap("frontale_foto")
-    must_have(p, "foto frontale", btnModeNight=True, btnModeMacro=True, btnModePortrait=True, btnModePhotoStd=True)
+    must_have(p, "foto frontale", btnModeNight=False, btnModeMacro=False, btnModePortrait=True, btnModePhotoStd=True)
     expect("foto", "0,7×|1×", 1.26)
     p.tap("btnLens07x", settle=1.8)
     expect("foto larga", "0,7×|1×", 1.0)

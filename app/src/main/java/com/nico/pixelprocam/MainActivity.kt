@@ -153,6 +153,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         const val REOPEN_DELAY_MS = 230L
         /** Quanto si aspetta al massimo, oltre a quel ritardo, che la cornice finisca di spostarsi. */
         const val STAGE_PATIENCE_MS = 260L
+        /** Fotocamera frontale: quanto resta larga dopo l'ultimo zoom, e quanto in fretta l'immagine va dietro al dito (1/s). */
+        const val FRONT_WIDE_MS = 900L
+        const val FRONT_GLIDE = 24.0
         /** Comparsa e scomparsa dei comandi sopra la barra zoom (Sfocato, Luce Notte). */
         const val CONTROLS_FADE_MS = 200L
         val TIMERS = listOf(0, 3, 5, 10)
@@ -672,6 +675,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
     private val zoomSeamForceDissolveRunnable = Runnable { dissolveZoomSeamOverlay() }
+    /** Zoom fermo da un po': la fotocamera frontale stringe davvero, e il dettaglio torna pieno. */
+    private val tightenFront = Runnable {
+        if (isFrontCamera && camera != null && zoomFollower != null && !isSmoothZoomLoopRunning && zoomAnimator?.isRunning != true) {
+            settleCameraZoom(urgent = true)
+        }
+    }
     private val retuneZoomRunnable = Runnable { tuneZoomFollower() }
     /** Per le fotocamere che non dicono con quale zoom riprendono: vedi [zoomProbe]. */
     private val zoomSteps = ZoomSteps()
@@ -894,6 +903,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         (getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager)?.registerDisplayListener(displayFlipListener, mainHandler)
         haptics = HapticHelper(this)
         rawCaptureHelper = RawCaptureHelper(this)
+        // Con calma, a fotocamera già partita: non serve a chi vuole scattare
+        binding.root.postDelayed({ SeasonIcon.plan(applicationContext) }, 3_000L)
 
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         rotationVectorSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
@@ -2650,7 +2661,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     // Se un'animazione viene interrotta la fotocamera può essere ancora sul valore anticipato: riallinea foto e mirino
     private fun settleCameraZoom(urgent: Boolean = false) {
-        if (zoomFollower == null) return
+        val follower = zoomFollower ?: return
+        if (urgent) follower.model.held = false
+        // Finché il dito è lì il campo in più resta pronto: stringere adesso vorrebbe dire aspettarlo di nuovo
+        if (follower.model.held) return
         val sent = if (isFrontCamera) currentFrontHwZoom else lastSentRearHwZoom
         if (abs(sent - lastDesiredHwZoom) > 0.0015f) {
             applyHybridZoom(desiredZoomRatio, allowMicroCrossfade = false, throttleCamera = false, urgent = urgent)
@@ -2694,8 +2708,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         // Telefoni o tablet con una fotocamera sola: si usa quella che c'è
         if (isFrontCamera && !hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) && hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)) {
             isFrontCamera = false
+            fitModeToCamera()
         } else if (!isFrontCamera && !hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) && hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)) {
             isFrontCamera = true
+            fitModeToCamera()
         }
         val baseSelector = getBaseCameraSelector()
         // I limiti letti dopo l'aggancio precedente potrebbero essere dell'altra fotocamera
@@ -4263,6 +4279,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun flushSmoothZoomForCapture() {
+        zoomFollower?.model?.held = false
         val finalZ = zoomGoal()
         stopSmoothZoomLoop()
         zoomAnimator?.cancel()
@@ -4402,9 +4419,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         if (!skipCameraDispatch) {
             if (isFrontCamera) {
-                // C'è una lente sola: finché lo zoom si muove le si chiede tutto il campo e la corsa la fa il mirino, senza
-                // aspettarla. Da fermi stringe davvero, e torna il dettaglio pieno del sensore
-                val hwZoom = if (zoomSync != null && !stepwise && throttleCamera) frontWideHw else hwZoom
+                // C'è una lente sola: finché lo zoom si muove, e ancora per un attimo, le si chiede tutto il campo e la corsa la
+                // fa il mirino, senza aspettarla: così anche passando avanti e indietro tra i due numeri il campo largo c'è già.
+                // Poi stringe davvero, e torna il dettaglio pieno del sensore
+                val holdsWide = zoomSync != null && !stepwise && !urgent
+                mainHandler.removeCallbacks(tightenFront)
+                val hwZoom = if (holdsWide && (throttleCamera || desiredHwZoom > frontWideHw * 1.002f)) frontWideHw else hwZoom
+                if (holdsWide && !throttleCamera && desiredHwZoom > frontWideHw * 1.002f) mainHandler.postDelayed(tightenFront, FRONT_WIDE_MS)
                 val nowMs = System.currentTimeMillis()
                 val frontChanged = currentFrontHwZoom < 0f || abs(hwZoom - currentFrontHwZoom) >= 0.003f
                 val frontIntervalMs = 12L
@@ -4529,6 +4550,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val follower = zoomFollower ?: return
         val photo = follower === zoomSyncProcessor?.viewfinder
         if (lenses) follower.setLensStarts(lensStarts())
+        // Davanti la barra ha due numeri soli e il dito la percorre in un lampo: l'immagine scivola da uno all'altro
+        follower.model.glide = if (isFrontCamera) FRONT_GLIDE else 0.0
         follower.model.topLog = if (viewfinderMagnifies()) ln(cameraZoomLimit().toDouble()) else Double.POSITIVE_INFINITY
         follower.keepsWide = !isFrontCamera && !secondCameraMiniature && getEffectiveMaxDisplayZoom() >= 15f
         follower.zoomUnit = if (isBoundDirectlyToPhysicalSensor) directSensorOpticalFactor.coerceAtLeast(0.1f) else 1f
@@ -4573,23 +4596,42 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     /**
+     * Un dito si è appoggiato sui comandi dello zoom, o si è alzato. Finché è lì la fotocamera tiene un po' di campo in più,
+     * senza cambiare lente e senza che si veda: se il dito parte all'indietro l'immagine lo segue subito. Davanti, dove la
+     * lente è una sola, lo tiene tutto.
+     */
+    private fun fingerOnZoom(down: Boolean) {
+        val follower = zoomFollower ?: return
+        follower.model.held = down && !follower.guessesZoom && !isBoundDirectlyToPhysicalSensor && !isRearMacroMode() &&
+            !isCapturing && activeCountdown == null
+        if (!follower.model.held) return
+        if (zoomAnimator?.isRunning == true || isSmoothZoomLoopRunning || follower.model.isRamping()) return
+        if (isFrontCamera) {
+            val widest = FrontZoom.widest(minZoomRatio).coerceIn(minZoomRatio, maxHardwareZoomRatio)
+            mainHandler.removeCallbacks(tightenFront)
+            anticipatedLensTap = true
+            if (currentFrontHwZoom > widest * 1.02f) sendAnticipatedZoom(widest)
+            return
+        }
+        val sent = lastSentRearHwZoom
+        val roomy = follower.model.cameraZoomForScrub(max(lastViewfinderZoom, lastDesiredHwZoom), System.nanoTime())
+            .coerceIn(minZoomRatio, maxHardwareZoomRatio)
+        if (sent <= 0f || roomy >= sent * 0.985f) return
+        anticipatedLensTap = true
+        sendAnticipatedZoom(roomy)
+    }
+
+    /**
      * Dito appoggiato su un numero più largo di quello attuale: la fotocamera comincia subito ad allargare, senza che nel
      * mirino cambi nulla. Quando il dito si alza (circa un decimo di secondo dopo) il campo largo è già in arrivo.
      */
     private fun anticipateLensTap(target: Float) {
-        endLensAnticipation()
+        dropLensTapTarget()
         val zoomSync = zoomFollower ?: return
-        if (zoomSync.guessesZoom) return
+        if (zoomSync.guessesZoom || isFrontCamera) return
         if (isBoundDirectlyToPhysicalSensor || isRearMacroMode()) return
         if (isCapturing || activeRecording != null || activeCountdown != null) return
         if (zoomAnimator?.isRunning == true || isSmoothZoomLoopRunning || zoomSync.model.isRamping()) return
-        if (isFrontCamera) {
-            // Davanti c'è una lente sola: basta che si allarghi
-            if (currentFrontHwZoom <= 0f || hardwareZoomFor(target) >= currentFrontHwZoom * 0.97f) return
-            anticipatedLensTap = true
-            sendAnticipatedZoom(FrontZoom.widest(minZoomRatio).coerceIn(minZoomRatio, maxHardwareZoomRatio))
-            return
-        }
         val current = lastSentRearHwZoom
         if (current <= 0f || target >= current * 0.92f || !viewfinderCanRamp(current, target)) return
         val from = ln(current.toDouble())
@@ -4618,6 +4660,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun endLensAnticipation() {
         anticipatedLensTap = false
+        dropLensTapTarget()
+    }
+
+    private fun dropLensTapTarget() {
         lensTapTargetRunnable?.let { mainHandler.removeCallbacks(it) }
         lensTapTargetRunnable = null
     }
@@ -6321,7 +6367,28 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         if (isMorePageVisible) syncMorePage()
     }
 
-    private val photoModes = listOf(PhotoMode.NIGHT, PhotoMode.PORTRAIT, PhotoMode.STANDARD, PhotoMode.MACRO)
+    /** Davanti, in Foto, bastano Ritratto e Foto: Notturna e Macro servono solo dietro. */
+    private val photoModes: List<PhotoMode>
+        get() = if (isFrontCamera) listOf(PhotoMode.PORTRAIT, PhotoMode.STANDARD)
+        else listOf(PhotoMode.NIGHT, PhotoMode.PORTRAIT, PhotoMode.STANDARD, PhotoMode.MACRO)
+
+    /** Notturna o Macro messa da parte girando la fotocamera: tornando dietro si ritrova. */
+    private var modeLeftBehind: PhotoMode? = null
+
+    /** La fotocamera è cambiata: se di qua la modalità in uso non c'è si passa a Foto. */
+    private fun fitModeToCamera() {
+        val left = modeLeftBehind
+        if (currentPhotoMode !in photoModes) {
+            modeLeftBehind = currentPhotoMode
+            currentPhotoMode = PhotoMode.STANDARD
+        } else if (!isFrontCamera && left != null) {
+            // Chi davanti ha scelto Ritratto lo ritrova anche dietro
+            if (currentPhotoMode == PhotoMode.STANDARD) currentPhotoMode = left
+            modeLeftBehind = null
+        }
+        syncNightQuickMode()
+    }
+
     private val videoModes = listOf(VideoSubMode.STANDARD, VideoSubMode.NIGHT)
 
     private fun syncModes() {
@@ -6530,6 +6597,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         b.manualSlider.onDone = { matchVideoPath(); refreshScreen() }
 
         b.zoomBar.listener = object : ZoomBarView.Listener {
+            override fun onFinger(down: Boolean) = fingerOnZoom(down)
             override fun onPress(zoom: Float) = anticipateLensTap(zoomOfStop(zoom))
             override fun onStop(zoom: Float) {
                 haptics.tick(b.zoomBar)
@@ -6571,6 +6639,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun beginZoomDrag() {
         closeSocial()
+        fingerOnZoom(true)
         cancelActiveZoomTransition(resetPreviewScale = true)
         syncZoomBar()
         binding.zoomBar.dragging = true
@@ -6584,6 +6653,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun endZoomDrag() {
+        fingerOnZoom(false)
+        endLensAnticipation()
         finishSmoothZoomScrub()
         binding.zoomBar.dragging = false
         if (continuousAutoFocusEnabled && manualFocusDist == null && !isAfAeLocked) scheduleAutoRefocus(240L)
@@ -6606,6 +6677,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     oneHandZoomLastRawY = event.rawY
                     startY = event.rawY
                     lastTime = event.eventTime
+                    fingerOnZoom(true)
                     haptics.tick(view)
                     true
                 }
@@ -6634,8 +6706,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     isOneHandZoomDragging = false
                     button.on = false
                     button.caption = "Zoom+"
+                    fingerOnZoom(false)
                     if (oneHandZoomMoved) endZoomDrag()
                     else if (event.actionMasked == MotionEvent.ACTION_UP) { closeSocial(); view.performClick() }
+                    else dropLensAnticipation()
                     oneHandZoomMoved = false
                     true
                 }
@@ -6722,6 +6796,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         currentFrontHwZoom = -1f
         lastSentRearHwZoom = -1f
         isFrontCamera = goingToFront
+        fitModeToCamera()
         if (isFrontCamera) {
             desiredZoomRatio = FrontZoom.START
             zoomOfMode = 0f
@@ -7208,9 +7283,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     if (way == 0 && !isStylesPanelVisible) mainHandler.postDelayed(longPress, 480L)
                 }
                 MotionEvent.ACTION_POINTER_DOWN -> {
+                    fingerOnZoom(true)
                     mainHandler.removeCallbacks(longPress)
                     if (way == 1 && isStylesPanelVisible) dropGlass(0f, 0f)
                     way = -1
+                }
+                MotionEvent.ACTION_POINTER_UP -> if (event.pointerCount <= 2) {
+                    fingerOnZoom(false)
+                    dropLensAnticipation()
                 }
                 MotionEvent.ACTION_MOVE -> if (way >= 0) {
                     val dx = event.x - downX
@@ -7243,6 +7323,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     mainHandler.removeCallbacks(longPress)
                     if (way == 1 && isStylesPanelVisible) dropGlass(0f, 0f)
                     way = -1
+                    fingerOnZoom(false)
+                    dropLensAnticipation()
                 }
             }
             true

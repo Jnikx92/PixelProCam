@@ -213,4 +213,12 @@ class ScreenTest {
         val cut = photo(6, true)
         for (n in 0..cut.size) JpegMetadataTools.mirror(cut.copyOf(max(0, n)))
     }
+
+    @Test
+    fun `l'icona con il cappello dura fino all'Epifania compresa`() {
+        for (day in listOf("2026-12-30", "2027-01-01", "2027-01-06")) assertTrue(day, SeasonIcon.festive(java.time.LocalDate.parse(day)))
+        for (day in listOf("2027-01-07", "2027-03-01", "2027-12-25", "2030-01-02")) assertFalse(day, SeasonIcon.festive(java.time.LocalDate.parse(day)))
+        assertEquals(60_000L, SeasonIcon.waitFrom(java.time.LocalDateTime.parse("2027-01-06T23:59:00")))
+        assertEquals(0L, SeasonIcon.waitFrom(java.time.LocalDateTime.parse("2027-02-10T12:00:00")))
+    }
 }

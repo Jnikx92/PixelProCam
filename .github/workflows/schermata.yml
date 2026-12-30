@@ -10,7 +10,7 @@ on:
         description: 'Versione di Android'
         default: '34'
       solo:
-        description: 'Gruppi (vuoto = tutti): schermata, fluido, misure, blocco, monkey'
+        description: 'Gruppi (vuoto = tutti): schermata, fluido, misure, blocco, icona, monkey'
         default: ''
   push:
     branches: [ 'collaudo/**' ]

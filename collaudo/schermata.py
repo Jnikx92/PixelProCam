@@ -286,7 +286,7 @@ def t_video(p):
     return f"filmato {grey:.1f} (0 = grigio), {vfmt(v)}"
 
 
-@test("Davanti: tutte le modalità, 1x e 1,4x nei video, flash con lo schermo", "schermata")
+@test("Davanti: Foto e Ritratto, 1x e 1,4x nei video, flash con lo schermo", "schermata")
 def t_front(p):
     p.front_lamp = False
     fresh(p)
@@ -300,7 +300,11 @@ def t_front(p):
         if not by_desc(p, z, nodes):
             raise Fail(f"davanti in Foto manca «{z}»")
     out = []
-    for name in ("Notturna", "Ritratto", "Macro", "Foto"):
+    # Notturna e Macro servono solo dietro (richiesta del 30/12)
+    for name in ("Notturna", "Macro"):
+        if by_desc(p, f"Modalità {name}", nodes):
+            raise Fail(f"davanti in Foto c'è ancora {name}")
+    for name in ("Ritratto", "Foto"):
         mode(p, name)
         pic(p, f"davanti_{name.lower()}")
         if name != "Foto":
@@ -619,6 +623,43 @@ def t_lock(p):
     finally:
         p.sh("locksettings clear --old 1234; input keyevent WAKEUP; wm dismiss-keyguard")
         time.sleep(2)
+
+
+@test("Icona: finite le feste passa da sola a quella definitiva", "icona")
+def t_icon(p):
+    fresh(p)
+    time.sleep(5)
+
+    def doors():
+        """Gli ingressi aperti, cioè le icone che si vedono tra le app."""
+        got = p.sh(f"cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER {p.pkg}")
+        return sorted(l.strip().split(".")[-1] for l in got.splitlines() if "/" in l)
+
+    if doors() != ["IconaFeste"]:
+        raise Fail(f"durante le feste le icone sono {doors()}")
+    if "107" not in p.sh(f"dumpsys jobscheduler | grep -A3 '{p.pkg}/com.nico.pixelprocam.SeasonIconJob'") and \
+            "SeasonIconJob" not in p.sh("dumpsys jobscheduler | grep SeasonIconJob"):
+        raise Fail("il cambio d'icona non è prenotato")
+    day = p.sh("date +%m%d%H%M%Y.%S").strip()
+    try:
+        p.sh("settings put global auto_time 0; su 0 date 010703302027.00")
+        if p.sh("date +%Y%m%d").strip() < "20270107":
+            raise Skip("il telefono emulato non lascia cambiare la data")
+        p.stop()
+        p.sh(f"cmd jobscheduler run -f {p.pkg} 107")
+        time.sleep(4)
+        if doors() != ["IconaNormale"]:
+            raise Fail(f"finite le feste le icone sono {doors()}")
+        p.sh(f"monkey -p {p.pkg} -c android.intent.category.LAUNCHER 1")
+        time.sleep(6)
+        p.wait_id("btnShutter", 15)
+        pic(p, "icona_dopo_le_feste")
+        p.sh("input keyevent HOME")
+        time.sleep(2)
+        pic(p, "icona_schermata_home")
+        return "dal cappello a quella definitiva, l'app si apre"
+    finally:
+        p.sh(f"su 0 date {day}; settings put global auto_time 1")
 
 
 @test("Tocchi casuali", "monkey")
