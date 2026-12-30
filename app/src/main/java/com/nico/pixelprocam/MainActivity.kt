@@ -154,6 +154,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         /** Comparsa e scomparsa dei comandi sopra la barra zoom (Sfocato, Luce Notte). */
         const val CONTROLS_FADE_MS = 200L
         val TIMERS = listOf(0, 3, 5, 10)
+        const val MACRO_HINT = "Prova Macro"
     }
 
     private lateinit var binding: ActivityMainBinding
@@ -326,7 +327,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var videoResolution: VideoResolution = VideoResolution.UHD_4K
     private var videoFps: Int = 60
     private var hevcVideoEnabled: Boolean = false
-    private val supportsHevc10Bit: Boolean get() = activeFacts?.video?.hdr != null
+    private val supportsHevc10Bit: Boolean get() = activeFacts?.video?.hdr?.isNotEmpty() == true
     private var portraitPhotoAspectRatio: PhotoAspectRatio = PhotoAspectRatio.RATIO_4_3
     private var photoAspectRatio: PhotoAspectRatio = PhotoAspectRatio.RATIO_4_3
     private var oneHandZoomEnabled: Boolean = true
@@ -2892,8 +2893,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     )
                 }
 
-                fun videoCase(range: DynamicRange): VideoCapture<Recorder> {
+                fun videoCase(range: DynamicRange, bySource: Int = Recorder.VIDEO_CAPABILITIES_SOURCE_CAMCORDER_PROFILE): VideoCapture<Recorder> {
                     val recorder = Recorder.Builder().setQualitySelector(qualitySelector)
+                        .setVideoCapabilitiesSource(bySource)
                         .setTargetVideoEncodingBitRate(getTargetVideoBitrateBps(tenBit = range != DynamicRange.SDR))
                         .build()
                     return VideoCapture.Builder(recorder)
@@ -2905,19 +2907,21 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         .build()
                 }
                 // A 10 bit il nostro programma grafico non può lavorare: con uno stile acceso vince lo stile, senza HDR
-                val hdr = if (hevcVideoEnabled && !simpleSession && !paintsVideo()) videoLimits?.hdr else null
+                val hdr = if (hevcVideoEnabled && !simpleSession && !paintsVideo()) videoLimits?.hdr.orEmpty() else emptyList()
 
                 try {
-                    val inHdr = if (hdr == null) null else try {
-                        val video = videoCase(hdr)
-                        val bound = provider.bindToLifecycle(this, baseSelector, preview, video)
-                        videoCapture = video
-                        activeVideoHdr = CameraFacts.hdrName(hdr)
-                        bound
-                    } catch (e: Exception) {
-                        shotLog.event("video ${CameraFacts.hdrName(hdr)} rifiutato: ${e.message.orEmpty().take(80)}")
-                        provider.unbindAll()
-                        null
+                    val inHdr = hdr.firstNotNullOfOrNull { kind ->
+                        try {
+                            val video = videoCase(kind.range, kind.bySource)
+                            val bound = provider.bindToLifecycle(this, baseSelector, preview, video)
+                            videoCapture = video
+                            activeVideoHdr = CameraFacts.hdrName(kind.range)
+                            bound
+                        } catch (e: Exception) {
+                            shotLog.event("video ${CameraFacts.hdrName(kind.range)} rifiutato: ${e.message.orEmpty().take(80)}")
+                            provider.unbindAll()
+                            null
+                        }
                     }
                     inHdr ?: videoCase(DynamicRange.SDR).let { video ->
                         videoCapture = video

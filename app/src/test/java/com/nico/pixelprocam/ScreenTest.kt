@@ -79,6 +79,10 @@ class ScreenTest {
         assertEquals(1.4f, front.after(1f), 0f)
         assertEquals(1f, front.after(1.4f), 0f)
         assertEquals(1.4f, front.zoomAt(front.positionOf(1.4f)), 0.001f)
+        // Davanti in Foto 1x è l'ultimo numero: Zoom+ deve tornare al più largo, non restare fermo
+        val selfie = ZoomScale(floatArrayOf(0.7f, 1f), 1f)
+        assertEquals(1f, selfie.after(0.7f), 0f)
+        assertEquals(0.7f, selfie.after(1f), 0f)
         // Una fotocamera senza zoom non deve far cadere la barra
         val fixed = ZoomScale(floatArrayOf(1f), 1f)
         assertEquals(1f, fixed.zoomAt(fixed.positionOf(1f)), 0f)

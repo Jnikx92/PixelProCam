@@ -54,12 +54,15 @@ class CameraFacts private constructor(private val info: CameraInfo) {
 
     class VideoLimits(
         val records4k: Boolean,
-        /** Il miglior HDR a 10 bit che fotocamera e codificatore offrono insieme: HDR10+ se c'è, altrimenti HLG. */
-        val hdr: DynamicRange?,
+        /** HDR a 10 bit da provare, dal migliore: HDR10+ se fotocamera e codificatore lo fanno insieme, poi HLG, poi HDR10. */
+        val hdr: List<Hdr>,
         /** Tutti quelli offerti, per la diagnostica. */
         val ranges: List<String>,
         val stabilization: Boolean
     )
+
+    /** [bySource]: da dove il motore video deve prendere i limiti perché accetti questo formato. */
+    class Hdr(val range: DynamicRange, val bySource: Int)
 
     /** Limiti del video, null finché [readVideo] non li ha letti. */
     @Volatile var video: VideoLimits? = null
@@ -74,14 +77,27 @@ class CameraFacts private constructor(private val info: CameraInfo) {
         video?.let { return it }
         val limits = try {
             val caps = Recorder.getVideoCapabilities(info)
+            val listed = caps.supportedDynamicRanges
+            // Molti telefoni non mettono HDR10+ tra i loro profili pronti anche se fotocamera e codificatore lo sanno fare
+            val able = try {
+                Recorder.getVideoCapabilities(info, Recorder.VIDEO_CAPABILITIES_SOURCE_CODEC_CAPABILITIES).supportedDynamicRanges
+            } catch (_: Exception) {
+                emptySet()
+            }
             VideoLimits(
                 records4k = Quality.UHD in caps.getSupportedQualities(DynamicRange.SDR),
-                hdr = HDR_BY_CHOICE.firstOrNull { it in caps.supportedDynamicRanges },
-                ranges = caps.supportedDynamicRanges.map { hdrName(it) },
+                hdr = HDR_BY_CHOICE.mapNotNull {
+                    when (it) {
+                        in listed -> Hdr(it, Recorder.VIDEO_CAPABILITIES_SOURCE_CAMCORDER_PROFILE)
+                        in able -> Hdr(it, Recorder.VIDEO_CAPABILITIES_SOURCE_CODEC_CAPABILITIES)
+                        else -> null
+                    }
+                },
+                ranges = listed.map { hdrName(it) } + (able - listed).map { "${hdrName(it)} dal codificatore" },
                 stabilization = caps.isStabilizationSupported
             )
         } catch (_: Exception) {
-            VideoLimits(records4k = false, hdr = null, ranges = emptyList(), stabilization = false)
+            VideoLimits(records4k = false, hdr = emptyList(), ranges = emptyList(), stabilization = false)
         }
         video = limits
         return limits

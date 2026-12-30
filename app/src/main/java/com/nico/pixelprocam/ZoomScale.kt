@@ -34,8 +34,9 @@ class ZoomScale(val stops: FloatArray, val most: Float) {
         return all[i] * (all[i + 1] / all[i]).pow(v - i)
     }
 
-    /** Il numero dopo, per il tocco su Zoom+: dopo l'ultimo si ricomincia da 1. */
-    fun after(zoom: Float): Float = stops.firstOrNull { it > zoom * 1.02f } ?: if (stops.any { abs(it - 1f) < 0.01f }) 1f else stops[0]
+    /** Il numero dopo, per il tocco su Zoom+: dopo l'ultimo si ricomincia da 1, o dal più largo se 1 è l'ultimo. */
+    fun after(zoom: Float): Float =
+        stops.firstOrNull { it > zoom * 1.02f } ?: if (zoom > 1.02f && stops.any { abs(it - 1f) < 0.01f }) 1f else stops[0]
 
     /** Vero se tra i due zoom c'è un numero della barra: lì si sente uno scatto. */
     fun crosses(from: Float, to: Float): Boolean = all.any { (from - it) * (to - it) < 0f || (to == it && from != it) }
