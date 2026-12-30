@@ -180,8 +180,11 @@ class StyleGlass(private val target: View) {
     /** Il vetro scorrevole c'è solo da Android 13. Prima gli stili si vedono, senza vetro. */
     val slides: Boolean get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && GlassShaders.styleWorks
 
-    /** Distanza tra un vetro e il successivo, in dp. */
-    val pitch = 360f
+    /** Quanto è larga l'immagine, in dp. */
+    var span = SPAN
+
+    /** Distanza tra un vetro e il successivo, in dp. Cresce con l'immagine come i vetri: tra uno e l'altro resta sempre una fessura. */
+    val pitch: Float get() = 360f * span / SPAN
 
     fun choose(next: Look, animate: Boolean) {
         look = next
@@ -281,7 +284,7 @@ class StyleGlass(private val target: View) {
         val h = target.height / density
         val o = max(0f, open.value) * (1f - wide.value)
         val rush = min(1f, abs(pace) / 3.2f)
-        val step = 480f + (pitch - 480f) * o
+        val step = pitch * (4f - o) / 3f
         // Solo i vetri vicini: gli altri sono fuori dallo schermo
         firstPane = floor(place.value - 1.7f).toInt() + 1
         for (n in 0 until GlassShaders.PANES) {
@@ -291,8 +294,8 @@ class StyleGlass(private val target: View) {
             val k = n * 4
             panes[k] = if (near) w / 2f + d * step else 0f
             panes[k + 1] = if (near) h / 2f else 0f
-            panes[k + 2] = if (near) (236f + (176f - 236f) * o) * (w / 396f) * (1f + rush * 0.012f) else 0f
-            panes[k + 3] = if (near) (h / 2f + 40f - 52f * o) * (1f - rush * 0.012f) else 0f
+            panes[k + 2] = if (near) (236f + (176f - 236f) * o) * (w / SPAN) * (1f + rush * 0.012f) else 0f
+            panes[k + 3] = if (near) (h / 2f + 40f - (40f + StageGeometry.INSET) * o) * (1f - rush * 0.012f) else 0f
         }
     }
 
@@ -309,6 +312,8 @@ class StyleGlass(private val target: View) {
 
     private companion object {
         const val WAVE_SECONDS = 1.1f
+        /** L'immagine su cui sono state scelte le misure dei vetri. */
+        const val SPAN = 396f
     }
 }
 

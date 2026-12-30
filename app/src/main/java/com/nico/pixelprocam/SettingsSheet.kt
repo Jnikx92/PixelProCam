@@ -101,6 +101,8 @@ class SettingsSheet @JvmOverloads constructor(context: Context, attrs: Attribute
     /** Quante righe si vedono: se ne compare o sparisce una a vetro aperto, il bordo ci arriva piano. */
     private val count = Spring(5f, 300f, 31f)
     private var shine = 0f
+    /** Quanto il vetro ha superato il foro della fotocamera, in dp. */
+    private var under = 0f
     private val motion = Motion { step(it) }
 
     /** Vero da quando si apre a quando si comincia a chiudere. */
@@ -181,9 +183,10 @@ class SettingsSheet @JvmOverloads constructor(context: Context, attrs: Attribute
         for (v in listOf<View>(inside, page)) (v.layoutParams as LayoutParams).apply { leftMargin = left; rightMargin = right }
         keys.least = (frame[2] - frame[0] - 2f * SheetShape.EDGE - 3f) / 2f
         keys.textSize = 15f
-        val tall = px(frame[3] - frame[1])
-        (page.layoutParams as LayoutParams).height = tall
-        page.fit(frame[3] - frame[1])
+        // Dove l'immagine arriva in cima allo schermo le voci cominciano sotto il foro della fotocamera
+        val tall = frame[3] - max(frame[1], stage?.hole ?: 0f)
+        (page.layoutParams as LayoutParams).height = px(tall)
+        page.fit(tall)
         keys.requestLayout()
         inside.requestLayout()
         page.requestLayout()
@@ -358,7 +361,9 @@ class SettingsSheet @JvmOverloads constructor(context: Context, attrs: Attribute
         window.addRoundRect(edge, round, round, Path.Direction.CW)
         val seen = ((o - 0.2f) * 3f).coerceIn(0f, 1f)
         show(inside, seen * (1f - m * 2.6f).coerceIn(0f, 1f), box.top - 14f * m * density)
-        show(page, seen * ((m - 0.3f) * 2f).coerceIn(0f, 1f), box.top + 26f * (1f - m) * density)
+        // Maniglia e scritte salgono con il vetro e si fermano sotto il foro della fotocamera; il vetro arriva in cima da solo
+        under = max(0f, (stage?.hole ?: 0f) - s.top)
+        show(page, seen * ((m - 0.3f) * 2f).coerceIn(0f, 1f), box.top + (26f * (1f - m) + under) * density)
         // Le righe più lontane dal bordo lo seguono con un filo di ritardo, come una fisarmonica
         lines.forEachIndexed { i, l -> l.view.translationY = (1f - o) * 9f * (i + 1) * density }
         keys.translationY = (1f - o) * 9f * (lines.size + 1) * density
@@ -391,7 +396,7 @@ class SettingsSheet @JvmOverloads constructor(context: Context, attrs: Attribute
         super.dispatchDraw(canvas)
         grip.color = fade(0xFFFFFFFF.toInt(), 0.5f * ((o - 0.12f) * 4f).coerceIn(0f, 1f))
         val x = box.centerX()
-        val y = box.top + 10f * density
+        val y = box.top + (10f + under) * density
         canvas.drawRoundRect(x - 16f * density, y - 2f * density, x + 16f * density, y + 2f * density, 2f * density, 2f * density, grip)
         canvas.restore()
         canvas.restore()
@@ -439,7 +444,7 @@ class SettingsSheet @JvmOverloads constructor(context: Context, attrs: Attribute
     private fun drags(ev: MotionEvent): Boolean {
         val dy = ev.y - downY
         if (abs(dy) < 7f * density || abs(dy) <= abs(ev.x - downX)) return false
-        return if (isFar) dy > 0f && page.atTop(downY - box.top) else true
+        return if (isFar) dy > 0f && page.atTop(downY - box.top - under * density) else true
     }
 
     private fun take(ev: MotionEvent) {
@@ -591,6 +596,13 @@ class MorePage(context: Context) : LinearLayout(context) {
     var onBack: (() -> Unit)? = null
     var onVolume: ((Int) -> Unit)? = null
     var onReport: (() -> Unit)? = null
+    /** La riga Diagnostica: serve solo a chi prova l'app. Nella versione finale non c'è. */
+    var reports = false
+        set(value) {
+            if (field == value) return
+            field = value
+            reportRow.visibility = if (value) View.VISIBLE else View.GONE
+        }
     var colors = PhoneColors.first(context)
         set(value) { field = value; dress() }
 
@@ -600,42 +612,45 @@ class MorePage(context: Context) : LinearLayout(context) {
         head.setPadding(px(10f), 0, px(16f), 0)
         head.addView(back, LayoutParams(px(42f), px(42f)))
         head.addView(title, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = px(12f) })
-        addView(head, LayoutParams(LayoutParams.MATCH_PARENT, px(BAR)))
+        addView(head, LayoutParams(LayoutParams.MATCH_PARENT, px(SheetShape.BAR)))
         addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = px(2f) })
         list.addView(first, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         volumeRow.setPadding(px(20f), 0, px(9f), 0)
         volumeRow.addView(volumeName, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         volumeRow.addView(volume, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-        list.addView(volumeRow, LayoutParams(LayoutParams.MATCH_PARENT, px(ROW - LESS)))
+        list.addView(volumeRow, LayoutParams(LayoutParams.MATCH_PARENT, px(SheetShape.PAGE_ROW - SheetShape.PAGE_LESS)))
         reportRow.setPadding(px(20f), 0, px(9f), 0)
         reportRow.addView(reportName, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         report.write("Condividi", 36f, 14f)
         reportRow.addView(report, LayoutParams(LayoutParams.WRAP_CONTENT, px(36f)))
-        list.addView(reportRow, LayoutParams(LayoutParams.MATCH_PARENT, px(ROW - LESS)))
-        list.addView(version, LayoutParams(LayoutParams.MATCH_PARENT, px(ABOUT)))
+        reportRow.visibility = View.GONE
+        list.addView(reportRow, LayoutParams(LayoutParams.MATCH_PARENT, px(SheetShape.PAGE_ROW - SheetShape.PAGE_LESS)))
+        list.addView(version, LayoutParams(LayoutParams.MATCH_PARENT, px(SheetShape.ABOUT)))
         back.setOnClickListener { onBack?.invoke() }
         volume.onPick = { onVolume?.invoke(it) }
         report.onTap = { onReport?.invoke() }
         dress()
     }
 
-    private var rowTall = ROW
+    private var rowTall = SheetShape.PAGE_ROW
 
-    /** Le righe si stringono quel che serve per starci tutte in [tall] dp, cioè nell'immagine: in 4:3 come in 16:9. */
+    /** Le righe si dividono [tall] dp, cioè l'immagine: in 4:3 si stringono quel che serve, in 16:9 si allargano; ciò che avanza va metà sopra e metà sotto. */
     fun fit(tall: Float) {
-        val n = max(lines.size, 8)
-        val next = ((tall - SheetShape.HEAD - BAR - ABOUT - 10f + 2f * LESS) / (n + 2)).coerceIn(LEAST, ROW)
+        val switches = max(lines.size, 8)
+        val last = if (reports) 2 else 1
+        val next = SheetShape.pageRow(tall, switches, last)
+        val top = px(SheetShape.HEAD - 2f + SheetShape.pageAir(tall, switches, last))
+        if (paddingTop != top) setPadding(0, top, 0, 0)
         if (next == rowTall) return
         rowTall = next
         for (l in lines) l.row.layoutParams.height = px(next)
-        volumeRow.layoutParams.height = px(next - LESS)
-        reportRow.layoutParams.height = px(next - LESS)
+        volumeRow.layoutParams.height = px(next - SheetShape.PAGE_LESS)
+        reportRow.layoutParams.height = px(next - SheetShape.PAGE_LESS)
         list.requestLayout()
     }
 
-
     /** Vero se da [y], in pixel dal bordo alto del vetro, si può tirare giù senza togliere il gesto alla lista. */
-    fun atTop(y: Float): Boolean = scroll.scrollY == 0 || y < px(SheetShape.HEAD + BAR)
+    fun atTop(y: Float): Boolean = scroll.scrollY == 0 || y < paddingTop + px(SheetShape.BAR)
 
     fun toTop() = scroll.scrollTo(0, 0)
 
@@ -695,14 +710,5 @@ class MorePage(context: Context) : LinearLayout(context) {
         }
         volume.setItems(volumeOptions.map { ConnectedGroup.Item(it, "Tasti volume: $it") }, volumeChosen)
         version.text = about
-    }
-
-    private companion object {
-        /** Altezze in dp: intestazione, interruttori (larghi e stretti), quanto sono più basse le righe in fondo, versione. */
-        const val BAR = 46f
-        const val ROW = 56f
-        const val LEAST = 44f
-        const val LESS = 5f
-        const val ABOUT = 26f
     }
 }

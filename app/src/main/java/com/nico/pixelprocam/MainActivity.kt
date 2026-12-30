@@ -6151,6 +6151,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             pad = 15f
             setItems(Look.entries.map { ConnectedGroup.Item(it.label, "Stile ${it.label}") }, 0)
             onPick = { tapStyle(Look.entries[it]) }
+            // Cambiando spazio la riga si rimisura: lo stile scelto torna in mezzo prima che la si veda
+            addOnLayoutChangeListener { _, l, _, r, _, ol, _, or, _ -> if (r - l != or - ol) centreStyle(animate = false) }
         }
         for (view in listOf(b.modeGroup, b.styleGroup)) view.backdrop = b.viewfinderCard
         b.zoomBar.backdrop = b.viewfinderCard
@@ -6258,7 +6260,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         resize(b.settingsHandle, dp(180), (g.handleTall * d).roundToInt())
         centre(b.settingsHandle, g.middle, g.handleY)
         b.primaryModeSwitch.translationY = g.lowTop * d
-        for (row in listOf<View>(b.modeGroup, b.styleScroll)) row.translationY = (g.slotY - 24f) * d
+        b.modeGroup.translationY = (g.slotY - 24f) * d
         val slotWide = min(360f, g.width - 24f)
         resize(b.manualSlider, (slotWide * d).roundToInt(), dp(48))
         centre(b.manualSlider, g.middle, g.slotY)
@@ -6271,6 +6273,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         b.settingsSheet.setStage(g)
         stageMotion.stop()
         syncStage(animate = false)
+        if (isStylesPanelVisible) fitNames()
     }
 
     private fun resize(view: View, width: Int, height: Int) {
@@ -6334,6 +6337,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         b.countView.translationY = (stageNow[1] + (stageNow[3] - stageNow[1]) * 0.46f - 82f) * d
         b.zoomMinimapView.translationX = -(g.width - stageNow[2] + 12f) * d
         b.zoomMinimapView.translationY = (stageNow[1] + 14f + (g.badgeTop(1f) - 8f) * up) * d
+        styleGlass.span = stageNow[2] - stageNow[0]
+        b.styleScroll.translationY = (g.namesY(stageLow.value) - 24f) * d
         b.styleTitles.translationY = (stageNow[1] + 56f * up) * d
         b.styleArrows.translationY = ((stageNow[1] + stageNow[3]) / 2f - 32f) * d
         b.bottomScrim.alpha = 0.7f * stageLow.value.coerceIn(0f, 1f)
@@ -6350,7 +6355,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     /** Con il carosello degli stili la barra dello zoom si alza un filo, per stare dentro il vetro. */
     private fun placeZoomBar() {
         val g = stage ?: return
-        val lift = 10f * styleGlass.carousel.coerceIn(0f, 1.1f)
+        val lift = StageGeometry.LIFT * styleGlass.carousel.coerceIn(0f, 1.1f)
         binding.zoomBar.translationY = (g.barTop - 12f - lift) * dens
         binding.btnZoomStabilization.translationY = (g.barTop + 2f - lift) * dens
     }
@@ -6531,8 +6536,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
-    /** Mostra o nasconde con una dissolvenza breve. Chiederlo di nuovo non la fa ripartire. */
-    private fun fadeTo(view: View, shown: Boolean, animate: Boolean = true) {
+    /** Mostra o nasconde con una dissolvenza breve, lunga [time] e che parte dopo [wait] millisecondi. Chiederlo di nuovo non la fa ripartire. */
+    private fun fadeTo(view: View, shown: Boolean, animate: Boolean = true, wait: Long = 0L, time: Long = 140L) {
         val goal = if (shown) 1f else 0f
         if (view.getTag(R.id.rootLayout) == shown && (animate || view.alpha == goal)) return
         view.setTag(R.id.rootLayout, shown)
@@ -6543,7 +6548,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             view.visibility = if (shown) View.VISIBLE else View.INVISIBLE
             return
         }
-        view.animate().alpha(goal).setDuration(140L).setInterpolator(iosInterpolator).withEndAction { if (!shown) view.visibility = View.INVISIBLE }.start()
+        view.animate().alpha(goal).setStartDelay(wait).setDuration(time).setInterpolator(iosInterpolator)
+            .withEndAction { if (!shown) view.visibility = View.INVISIBLE }.start()
     }
 
     /** Quali tasti si vedono: registrando restano solo quelli che servono. */
@@ -6613,7 +6619,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         fun swap(view: View, slot: Slot) {
             val shown = next == slot
             if (shown && view.visibility != View.VISIBLE) view.alpha = 0f
-            fadeTo(view, shown, animate)
+            // Prima se ne va una riga, poi arriva l'altra: insieme, le scritte si leggerebbero una sopra l'altra
+            fadeTo(view, shown, animate, wait = if (shown) 55L else 0L, time = if (shown) 130L else 70L)
         }
         swap(b.modeGroup, Slot.MODES)
         swap(b.styleScroll, Slot.STYLES)
@@ -6663,6 +6670,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             savePreferences()
             syncMorePage()
         }
+        morePage.reports = isTrial
         morePage.onReport = { haptics.confirm(morePage); afterUnlock { shareCameraDiagnostics() } }
         b.manualSlider.onSlide = { haptics.tick(b.manualSlider); applyManualTool(it) }
         b.manualSlider.onDone = { matchVideoPath(); refreshScreen() }
@@ -6978,6 +6986,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             setSettingsPanelVisible(false)
             hideFocus()
             styleGlass.place.jump(currentLook.ordinal.toFloat())
+            fitNames()
             binding.styleScroll.post { centreStyle(animate = false) }
         }
         glassHeld = false
@@ -7030,8 +7039,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     /** Un tocco sul nome: un altro stile ci scorre; quello che si ha già davanti si applica, da sotto il nome. */
     private fun tapStyle(look: Look) {
         if (look != currentLook) { chooseLook(look); return }
-        val x = (binding.styleGroup.centreOf(look.ordinal) - binding.styleScroll.scrollX) / dens - stageNow[0]
-        spreadStyle(x.coerceIn(30f, max(30f, binding.viewfinderContent.width / dens - 30f)), binding.viewfinderContent.height / dens)
+        val scroll = binding.styleScroll
+        val x = (scroll.paddingLeft + binding.styleGroup.centreOf(look.ordinal) - scroll.scrollX) / dens - stageNow[0]
+        val y = min(stageNow[3], stage?.namesY(stageLow.value) ?: stageNow[3]) - stageNow[1]
+        spreadStyle(x.coerceIn(30f, max(30f, binding.viewfinderContent.width / dens - 30f)), y)
     }
 
     /** Lo stile accanto a quello in uso toccando in [x], [y] (pixel sull'immagine): un bordo, o la sua freccetta. Null in mezzo. */
@@ -7042,9 +7053,20 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         return Look.entries.getOrNull(currentLook.ordinal + step)
     }
 
+    /** Quanto è larga la riga dei nomi: tutto lo schermo in 4:3; in 16:9 e nei video sta dentro il vetro, e non ne copre i bordi. */
+    private fun fitNames() {
+        val scroll = binding.styleScroll
+        val frame = stage?.wide ?: return
+        val inside = ((frame[2] - frame[0]) * STYLE_PANE - 8f) * dens
+        val side = if (isWide16x9ViewfinderActive() && styleGlass.slides) max(0, (scroll.width / 2f - inside).roundToInt()) else 0
+        if (scroll.paddingLeft != side) scroll.setPadding(side, 0, side, 0)
+        binding.styleGroup.centreEnds(scroll.width - 2f * side)
+    }
+
+    /** Lo stile scelto sta sempre in mezzo alla riga, come il suo vetro: anche il primo e l'ultimo. */
     private fun centreStyle(animate: Boolean) {
         val scroll = binding.styleScroll
-        val x = (binding.styleGroup.centreOf(currentLook.ordinal) - scroll.width / 2f).roundToInt()
+        val x = (binding.styleGroup.centreOf(currentLook.ordinal) - (scroll.width - scroll.paddingLeft - scroll.paddingRight) / 2f).roundToInt()
         if (animate) scroll.smoothScrollTo(x, 0) else scroll.scrollTo(x, 0)
     }
 
@@ -7406,6 +7428,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val about = "GcamPro ${packageVersion()} • ${activePixelLensProfile.modelDisplayName}"
         page.show(switches, listOf("Scatto", "Zoom", "Volume"), volumeKeyAction.ordinal, about)
     }
+
+    /** L'app di prova, che si installa accanto a quella del Play Store: ha in più solo la riga Diagnostica. */
+    private val isTrial: Boolean get() = packageName.endsWith(".prova")
 
     private fun packageVersion(): String = try { packageManager.getPackageInfo(packageName, 0).versionName.orEmpty() } catch (_: Exception) { "" }
 

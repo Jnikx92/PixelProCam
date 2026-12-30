@@ -118,6 +118,61 @@ class ScreenTest {
         }
     }
 
+    /** I nomi degli stili: in 4:3 sotto l'immagine; in 16:9 e nei video dentro il vetro, a metà tra la barra dello zoom e il bordo. */
+    @Test
+    fun `i nomi degli stili non toccano il bordo del vetro`() {
+        for (s in screens) {
+            val g = stage(s)
+            val name = "schermo ${s[0].toInt()}x${s[1].toInt()}"
+            assertEquals("$name: in 4:3 i nomi stanno al posto delle modalità", g.slotY, g.namesY(0f), 0.01f)
+            assertTrue("$name: in 4:3 i nomi toccano l'immagine", g.namesY(0f) - 20f >= g.photo[3])
+
+            val y = g.namesY(1f)
+            val above = y - 20f - (g.barTop - StageGeometry.LIFT + g.bar)
+            val below = g.wide[3] - StageGeometry.INSET - (y + 20f)
+            assertEquals("$name: i nomi non sono centrati", above, below, 0.01f)
+            assertTrue("$name: i nomi sono a filo del vetro ($below)", below >= 9f)
+            assertTrue("$name: in 16:9 i nomi devono salire", y < g.slotY)
+            // Mentre l'immagine cambia forma la riga sale senza tornare indietro, rimbalzo della molla compreso
+            var before = Float.MAX_VALUE
+            for (step in 0..22) { val now = g.namesY(-0.05f + step * 0.05f); assertTrue(now <= before + 0.001f && now in y - 0.01f..g.slotY + 0.01f); before = now }
+        }
+        val pixel = stage(screens[1])
+        assertEquals("Pixel 11 Pro XL: quanto salgono", 22f, pixel.slotY - pixel.namesY(1f), 0.5f)
+    }
+
+    /**
+     * La pagina Altro: ci sta tutta senza scorrere, con la riga Diagnostica dell'app di prova e senza, come nella versione finale.
+     * In 16:9 e nei video il vetro arriva in cima allo schermo, ma le scritte cominciano sotto il foro della fotocamera.
+     */
+    @Test
+    fun `la pagina Altro sta sotto la fotocamera e non lascia vuoti in fondo`() {
+        for (s in screens) {
+            val g = stage(s)
+            for (box in listOf(g.photo, g.wide)) for (last in 1..2) {
+                val name = "schermo ${s[0].toInt()}x${s[1].toInt()}, bordo alto ${box[1].toInt()}, $last righe in fondo"
+                val start = max(box[1], g.hole)
+                val tall = box[3] - start
+                val row = SheetShape.pageRow(tall, 8, last)
+                val air = SheetShape.pageAir(tall, 8, last)
+                val page = SheetShape.pageTall(row, 8, last)
+                assertTrue("$name: le scritte finiscono sotto la fotocamera", start + air >= g.hole)
+                // Solo sugli schermi molto bassi le righe sono già al minimo e la pagina scorre
+                if (row <= SheetShape.PAGE_LEAST) continue
+                assertTrue("$name: esce di ${page + air - tall}", air + page + SheetShape.PAGE_END <= tall + 0.01f)
+                assertEquals("$name: più vuoto sotto che sopra", air + SheetShape.PAGE_END, tall - air - page, 0.01f)
+                if (s[1] / s[0] < 2.3f && s[0] < 500f) assertTrue("$name: troppo vuoto ($air)", air <= 40f)
+            }
+        }
+        // Il Pixel 11 Pro XL di Nico, nei video: prima avanzavano 110 dp tutti in fondo
+        val pixel = stage(screens[1])
+        val tall = pixel.wide[3] - pixel.hole
+        assertEquals("righe nei video", 64f, SheetShape.pageRow(tall, 8, 1), 0.01f)
+        assertTrue("aria nei video", SheetShape.pageAir(tall, 8, 1) in 8f..24f)
+        assertEquals("righe in 4:3", 52.4f, SheetShape.pageRow(pixel.photo[3] - pixel.photo[1], 8, 1), 1f)
+        assertEquals("in 4:3 niente aria in più", 0f, SheetShape.pageAir(pixel.photo[3] - pixel.photo[1], 8, 1), 0.01f)
+    }
+
     /** Con una riga sola, come nei video dove non c'è altro da scegliere, il vetro è più basso della barra dello zoom. */
     @Test
     fun `la barra dello zoom non spunta da sopra le impostazioni`() {

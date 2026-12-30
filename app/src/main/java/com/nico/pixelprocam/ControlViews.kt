@@ -361,6 +361,14 @@ class ConnectedGroup @JvmOverloads constructor(context: Context, attrs: Attribut
     /** Centro del tasto [index], per portarlo in vista quando la riga scorre. */
     fun centreOf(index: Int): Float = spots.getOrNull(index)?.rect?.centerX() ?: 0f
 
+    /** In una riga che scorre, larga [room] pixel: spazio ai lati perché anche il primo e l'ultimo tasto possano stare in mezzo. */
+    fun centreEnds(room: Float) {
+        val first = spots.firstOrNull() ?: return
+        val left = max(0f, (room - first.natural) / 2f).toInt()
+        val right = max(0f, (room - spots.last().natural) / 2f).toInt()
+        if (left != paddingLeft || right != paddingRight) setPadding(left, paddingTop, right, paddingBottom)
+    }
+
     private fun measureText() {
         items.forEachIndexed { i, it ->
             val s = spots.getOrNull(i) ?: return@forEachIndexed
@@ -826,7 +834,7 @@ class StyleTitlesView @JvmOverloads constructor(context: Context, attrs: Attribu
             val seen = max(0f, 1f - abs(d) * 1.15f) * left
             if (seen <= 0.01f) continue
             words.write(seen, 7f, 0xE6000000.toInt())
-            val x = width / 2f + d * (480f + (pitch - 480f) * left) * density
+            val x = width / 2f + d * pitch * (4f - left) / 3f * density
             val centre = height / 2f - (1f - open) * 16f * density + 10f * wide * density
             val y = centre - (words.ascent() + words.descent()) / 2f
             canvas.save()

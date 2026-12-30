@@ -95,8 +95,9 @@ def panel(p, nodes=None):
 
 def fits(p, where, nodes=None, sec=9):
     """
-    Il vetro delle impostazioni combacia con l'immagine: stessi lati e stesso fondo; con Altro anche lo stesso bordo alto. Il
-    telefono emulato disegna pochi fotogrammi al secondo e il vetro ci mette di più ad arrivare: si aspetta che si fermi.
+    Il vetro delle impostazioni combacia con l'immagine: stessi lati e stesso fondo. Con Altro le voci cominciano in cima
+    all'immagine, o sotto il foro della fotocamera se l'immagine arriva fin lassù, e finiscono vicino al fondo. Il telefono
+    emulato disegna pochi fotogrammi al secondo e il vetro ci mette di più ad arrivare: si aspetta che si fermi.
     """
     end = time.time() + sec
     while True:
@@ -104,13 +105,34 @@ def fits(p, where, nodes=None, sec=9):
         glass, box = panel(p, nodes), picture(p, nodes)
         if glass:
             far = bool(p.find("morePage", nodes))
-            off = [abs(glass.l - box[0]), abs(glass.r - box[2]), abs(glass.b - box[3]), abs(glass.t - box[1]) if far else 0]
-            if max(off) <= 6 and glass.t >= box[1] - 6:
+            low = glass.t > box[1] + int(66 * p.dens) if far else False
+            if max(abs(glass.l - box[0]), abs(glass.r - box[2]), abs(glass.b - box[3])) <= 6 and glass.t >= box[1] - 6 and not low:
+                if far:
+                    last = next((n for n in nodes if n.text.startswith("GcamPro ")), None)
+                    if not last or box[3] - last.b > int(60 * p.dens):
+                        raise Fail(f"{where}: in fondo ad Altro avanza posto, l'ultima riga finisce a {last and last.b} su {box[3]}")
                 return glass
         if time.time() > end:
             raise Fail(f"{where}: il vetro non combacia con l'immagine: {(glass.l, glass.t, glass.r, glass.b)} invece di {box}" if glass else f"{where}: le impostazioni non sono aperte")
         nodes = None
         time.sleep(0.6)
+
+
+def names_ok(p, where, nodes=None):
+    """I nomi degli stili: quello scelto in mezzo. In 16:9 e nei video la riga sta dentro il vetro e non ne tocca il bordo."""
+    nodes = nodes or p.dump()
+    d, box, bar = p.dens, picture(p, nodes), p.find("zoomBar", nodes)
+    mine = next((n for n in nodes if n.desc.startswith("Stile ") and n.selected), None)
+    if not mine or not bar:
+        raise Fail(f"{where}: manca {'il nome dello stile scelto' if not mine else 'la barra dello zoom'}")
+    if abs(mine.cx - (box[0] + box[2]) // 2) > int(6 * d):
+        raise Fail(f"{where}: il nome scelto non è in mezzo: {mine.cx} invece di {(box[0] + box[2]) // 2}")
+    if mine.t > box[3]:
+        return "sotto l'immagine"
+    above, below = mine.t - (bar.t + int(60 * d)), box[3] - int(12 * d) - mine.b
+    if min(above, below) < int(8 * d) or abs(above - below) > int(4 * d):
+        raise Fail(f"{where}: i nomi non sono centrati nel vetro: sopra {above}, sotto {below} pixel")
+    return f"dentro il vetro, {above} sopra e {below} sotto"
 
 
 def gone(p, rid, what, sec=9):
@@ -355,26 +377,37 @@ def t_tour(p):
         l, t, r, b = picture(p, now)
         if not p.find("styleTitles", now):
             raise Fail("lo stile si è applicato da solo")
+        names_ok(p, "stili", now)
         p.tap_xy(r - int(42 * d), (t + b) // 2)
-        time.sleep(1.4)
+        time.sleep(2.4)
         now = p.dump()
         pic(p, "giro_stili_freccetta")
         chosen = [n.desc for n in now if n.desc.startswith("Stile ") and n.selected]
         if chosen != ["Stile Naturale"] or not p.find("styleTitles", now):
             raise Fail(f"toccando la freccetta a destra è scelto {chosen}")
+        where = names_ok(p, "stili, dopo la freccetta", now)
         p.tap_xy((l + r) // 2, (t + b) // 2)
         time.sleep(0.3)
         pic(p, "giro_stili_onda")
         gone(p, "styleTitles", "toccando il vetro lo stile non prende tutta l'immagine")
         pic(p, "giro_stili_applicato")
         p.tap("btnStylesToggle", settle=1.0)
+        return where
     step("stili", styles)
+
+    def names(where):
+        p.tap("btnStylesToggle", settle=4.0)
+        pic(p, f"giro_{where}_stili")
+        said = names_ok(p, where)
+        p.tap("btnStylesToggle", settle=1.0)
+        return said
 
     def front():
         p.tap("btnSwitchCamera", settle=3.0)
         pic(p, "giro_davanti")
         glass("davanti")
         shut("davanti")
+        return names("davanti")
     step("davanti", front)
 
     def video():
@@ -382,6 +415,7 @@ def t_tour(p):
         pic(p, "giro_video")
         glass("video")
         shut("video")
+        return names("video")
     step("video", video)
 
     p.vf = None

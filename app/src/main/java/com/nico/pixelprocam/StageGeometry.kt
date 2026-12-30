@@ -27,6 +27,9 @@ class StageGeometry(
     val margin = 8f
     val middle = width / 2f
 
+    /** Fin qui, dall'alto, c'è il foro della fotocamera frontale, allineato con l'ora: niente scritte e niente tasti. */
+    val hole: Float get() = topInset
+
     /** Riga in fondo: Stili, Foto e Video, Impostazioni. */
     val lowRow = 52f
     val lowTop = floor - lowRow
@@ -85,6 +88,15 @@ class StageGeometry(
     val bar = 48f
     val barTop = photo[3] - 58f
 
+    /**
+     * Il centro della riga con i nomi degli stili. In 4:3 sta al posto delle modalità, sul nero. In 16:9 e nei video sta dentro il
+     * vetro, a metà tra la barra dello zoom e il suo bordo basso, senza toccarli. [low]: da 0 a 1, quanto è già sceso il fondo dell'immagine.
+     */
+    fun namesY(low: Float): Float {
+        val inside = (barTop - LIFT + bar + wide[3] - INSET) / 2f
+        return slotY + (inside - slotY) * low.coerceIn(0f, 1f)
+    }
+
     /** Vero se la barra dello zoom spunta da sopra un vetro alto [tall] appoggiato al fondo dell'immagine. */
     fun barPeeks(tallFrame: Boolean, tall: Float): Boolean = (if (tallFrame) wide else photo)[3] - tall > barTop - 4f
 
@@ -105,6 +117,12 @@ class StageGeometry(
         val high = wide[1] + max(topInset - wide[1], 0f) + 12f
         val still = if (low >= topInset) low else photo[1] + 12f
         return still + (high - still) * tall
+    }
+
+    companion object {
+        /** Con gli stili aperti: quanto si alza la barra dello zoom, e quanto il vetro sta dentro l'immagine. */
+        const val LIFT = 10f
+        const val INSET = 12f
     }
 }
 
@@ -154,5 +172,25 @@ class SheetShape {
 
         /** Altezza del vetro con [rows] righe alte [row]. Con la virgola mentre se ne aggiunge o se ne toglie una. */
         fun listTall(rows: Float, row: Float): Float = HEAD + rows * row + 6f + KEYS + EDGE
+
+        /** La pagina "Altro": intestazione, righe (la più alta e la più bassa), quanto sono più basse le ultime, versione dell'app. */
+        const val BAR = 46f
+        const val PAGE_ROW = 64f
+        const val PAGE_LEAST = 44f
+        const val PAGE_LESS = 5f
+        const val ABOUT = 26f
+        /** Quanto resta almeno sotto l'ultima riga. */
+        const val PAGE_END = 10f
+
+        /** Quanto è alta una riga di "Altro" se in [tall] dp ci stanno [switches] interruttori e, sotto, [last] righe più basse. */
+        fun pageRow(tall: Float, switches: Int, last: Int): Float =
+            ((tall - HEAD - BAR - ABOUT - PAGE_END + last * PAGE_LESS) / (switches + last)).coerceIn(PAGE_LEAST, PAGE_ROW)
+
+        /** Lo spazio che avanza quando le righe sono già alte abbastanza si divide in due: questo va sopra l'intestazione, altrettanto resta sotto. */
+        fun pageAir(tall: Float, switches: Int, last: Int): Float =
+            max(0f, (tall - PAGE_END - pageTall(pageRow(tall, switches, last), switches, last)) / 2f)
+
+        /** Quanto è alta tutta la pagina, con le righe alte [row]. */
+        fun pageTall(row: Float, switches: Int, last: Int): Float = HEAD + BAR + switches * row + last * (row - PAGE_LESS) + ABOUT
     }
 }
