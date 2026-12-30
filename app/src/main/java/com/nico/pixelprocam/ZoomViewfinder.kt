@@ -34,8 +34,8 @@ interface ZoomPainter {
     /** Fa girare una volta a vuoto un programma dello zoom, [step] da 0 a 2: il primo uso è lento. */
     fun warm(step: Int, compositor: ZoomCompositor, camera: Int)
 
-    /** Il fotogramma della fotocamera, intero e senza passaggi in corso. */
-    fun paintCamera(camera: Int, width: Int, height: Int, matrix: FloatArray)
+    /** Il fotogramma della fotocamera, intero e senza passaggi in corso. [recording]: va nel filmato, non nel mirino. */
+    fun paintCamera(camera: Int, width: Int, height: Int, matrix: FloatArray, recording: Boolean)
 
     /** Ciò che si vede nel mirino durante uno zoom. */
     fun paintViewfinder(compositor: ZoomCompositor, matrix: FloatArray)
@@ -599,7 +599,7 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
                     if (!output.recording) continue
                     paint(output, input.matrix, input.ts) { matrix ->
                         if (moving) painter.paintRecording(compositor, matrix, if (direct) input.textureId else 0)
-                        else painter.paintCamera(input.textureId, input.width, input.height, matrix)
+                        else painter.paintCamera(input.textureId, input.width, input.height, matrix, true)
                     }
                 }
                 if (moving) {
@@ -608,7 +608,7 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
                     for (output in outputs) {
                         if (output.recording || output.miniature) continue
                         paint(output, input.matrix, input.ts) { matrix ->
-                            painter.paintCamera(input.textureId, input.width, input.height, matrix)
+                            painter.paintCamera(input.textureId, input.width, input.height, matrix, false)
                         }
                     }
                     if (canFollow && compositor.hasPicture) drawMiniature()

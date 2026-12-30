@@ -1,7 +1,6 @@
 package com.nico.pixelprocam
 
 import android.Manifest
-import android.animation.ArgbEvaluator
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.Activity
@@ -9,26 +8,25 @@ import android.content.ClipData
 import android.content.ComponentName
 import android.content.ContentUris
 import android.content.ContentValues
-import android.database.ContentObserver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import android.content.res.Configuration
+import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BitmapRegionDecoder
-import android.graphics.Rect
-import android.graphics.RectF
 import android.graphics.Canvas
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Gainmap
 import android.graphics.ImageFormat
-import android.graphics.Paint
 import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.RenderEffect
-import android.graphics.Shader
 import android.graphics.SurfaceTexture
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.TransitionDrawable
@@ -45,6 +43,7 @@ import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
 import android.hardware.camera2.params.RggbChannelVector
 import android.hardware.display.DisplayManager
+import android.media.MediaActionSound
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
@@ -56,17 +55,11 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.Settings
-import android.transition.AutoTransition
-import android.transition.ChangeBounds
-import android.transition.ChangeImageTransform
-import android.transition.TransitionManager
-import android.transition.TransitionSet
 import android.util.Log
 import android.util.Range
 import android.util.Size
-import android.util.TypedValue
 import android.view.Choreographer
-import android.view.GestureDetector
+import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.OrientationEventListener
@@ -75,14 +68,13 @@ import android.view.Surface
 import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.view.animation.AnimationUtils
 import android.view.animation.Interpolator
 import android.view.animation.LinearInterpolator
 import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
-import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -121,8 +113,6 @@ import androidx.camera.video.Recording
 import androidx.camera.video.VideoCapture
 import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
-import androidx.constraintlayout.widget.ConstraintLayout
-import androidx.constraintlayout.widget.ConstraintSet
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import androidx.core.util.Consumer
@@ -130,11 +120,9 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.core.view.updatePadding
 import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.Lifecycle
 import com.nico.pixelprocam.databinding.ActivityMainBinding
-import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -144,16 +132,17 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.exp
-import kotlin.math.sin
-import kotlin.math.sqrt
 import kotlin.math.ln
-import kotlin.math.atan2
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sign
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
 class MainActivity : AppCompatActivity(), SensorEventListener {
@@ -3302,7 +3291,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun bindGraded(provider: ProcessCameraProvider, selector: CameraSelector, preview: Preview, video: VideoCapture<Recorder>): Camera {
         val processor = AppleGradeSurfaceProcessor()
         syncVideoGlProcessorUniforms(processor)
-        processor.setLook(currentLook, alsoViewfinder = false)
+        processor.setLook(currentLook)
         val group = UseCaseGroup.Builder()
             .addUseCase(preview)
             .addUseCase(video)
@@ -6802,7 +6791,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     /** Lo stile dentro il filmato: nel mirino ci pensa già il vetro, dove il telefono lo permette. */
     private fun applyVideoLook() {
-        activeVideoGlProcessor?.setLook(currentLook, alsoViewfinder = false)
+        activeVideoGlProcessor?.setLook(currentLook)
     }
 
     // ---- controlli manuali
@@ -9724,9 +9713,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun applyOpticalStabilizationOption(builder: CaptureRequestOptions.Builder) {
-        val magicForceStable = isMagicCaptureMode && magicProStableEnabled && !isFrontCamera
         if (supportsOis) {
-            val enableOis = opticalStabilizationEnabled || magicForceStable || (isZoomStabilizationActive && !isFrontCamera)
+            val enableOis = opticalStabilizationEnabled || (isZoomStabilizationActive && !isFrontCamera)
             builder.setCaptureRequestOption(
                 CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
                 if (enableOis) {
@@ -9739,7 +9727,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && supportsPreviewStabilization) {
             // Oltre 15x solo se la si chiede con il suo pulsante: accenderla da sé a metà zoom fermerebbe l'immagine
             val steadyZoom = isZoomStabilizationActive && (isZoomStabilizationLocked || zoomFollower == null)
-            if (isVideoMode || isQuickVideoRebindSession || (!isFrontCamera && (steadyZoom || magicForceStable))) {
+            if (isVideoMode || isQuickVideoRebindSession || (!isFrontCamera && (steadyZoom))) {
                 builder.setCaptureRequestOption(
                     CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
                     CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_PREVIEW_STABILIZATION
@@ -10242,15 +10230,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         lastSavedMimeType = "image/jpeg"
         binding.ivLastPhoto.setImageDrawable(null)
         binding.ivVideoThumbBadge.visibility = View.GONE
-        binding.tvGalleryPlaceholder.visibility = View.VISIBLE
         setQuickShareDockVisible(false)
         refreshScreen()
-        val curStatus = binding.tvStatus.text?.toString().orEmpty()
-        if (curStatus.contains("condividere", ignoreCase = true) ||
-            curStatus.contains("salvat", ignoreCase = true)
-        ) {
-            showStatus(buildDefaultStatusText())
-        }
     }
 
     private fun verifyOrRefreshLastSavedMedia() {
@@ -10270,12 +10251,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         loadVideoThumbnail(nextUri)
                     } else {
                         loadPhotoThumbnail(nextUri)
-                    }
-                    val curStatus = binding.tvStatus.text?.toString().orEmpty()
-                    if (curStatus.contains("condividere", ignoreCase = true) ||
-                        curStatus.contains("salvat", ignoreCase = true)
-                    ) {
-                        showStatus(buildDefaultStatusText())
                     }
                 } else {
                     clearGalleryThumbnailAndResetUi()

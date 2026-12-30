@@ -6,13 +6,16 @@ import android.opengl.GLES20
 import android.opengl.Matrix
 import androidx.camera.core.CameraEffect
 import androidx.core.util.Consumer
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.math.exp
 
 /**
  * Effetto GPU OpenGL ES 2.0 condiviso tra Preview e VideoCapture (CameraX CameraEffect).
  * Garantisce corrispondenza cromatica al 100% tra ciò che appare nel mirino e il file MP4 salvato:
  * - Denoising edge-aware SOLO sulla crominanza YCbCr in bassa luce (luminanza intatta -> zero impastamento).
- * - Matrice cromatica unificata (LensColorHarmonizer 4 sensori + eventuale Stile Fotografico attivo).
+ * - Matrice cromatica unificata (LensColorHarmonizer 4 sensori + eventuale regolazione Ombre).
+ * - Stile scelto ([Look]) solo nel filmato: nel mirino lo mette il vetro ([StyleGlass]), con la stessa tabella.
  * - Curva tonale filmica stile Apple (ancoraggio neri puliti + roll-off morbido alte luci + desaturazione ombre estreme).
  * - Timestamp hardware via EGLExt.eglPresentationTimeANDROID per cadenza frame perfetta sul MediaCodec.
  * - Zoom fluido e cambi di lente nascosti, nel mirino e nel filmato ([ZoomViewfinder]).
@@ -39,6 +42,8 @@ class AppleGradeSurfaceProcessor private constructor(private val painter: VideoG
         blackPointAnchor: Float,
         hlRolloff: Float
     ) = painter.updateParameters(colorMatrix, lowLightBlend, chromaStrength, blackPointAnchor, hlRolloff)
+
+    fun setLook(look: Look) = painter.setLook(look)
 }
 
 /** Resa colore dei video. Lo stesso calcolo per l'immagine ferma e per quella composta durante uno zoom. */
@@ -61,7 +66,12 @@ class VideoGradePainter : ZoomPainter {
             uniform float uBlackAnchor;
             uniform float uHighlightRolloff;
             uniform float uLowLightFactor;
+            uniform sampler2D uLook;
+            uniform vec3 uLookMix;
         """
+
+        // Unità grafica della tabella degli stili: le prime sono dei fotogrammi
+        private const val LOOK_UNIT = 6
 
         private const val GRADE_FUNCTIONS = """
             vec3 rgbToYCbCr(vec3 rgb) {
@@ -96,6 +106,25 @@ class VideoGradePainter : ZoomPainter {
                 rgb = mix(vec3(finalLuma), rgb, shadowDesat);
 
                 return clamp(rgb, 0.0, 1.0);
+            }
+
+            // Uno stile per riga di quadri: vedi Look.screenTable
+            vec3 lookAt(float look, vec3 rgb) {
+                vec3 q = rgb * 15.0;
+                float low = floor(q.b);
+                float high = min(low + 1.0, 15.0);
+                float v = (look * 16.0 + q.g + 0.5) / 160.0;
+                vec3 a = texture2D(uLook, vec2((low * 16.0 + q.r + 0.5) / 256.0, v)).rgb;
+                vec3 b = texture2D(uLook, vec2((high * 16.0 + q.r + 0.5) / 256.0, v)).rgb;
+                return mix(a, b, q.b - low);
+            }
+
+            // uLookMix: stile di prima, stile di adesso, quanto si è già passati (negativo = nessuno stile)
+            vec3 styled(vec3 rgb) {
+                if (uLookMix.z < 0.0) return rgb;
+                vec3 now = lookAt(uLookMix.y, rgb);
+                if (uLookMix.z >= 1.0) return now;
+                return mix(lookAt(uLookMix.x, rgb), now, uLookMix.z);
             }
         """
 
@@ -144,14 +173,14 @@ class VideoGradePainter : ZoomPainter {
 
                 vec3 rgb = yCbCrToRgb(vec3(centerYcc.x, finalChroma));
 
-                gl_FragColor = vec4(grade(rgb), 1.0);
+                gl_FragColor = vec4(styled(grade(rgb)), 1.0);
             }
         """
 
         // Immagine composta durante uno zoom: dura mezzo secondo, la pulizia del colore non si noterebbe
         private const val ZOOM_MAIN = """
             void main() {
-                gl_FragColor = vec4(grade(composite(vTex)), 1.0);
+                gl_FragColor = vec4(styled(grade(composite(vTex))), 1.0);
             }
         """
         private const val ZOOM_FRAGMENT =
@@ -169,6 +198,8 @@ class VideoGradePainter : ZoomPainter {
         val blackAnchor = GLES20.glGetUniformLocation(program, "uBlackAnchor")
         val highlightRolloff = GLES20.glGetUniformLocation(program, "uHighlightRolloff")
         val lowLightFactor = GLES20.glGetUniformLocation(program, "uLowLightFactor")
+        val look = GLES20.glGetUniformLocation(program, "uLook")
+        val lookMix = GLES20.glGetUniformLocation(program, "uLookMix")
     }
 
     private var cameraProgram = 0
@@ -222,7 +253,20 @@ class VideoGradePainter : ZoomPainter {
         colorMatrixGl = glMat
     }
 
+    @Volatile private var wantedLook = Look.ORIGINAL
+    private var lookBefore = Look.ORIGINAL
+    private var lookNow = Look.ORIGINAL
+    private var lookSinceNs = 0L
+    private var lookUsedNs = 0L
+    private var lookTexture = 0
+
+    /** Lo stile da mettere nel filmato. A registrazione in corso si passa dall'uno all'altro in un quarto di secondo. */
+    fun setLook(look: Look) {
+        wantedLook = look
+    }
+
     override fun setUp() {
+        lookTexture = tableTexture()
         cameraProgram = ZoomCompositor.buildProgram(VERTEX_SHADER, CAMERA_FRAGMENT)
         cameraGrade = Grade(cameraProgram)
         locPosition = GLES20.glGetAttribLocation(cameraProgram, "aPosition")
@@ -244,8 +288,65 @@ class VideoGradePainter : ZoomPainter {
     private val shown = FloatArray(19)
     private var shownNs = 0L
 
-    private fun apply(g: Grade?) {
+    private fun tableTexture(): Int {
+        val table = Look.screenTable()
+        val pixels = ByteBuffer.allocateDirect(table.size * 4).order(ByteOrder.nativeOrder())
+        for (c in table) {
+            pixels.put((c shr 16).toByte()).put((c shr 8).toByte()).put(c.toByte()).put(0xFF.toByte())
+        }
+        pixels.position(0)
+        val name = IntArray(1)
+        GLES20.glGenTextures(1, name, 0)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0 + LOOK_UNIT)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, name[0])
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        val side = Look.SCREEN_SIDE
+        GLES20.glTexImage2D(
+            GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, side * side, side * Look.entries.size, 0,
+            GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, pixels
+        )
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        return name[0]
+    }
+
+    /** Prepara lo stile per il disegno che segue: nel mirino mai, nel filmato quello scelto. */
+    private fun applyLook(g: Grade, recording: Boolean) {
+        if (g.look < 0) return
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0 + LOOK_UNIT)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lookTexture)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glUniform1i(g.look, LOOK_UNIT)
+        var mix = -1f
+        if (recording) {
+            val now = System.nanoTime()
+            val wanted = wantedLook
+            if (now - lookUsedNs > 400_000_000L) {
+                // Comincia un filmato: subito lo stile giusto, nessuna sfumatura da quello di prima
+                lookBefore = wanted
+                lookNow = wanted
+                lookSinceNs = 0L
+            }
+            lookUsedNs = now
+            var t = ((now - lookSinceNs) / 0.25e9).coerceIn(0.0, 1.0)
+            if (t >= 1.0) {
+                lookBefore = lookNow
+                if (wanted != lookNow) {
+                    lookNow = wanted
+                    lookSinceNs = now
+                    t = 0.0
+                }
+            }
+            if (lookBefore != Look.ORIGINAL || lookNow != Look.ORIGINAL) mix = (t * t * (3.0 - 2.0 * t)).toFloat()
+        }
+        GLES20.glUniform3f(g.lookMix, lookBefore.ordinal.toFloat(), lookNow.ordinal.toFloat(), mix)
+    }
+
+    private fun apply(g: Grade?, recording: Boolean) {
         g ?: return
+        applyLook(g, recording)
         val now = System.nanoTime()
         val k = if (shownNs == 0L) 1f else (1.0 - exp(-(now - shownNs) / 0.11e9)).toFloat()
         shownNs = now
@@ -260,7 +361,7 @@ class VideoGradePainter : ZoomPainter {
         GLES20.glUniform1f(g.lowLightFactor, shown[18])
     }
 
-    override fun paintCamera(camera: Int, width: Int, height: Int, matrix: FloatArray) {
+    override fun paintCamera(camera: Int, width: Int, height: Int, matrix: FloatArray, recording: Boolean) {
         GLES20.glUseProgram(cameraProgram)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, camera)
@@ -268,7 +369,7 @@ class VideoGradePainter : ZoomPainter {
         GLES20.glUniformMatrix4fv(locTexMatrix, 1, false, matrix, 0)
         GLES20.glUniform2f(locTexelSize, 1.0f / width, 1.0f / height)
         GLES20.glUniform1f(locChromaDenoise, chromaDenoise)
-        apply(cameraGrade)
+        apply(cameraGrade, recording)
         ZoomCompositor.quad(locPosition, locTexCoord)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0)
     }
@@ -277,34 +378,34 @@ class VideoGradePainter : ZoomPainter {
         if (step == 2) {
             val pass = miniaturePass ?: return
             GLES20.glUseProgram(pass.program)
-            apply(miniatureGrade)
+            apply(miniatureGrade, false)
             compositor.warmMiniature(pass)
             return
         }
         val pass = (if (step == 0) zoomPass else recordPass) ?: return
         GLES20.glUseProgram(pass.program)
-        apply(if (step == 0) zoomGrade else recordGrade)
+        apply(if (step == 0) zoomGrade else recordGrade, false)
         compositor.warm(pass, if (step == 0) 0 else camera)
     }
 
     override fun paintViewfinder(compositor: ZoomCompositor, matrix: FloatArray) {
         val pass = zoomPass ?: return
         GLES20.glUseProgram(pass.program)
-        apply(zoomGrade)
+        apply(zoomGrade, false)
         compositor.drawWith(pass, matrix)
     }
 
     override fun paintRecording(compositor: ZoomCompositor, matrix: FloatArray, camera: Int) {
         val pass = (if (camera > 0) recordPass else zoomPass) ?: return
         GLES20.glUseProgram(pass.program)
-        apply(if (camera > 0) recordGrade else zoomGrade)
+        apply(if (camera > 0) recordGrade else zoomGrade, true)
         compositor.drawRecording(pass, matrix, camera)
     }
 
     override fun paintMiniature(compositor: ZoomCompositor, matrix: FloatArray, width: Int, height: Int) {
         val pass = miniaturePass ?: return
         GLES20.glUseProgram(pass.program)
-        apply(miniatureGrade)
+        apply(miniatureGrade, false)
         compositor.drawMiniature(matrix, width, height, pass)
     }
 
@@ -314,6 +415,8 @@ class VideoGradePainter : ZoomPainter {
         miniaturePass = null
         zoomPass?.let { GLES20.glDeleteProgram(it.program) }
         recordPass?.let { GLES20.glDeleteProgram(it.program) }
+        if (lookTexture != 0) GLES20.glDeleteTextures(1, intArrayOf(lookTexture), 0)
+        lookTexture = 0
         cameraProgram = 0
         zoomPass = null
         recordPass = null
