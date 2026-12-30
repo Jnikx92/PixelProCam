@@ -116,7 +116,8 @@ class RoundButton @JvmOverloads constructor(context: Context, attrs: AttributeSe
         paint.color = ColorUtils.blendARGB(if (clear) colors.veil else colors.key, colors.accent, lit)
         canvas.drawPath(path, paint)
         sheen.draw(canvas, path, box, density, on)
-        val ink = ColorUtils.blendARGB(colors.text, colors.onAccent, lit)
+        // Di colpo a metà: sfumando, per un attimo l'icona avrebbe lo stesso grigio del fondo
+        val ink = if (lit > 0.5f) colors.onAccent else colors.text
         val word = caption
         canvas.save()
         if (turn != 0f) canvas.rotate(turn, w / 2f, h / 2f)
@@ -364,7 +365,8 @@ class ConnectedGroup @JvmOverloads constructor(context: Context, attrs: Attribut
             if (!faded) paint.color = fade(paint.color, 0.45f)
             canvas.drawPath(path, paint)
             sheens[i].draw(canvas, path, s.rect, density, lit > 0.5f)
-            var ink = ColorUtils.blendARGB(colors.text, colors.onAccent, lit)
+            // Il colore della scritta cambia di colpo a metà: sfumando, per un attimo sarebbe uguale al fondo
+            var ink = if (lit > 0.5f) colors.onAccent else colors.text
             if (!faded) ink = fade(ink, 0.45f)
             val item = items[i]
             if (item.glyph != null) item.glyph.draw(canvas, s.rect.centerX(), s.rect.centerY(), 27f * density, ink, turn)

@@ -276,8 +276,12 @@ def t_video(p):
     mode(p, "Notturno")
     time.sleep(1.5)
     pic(p, "video_notturno")
-    p.tap("btnCameraSettings", settle=1.4)
+    # In Video il telefono emulato disegna 3 immagini al secondo: la cornice ci mette di più a fermarsi
+    p.tap("btnCameraSettings", settle=6)
     pic(p, "impostazioni_video")
+    sheet, bar = p.find("settingsSheet"), p.find("zoomBar")
+    if bar and sheet and bar.cy > sheet.t:
+        raise Fail(f"in Video le impostazioni coprono la barra dello zoom: barra a {bar.cy}, pannello da {sheet.t}")
     tap_desc(p, "Fatto")
     return f"filmato {grey:.1f} (0 = grigio), {vfmt(v)}"
 

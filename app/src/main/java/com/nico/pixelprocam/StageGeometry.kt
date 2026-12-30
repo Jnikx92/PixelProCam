@@ -69,7 +69,7 @@ class StageGeometry(
 
     /** Aprendo le impostazioni il mirino si alza e il pannello prende il posto dei tasti. */
     val sheetTop = photo[3] - 52f * tight
-    private val photoLifted = floatArrayOf(photo[0], max(margin, photo[1] - 56f * tight), photo[2], photo[3] - 56f * tight)
+    private val photoLifted = floatArrayOf(photo[0], max(min(photo[1], max(topInset, margin)), photo[1] - 56f * tight), photo[2], photo[3] - 56f * tight)
     private val wideLifted = floatArrayOf(wide[0], wide[1], wide[2], photo[3] - 56f * tight)
 
     /** Barra dello zoom: sempre alla stessa altezza rispetto ai tasti, così cambiando formato non si muove. */

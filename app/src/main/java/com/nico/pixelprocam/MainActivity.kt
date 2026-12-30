@@ -151,6 +151,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         /** Cambio di modalità: in quanto tempo il mirino si copre, e quando si riapre la fotocamera. */
         const val MODE_FADE_MS = 170L
         const val REOPEN_DELAY_MS = 230L
+        /** Quanto si aspetta al massimo, oltre a quel ritardo, che la cornice finisca di spostarsi. */
+        const val STAGE_PATIENCE_MS = 260L
         /** Comparsa e scomparsa dei comandi sopra la barra zoom (Sfocato, Luce Notte). */
         const val CONTROLS_FADE_MS = 200L
         val TIMERS = listOf(0, 3, 5, 10)
@@ -2578,24 +2580,32 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     /**
-     * Riapre la fotocamera tra un attimo. Il ritardo normale basta perché il mirino sia già coperto e le animazioni della
-     * barra zoom e delle modalità siano finite: riaprirla tiene occupato lo schermo per qualche fotogramma.
+     * Riapre la fotocamera tra un attimo. Riaprirla tiene occupato lo schermo per qualche fotogramma: il ritardo normale
+     * basta perché il mirino sia già coperto, e poi si aspetta che la cornice si sia fermata. Riaprendola prima, a metà
+     * dell'allungamento si vedeva un inceppamento.
      */
     private fun scheduleCameraRebind(delayMs: Long = REOPEN_DELAY_MS) {
         pendingRebindRunnable?.let { mainHandler.removeCallbacks(it) }
-        val runnable = Runnable {
-            pendingRebindRunnable = null
-            bindCameraUseCases(animateTransition = false, alreadyCapturedTransition = true)
+        val latest = SystemClock.uptimeMillis() + delayMs + STAGE_PATIENCE_MS
+        val runnable = object : Runnable {
+            override fun run() {
+                if (stageMoves() && SystemClock.uptimeMillis() < latest) mainHandler.postDelayed(this, 10L) else rebindNow()
+            }
         }
         pendingRebindRunnable = runnable
         mainHandler.postDelayed(runnable, delayMs)
+    }
+
+    private fun rebindNow() {
+        pendingRebindRunnable = null
+        bindCameraUseCases(animateTransition = false, alreadyCapturedTransition = true)
     }
 
     /** Si vuole scattare o registrare subito dopo aver cambiato modalità: la fotocamera si riapre adesso. */
     private fun finishPendingRebind() {
         val pending = pendingRebindRunnable ?: return
         mainHandler.removeCallbacks(pending)
-        pending.run()
+        rebindNow()
     }
 
     private fun getZoomStabBufferScale(): Float {
@@ -5989,15 +5999,20 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var stage: StageGeometry? = null
     private val stageNow = FloatArray(4)
     /** Bordo alto, bordo basso e impostazioni: tre molle, perché l'immagine salga prima di scendere. */
-    private val stageTall = Spring(0f, 330f, 27f)
-    private val stageLow = Spring(0f, 190f, 28f)
-    private val stageOpen = Spring(0f, 300f, 28f)
+    private val stageTall = Spring(0f, 620f, 40f)
+    private val stageLow = Spring(0f, 460f, 42f)
+    private val stageOpen = Spring(0f, 460f, 38f)
     private val stageMotion = Motion { dt ->
         val a = stageTall.step(dt)
         val b = stageLow.step(dt)
         val c = stageOpen.step(dt)
         placeViewfinder()
         a || b || c
+    }
+
+    /** La cornice si sta ancora spostando in modo che si veda: l'ultimo punto, che la molla fa piano, non conta. */
+    private fun stageMoves(): Boolean = stageMotion.running && listOf(stageTall, stageLow, stageOpen).any {
+        abs(it.target - it.value) > 0.012f || abs(it.speed) > 0.25f
     }
 
     /** Lo stile scelto. All'apertura è sempre Originale. */
