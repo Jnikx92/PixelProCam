@@ -189,7 +189,8 @@ class StyleGlass(private val target: View) {
             seed = (seed + 7.31f) % 97f
             target.setRenderEffect(
                 GlassShaders.style(
-                    density, look, if (still) 0f else min(1f, open.value), 5f + 30f * min(1f, abs(pace) / 5f), shine, seed, panes
+                    target.width.toFloat(), target.height.toFloat(), density, look,
+                    if (still) 0f else min(1f, open.value), 5f + 30f * min(1f, abs(pace) / 5f), shine, seed, panes
                 )
             )
             applied = if (still) name else "si muove"
@@ -258,7 +259,7 @@ object GlassShaders {
             float3 c = float3(content.eval(xy - b.yz * k * 26.0 * dens).rgb);
             c = mix(c, tone, 0.34) * 0.9 + 0.03;
             float u = dot(b.yz, float2(-0.4, -0.92));
-            c += smoothstep(1.4, 0.1, abs(b.x + 1.0)) * (0.12 + 0.5 * pow(max(u, 0.0), 1.4) + 0.26 * pow(max(-u, 0.0), 2.0));
+            c += (1.0 - smoothstep(0.1, 1.4, abs(b.x + 1.0))) * (0.12 + 0.5 * pow(max(u, 0.0), 1.4) + 0.26 * pow(max(-u, 0.0), 2.0));
             c = clamp(c, 0.0, 1.0);
             return half4(half3(c * a), half(a + shade));
         }
@@ -267,6 +268,7 @@ object GlassShaders {
     const val STYLE = """
         uniform shader content;
         uniform shader lut;
+        uniform float2 size;
         uniform float dens;
         uniform float still;
         uniform float merge;
@@ -297,6 +299,11 @@ object GlassShaders {
             float n = noise(floor(p * 1.5) + seed) - 0.5;
             return c + n * g * (1.2 - 0.7 * dot(c, float3(0.333)));
         }
+        // Ai bordi dello schermo il vetro guarda anche fuori dall'immagine: lì la si vede riflessa
+        float3 seen(float2 q) {
+            q = abs(q);
+            return float3(content.eval(size - abs(size - q)).rgb);
+        }
         half4 main(float2 xy) {
             float2 p = xy / dens;
             half4 raw = content.eval(xy);
@@ -323,24 +330,24 @@ object GlassShaders {
             float3 below = look(0.0, float3(raw.rgb)) * (1.0 - open * (0.42 + 0.3 * exp(-max(m.x, 0.0) / 10.0)));
             if (m.x >= 0.8) return half4(half3(below), raw.a);
             float cover = 1.0 - smoothstep(-0.5, 0.8, m.x);
-            float blend = 0.5 * (1.0 - smoothstep(0.0, 1.0, (d2 - d1) / merge));
+            float both = 0.5 * (1.0 - smoothstep(0.0, 1.0, (d2 - d1) / merge));
             float k = 1.0 - clamp(-m.x / 21.0, 0.0, 1.0);
             float e = k * k * k * open;
             float2 off = -m.yz * e * 42.0 * dens;
             float u = dot(m.yz, float2(-0.5, -0.86));
-            float line = (smoothstep(1.5, 0.1, abs(m.x + 1.2)) * (0.26 + 0.74 * pow(max(u, 0.0), 1.5) + 0.5 * pow(max(-u, 0.0), 2.2))
-                + smoothstep(7.0, 0.0, abs(m.x + 9.0)) * 0.1 * max(u, 0.0)) * open;
+            float line = ((1.0 - smoothstep(0.1, 1.5, abs(m.x + 1.2))) * (0.26 + 0.74 * pow(max(u, 0.0), 1.5) + 0.5 * pow(max(-u, 0.0), 2.2))
+                + (1.0 - smoothstep(0.0, 7.0, abs(m.x + 9.0))) * 0.1 * max(u, 0.0)) * open;
             float ray = dot(p - mine.xy, normalize(float2(1.0, 0.42))) / 230.0;
-            float gleam = shine * (0.16 * smoothstep(0.42, 0.0, abs(ray + 0.12)) + 0.08 * smoothstep(0.12, 0.0, abs(ray - 0.42)));
+            float gleam = shine * (0.16 * (1.0 - smoothstep(0.0, 0.42, abs(ray + 0.12))) + 0.08 * (1.0 - smoothstep(0.0, 0.12, abs(ray - 0.42))));
             float3 c;
             if (e > 0.002) {
                 float2 z = off * e * 0.2;
-                c = float3(content.eval(xy + off + z).r, content.eval(xy + off).g, content.eval(xy + off - z).b);
+                c = float3(seen(xy + off + z).r, seen(xy + off).g, seen(xy + off - z).b);
             } else {
                 c = float3(raw.rgb);
             }
             float3 o = look(one, c);
-            if (blend > 0.004) o = mix(o, look(two, c), blend);
+            if (both > 0.004) o = mix(o, look(two, c), both);
             o = rough(one, o, p);
             o = mix(o, float3(1.0), min(1.0, e * 0.09 + line * 0.85 + gleam));
             o = mix(below, o, cover);
@@ -379,7 +386,9 @@ object GlassShaders {
     private var styleShader: Any? = null
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-    fun style(density: Float, look: Look, open: Float, merge: Float, shine: Float, seed: Float, panes: FloatArray): RenderEffect {
+    fun style(
+        width: Float, height: Float, density: Float, look: Look, open: Float, merge: Float, shine: Float, seed: Float, panes: FloatArray
+    ): RenderEffect {
         val s = (styleShader as? RuntimeShader) ?: RuntimeShader(STYLE).also { fresh ->
             val n = Look.SCREEN_SIDE
             val table = Bitmap.createBitmap(Look.screenTable(), n * n, n * Look.entries.size, Bitmap.Config.ARGB_8888)
@@ -389,6 +398,8 @@ object GlassShaders {
             fresh.setFloatUniform("grain", FloatArray(Look.entries.size) { Look.entries[it].grain })
             styleShader = fresh
         }
+        // Mezzo pixel dentro: sull'ultima riga un bordo trasparente si vedrebbe
+        s.setFloatUniform("size", width - 0.5f, height - 0.5f)
         s.setFloatUniform("dens", density)
         s.setFloatUniform("still", look.ordinal.toFloat())
         s.setFloatUniform("merge", merge)

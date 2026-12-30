@@ -72,7 +72,7 @@ public class Schermo {
         node.getBoundsInScreen(r);
         OUT.println(clean(node.getViewIdResourceName()) + "\t" + clean(node.getText()) + "\t"
                 + clean(node.getContentDescription()) + "\t" + clean(node.getPackageName()) + "\t"
-                + clean(node.getClassName()) + "\t" + (node.isEnabled() ? 1 : 0) + "\t"
+                + clean(node.getClassName()) + "\t" + (node.isEnabled() ? 1 : 0) + (node.isSelected() ? "s" : "") + "\t"
                 + r.left + "\t" + r.top + "\t" + r.right + "\t" + r.bottom);
         if (depth > 60) return;
         for (int i = 0; i < node.getChildCount(); i++) {

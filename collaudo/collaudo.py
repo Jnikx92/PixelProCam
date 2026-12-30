@@ -49,7 +49,8 @@ class Row:
         f = line.split("\t")
         self.id = f[0].split("/")[-1]
         self.text, self.desc, self.pkg, self.cls = f[1:5]
-        self.enabled = f[5] == "1"
+        self.enabled = f[5].startswith("1")
+        self.selected = f[5].endswith("s")
         self.l, self.t, self.r, self.b = map(int, f[6:10])
         self.cx, self.cy = (self.l + self.r) // 2, (self.t + self.b) // 2
         self.w, self.h = self.r - self.l, self.b - self.t
@@ -63,6 +64,7 @@ class Node:
         self.pkg = e.get("package", "")
         self.cls = e.get("class", "")
         self.enabled = e.get("enabled") == "true"
+        self.selected = e.get("selected") == "true"
         m = re.match(r"\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]", e.get("bounds", "[0,0][0,0]"))
         self.l, self.t, self.r, self.b = map(int, m.groups())
 
@@ -265,10 +267,10 @@ class Phone:
         d = f"/data/data/{self.pkg}/shared_prefs"
         f = f"{d}/{PREFS}.xml"
         old = self.sh(f"cat {f} 2>/dev/null")
-        line = f'<boolean name="zoom_sync_enabled" value="{"true" if self.fluid else "false"}" />'
+        line = f'<boolean name="collaudo_zoom_fluido" value="{"true" if self.fluid else "false"}" />'
         if line in old:
             return
-        body = re.sub(r'\s*<boolean name="zoom_sync_enabled"[^>]*/>', "", old) if "<map>" in old else \
+        body = re.sub(r'\s*<boolean name="collaudo_zoom_fluido"[^>]*/>', "", old) if "<map>" in old else \
             "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n</map>\n"
         body = body.replace("<map>", "<map>\n    " + line, 1)
         tmp = os.path.join(self.out, "prefs.xml")
@@ -2103,7 +2105,7 @@ def main():
             results.append({"prova": name, "gruppo": group, "esito": "NON ESEGUITA", "nota": "tempo scaduto"})
             continue
         t = time.time()
-        p.fluid = a.mirino == "fluido" or (a.mirino == "auto" and group in ("zoom", "notte"))
+        p.fluid = a.mirino == "fluido" or (a.mirino == "auto" and group in ("zoom", "notte", "fluido"))
         try:
             note = fn(p) or ""
             state = "OK"

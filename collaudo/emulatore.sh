@@ -24,7 +24,7 @@ INI="$ANDROID_AVD_HOME/tel.avd/config.ini"
 # Stesso schermo in dp ma con un quarto dei pixel: qui disegna il processore e a piena risoluzione va a 2 fotogrammi al secondo
 sed -i -E '/^(hw\.lcd\.|hw\.ramSize|hw\.cpu\.ncore|hw\.camera|hw\.keyboard|vm\.heapSize|disk\.dataPartition|skin\.|showDeviceFrame)/d' "$INI"
 {
-  echo "hw.lcd.width=720"; echo "hw.lcd.height=1560"; echo "hw.lcd.density=280"; echo "skin.name=720x1560"; echo "skin.path=_no_skin"
+  echo "hw.lcd.width=${SCHERMO_L:-720}"; echo "hw.lcd.height=${SCHERMO_A:-1560}"; echo "hw.lcd.density=280"; echo "skin.name=${SCHERMO_L:-720}x${SCHERMO_A:-1560}"; echo "skin.path=_no_skin"
   echo "hw.ramSize=3584"; echo "hw.cpu.ncore=$(nproc)"; echo "disk.dataPartition.size=4G"
   echo "hw.camera.back=$CAM"; echo "hw.camera.front=emulated"; echo "hw.keyboard=yes"; echo "vm.heapSize=512"
 } >> "$INI"

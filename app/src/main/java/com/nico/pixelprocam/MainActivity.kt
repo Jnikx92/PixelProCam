@@ -327,7 +327,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var videoFps: Int = 60
     private var hevcVideoEnabled: Boolean = false
     private val supportsHevc10Bit: Boolean get() = activeFacts?.video?.hdr != null
-    private var activeVideoUsingHevc: Boolean = false
     private var portraitPhotoAspectRatio: PhotoAspectRatio = PhotoAspectRatio.RATIO_4_3
     private var photoAspectRatio: PhotoAspectRatio = PhotoAspectRatio.RATIO_4_3
     private var oneHandZoomEnabled: Boolean = true
@@ -341,7 +340,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var ultraHdrEnabled: Boolean = false
     private var supportsUltraHdr: Boolean = false
     private var activePhotoUsingUltraHdr: Boolean = false
-    private var supportsMaxResUltraHdr: Boolean = false
     private var pixelShadowBoostEnabled: Boolean = false
     private val portraitBokehEngine by lazy { PortraitBokehEngine() }
     private var portraitBlurLevel: PortraitBokehEngine.BlurLevel = PortraitBokehEngine.BlurLevel.AUTO
@@ -351,7 +349,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var isAfAeLocked: Boolean = false
     private var continuousAutoFocusEnabled: Boolean = true
     private var isSettingsPanelVisible: Boolean = false
-    private var actualCaptureResolutionText: String = ""
     private var sensorSupportsHighRes50Mp: Boolean = false
     private var rearHighRes50Mp: Boolean = false
     /** Davanti: foto alla misura più grande che il telefono concede alle app (fino ai 42 MP del sensore). */
@@ -496,7 +493,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     // Molla morbida iOS (pannelli, fogli, transizioni UI — zero scatti)
     private val iosInterpolator: Interpolator = IosSpringInterpolator(damping = 0.92f, angularFreq = 7.6f)
     // Molla lenta e vellutata dedicata alla rotazione Verticale <-> Orizzontale e ai numeri zoom
-    private val iosRotationInterpolator: Interpolator = IosSpringInterpolator(damping = 0.96f, angularFreq = 5.4f)
     private var lastDisplayRotation: Int = Surface.ROTATION_0
     // Molla tattile iOS (tasti, otturatore, pillole attive — micro-rimbalzo organico ~1.8%)
     private val iosSpringTactile: Interpolator = IosSpringInterpolator(damping = 0.78f, angularFreq = 8.2f)
@@ -640,7 +636,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     @Volatile private var isQuickVideoRebindSession: Boolean = false
     @Volatile private var pendingStartQuickVideoAfterBind: Boolean = false
     @Volatile private var quickVideoPendingStopOnStart: Boolean = false
-    @Volatile private var quickVideoPrebound: Boolean = false
     private var quickHoldFingerDown: Boolean = false
     private var quickHoldTriggered: Boolean = false
     private var quickHoldStartRawX: Float = 0f
@@ -780,7 +775,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     // Solo dove il mirino non può calcolare la curva da sé (estensioni di Google, oltre lo zoom massimo dell'hardware)
     private val fallbackZoomInterpolator = PathInterpolator(0.30f, 0.0f, 0.22f, 1.0f)
     private var isPresetTapTransition: Boolean = false
-    private var presetTapTargetHwZoom: Float = -1f
     private var presetTapTargetDisplayZoom: Float? = null
 
     // Media recente per condivisione 1-tap + sincronizzazione automatica rullino (anche dopo eliminazione in Google Foto)
@@ -1031,7 +1025,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         opticalStabilizationEnabled = true
         maxMediaQualityEnabled = true
         lensColorHarmonyMode = LensColorHarmonyMode.AUTO
-        zoomSyncEnabled = true
+        // La chiave la scrive solo il collaudo: sui telefoni emulati la scheda grafica finta è troppo lenta
+        zoomSyncEnabled = prefs.getBoolean("collaudo_zoom_fluido", true)
         secondCameraMiniature = false
         burstFusionEnabled = true
         lensMemory = prefs.getString("lens_memory_photo", null).orEmpty()
@@ -2151,10 +2146,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         return false
     }
 
-    private fun hasPhysicalMacro(): Boolean {
-        return discoveredRearSensors.containsKey(RearSensorSlot.MACRO)
-    }
-
     private fun isRearPortraitMode(): Boolean {
         return !isFrontCamera && !isVideoMode && currentPhotoMode == PhotoMode.PORTRAIT
     }
@@ -2909,12 +2900,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 val hdr = if (hevcVideoEnabled && !simpleSession && !paintsVideo()) videoLimits?.hdr else null
 
                 try {
-                    activeVideoUsingHevc = false
                     val inHdr = if (hdr == null) null else try {
                         val video = videoCase(hdr)
                         val bound = provider.bindToLifecycle(this, baseSelector, preview, video)
                         videoCapture = video
-                        activeVideoUsingHevc = true
                         activeVideoHdr = CameraFacts.hdrName(hdr)
                         bound
                     } catch (e: Exception) {
@@ -2930,7 +2919,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 } catch (_: Exception) {
                     // Fallback sicuro se la lente non supporta quel frame rate fisso o H.265/HEVC 10-bit
                     usedVideoFpsFallback = true
-                    activeVideoUsingHevc = false
                     activeVideoLockedFpsRange = null
                     provider.unbindAll()
                     releaseActiveVideoGlEffect()
@@ -2957,7 +2945,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 // Sessione video dedicata 2-stream pulita (Preview 16:9 + VideoCapture 16:9, ZERO ImageCapture/ZSL):
                 // evita corruzione stride YUV / fasce verdi nei cambi lente (0.5x <-> 1x <-> 5x) su ISP Tensor/Pixel.
                 imageCapture = null
-                quickVideoPrebound = false
                 val quickQuality = QualitySelector.fromOrderedList(
                     listOf(Quality.FHD, Quality.HD),
                     FallbackStrategy.lowerQualityOrHigherThan(Quality.FHD)
@@ -2974,7 +2961,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     .also { b -> targetFpsRange?.let { b.setTargetFrameRate(it) } }
                     .build()
                 videoCapture = quickVideoCap
-                activeVideoUsingHevc = false
                 try {
                     // Come in Video: lo zoom col dito resta fluido e lo stile finisce anche nel filmato
                     if (simpleSession) provider.bindToLifecycle(this, baseSelector, preview, quickVideoCap)
@@ -3003,7 +2989,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 }
             } else {
                 videoCapture = null
-                quickVideoPrebound = false
                 activePhotoUsingUltraHdr = false
                 val captureBuilder = ImageCapture.Builder()
                     .also { tunePhotoRequest(it, provider, effectiveSelector) }
@@ -3219,31 +3204,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             // Applica zoom iniziale coerente con la modalità scelta
             sendZoomAfterStart()
             boundCamera.cameraControl.enableTorch(flashMode == FlashMode.TORCH)
-
-            val boundRes = imageCapture?.resolutionInfo?.resolution
-            val ultraMaxTarget = if (!isVideoPipeline && shouldUseHighResPhotoCapture()) {
-                resolveUltraHighResTarget(preferUltraHdr = ultraHdrEnabled)
-            } else {
-                null
-            }
-            val ultraMaxRes = ultraMaxTarget?.size
-            supportsMaxResUltraHdr = if (!isVideoPipeline) {
-                resolveUltraHighResTarget(preferUltraHdr = true)?.supportsHardwareUltraHdr == true
-            } else {
-                false
-            }
-            val effectiveDisplayRes = when {
-                ultraMaxRes != null && (boundRes == null ||
-                    ultraMaxRes.width.toLong() * ultraMaxRes.height.toLong() > boundRes.width.toLong() * boundRes.height.toLong()) ->
-                    ultraMaxRes
-                else -> boundRes
-            }
-            actualCaptureResolutionText = if (effectiveDisplayRes != null) {
-                val mp = (effectiveDisplayRes.width.toLong() * effectiveDisplayRes.height.toLong()) / 1_000_000.0
-                String.format(Locale.US, "%.0f MP (%d×%d)", mp, effectiveDisplayRes.width, effectiveDisplayRes.height)
-            } else {
-                ""
-            }
 
             isAfAeLocked = false
             applyCamera2ProControls()
@@ -4206,7 +4166,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         isSmoothZoomLoopRunning = false
         isUserActivelyScrubbingZoom = false
         isPresetTapTransition = false
-        presetTapTargetHwZoom = -1f
         Choreographer.getInstance().removeFrameCallback(smoothZoomFrameCallback)
     }
 
@@ -4245,7 +4204,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         isUserActivelyScrubbingZoom = isScrubbing
         if (isScrubbing) {
             isPresetTapTransition = false
-            presetTapTargetHwZoom = -1f
         } else {
             isPresetTapTransition = isPresetTap
         }
@@ -9502,32 +9460,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         return rearHighRes50Mp
     }
 
-    private fun getCurrentPhotoMpNumber(): String {
-        if (!isFrontCamera && selectedRearSensor == RearSensorSlot.MACRO) {
-            return (discoveredRearSensors[RearSensorSlot.MACRO]?.maxMegapixels ?: 2).toString()
-        }
-        return if (isFrontCamera) {
-            val boundRes = imageCapture?.resolutionInfo?.resolution
-            val mp = if (boundRes != null) {
-                (boundRes.width.toDouble() * boundRes.height.toDouble()) / 1_000_000.0
-            } else {
-                activePixelLensProfile.front.maxMegapixels.toDouble()
-            }
-            if (mp in 9.5..11.2) "10,5" else mp.roundToInt().coerceIn(8, 20).toString()
-        } else if (shouldUseHighResPhotoCapture()) {
-            val activeRearMp = if (selectedRearSensor != RearSensorSlot.AUTO) {
-                discoveredRearSensors[selectedRearSensor]?.maxMegapixels
-            } else {
-                null
-            }
-            (activeRearMp ?: activePixelLensProfile.rearHighResMpValue).toString()
-        } else {
-            activePixelLensProfile.rearStandardMpValue.toString()
-        }
-    }
-
-    private fun getCurrentPhotoMpLabel(): String = "${getCurrentPhotoMpNumber()} MP"
-
     /** Megapixel della foto che verrà salvata davvero, non quelli del catalogo. Null finché il mirino non è agganciato. */
     private fun realPhotoMpLabel(): String? {
         val size = imageCapture?.resolutionInfo?.resolution ?: return null
@@ -9657,16 +9589,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             cm.postConcat(buildActiveStyleColorMatrix())
         }
         return cm
-    }
-
-    private fun triggerTransientLensAwbLock() {
-        if (lensColorHarmonyMode == LensColorHarmonyMode.OFF || !supportsAwbLock || wbModeIndex != 0) return
-        mainHandler.removeCallbacks(releaseTransientAwbLockRunnable)
-        if (!isTransientAwbLockActive) {
-            isTransientAwbLockActive = true
-            applyCamera2ProControls()
-        }
-        mainHandler.postDelayed(releaseTransientAwbLockRunnable, 680L)
     }
 
     /** Bit al secondo del filmato. A 10 bit si usa H.265, che a parità di qualità ne chiede meno. */
@@ -10040,6 +9962,18 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 else -> "non disponibile"
             },
             "Fusione multi-scatto" to (if (burstFusionEnabled) "attiva" else "spenta"),
+            "Video HDR offerti da questa fotocamera" to (activeFacts?.readVideo()?.ranges?.joinToString()?.ifEmpty { null } ?: "nessuno"),
+            "Video HDR scelto/attivo" to "$hevcVideoEnabled / ${activeVideoHdr.ifEmpty { "no" }}",
+            "Frontale, misura piena" to (discoveredFrontSensor?.cameraId?.let { id ->
+                rawCaptureHelper.probeHighResJpegSpec(id, preferWide16x9 = false)?.size?.let { "${it.width}x${it.height}" }
+            } ?: "non offerta alle app"),
+            "Vetro" to when {
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU -> "semplice"
+                GlassShaders.plateWorks && GlassShaders.styleWorks -> "completo"
+                else -> "semplice, programma grafico rifiutato"
+            },
+            "Schermo" to String.format(Locale.US, "%.0f x %.0f dp, alto %.0f, basso %.0f", binding.rootLayout.width / dens, binding.rootLayout.height / dens, insetTopPx / dens, insetBottomPx / dens),
+            "Ultimo messaggio" to lastStatus,
             "Memoria app" to "${Runtime.getRuntime().maxMemory() / 1_048_576} MB"
         ) + shotLog.eventLines().map { "Evento" to it } +
             shotLog.lines().mapIndexed { i, line -> "Scatto ${i + 1}" to line }
@@ -10099,22 +10033,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             nightSightQuickMode = NightSightQuickMode.AUTO
         }
     }
-
-    private data class LensPillSnap(
-        val cx: Float,
-        val cy: Float,
-        val text: String,
-        val textSizePx: Float,
-        val alpha: Float
-    )
-
-    private data class LensMorphSnapshot(
-        val horizontal: Boolean,
-        val bgScreenRect: RectF,
-        val indScreenRect: RectF?,
-        val prevActiveBtn: View?,
-        val visiblePills: Map<View, LensPillSnap>
-    )
 
     private fun getValidShutterValues(): List<Long> {
         return shutterValuesNs.filter { it in exposureTimeRange.lower..exposureTimeRange.upper }
