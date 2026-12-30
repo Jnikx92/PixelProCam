@@ -10,7 +10,7 @@ on:
         description: 'Versione di Android'
         default: '34'
       solo:
-        description: 'Gruppi (vuoto = tutti): schermata, fluido, misure, monkey'
+        description: 'Gruppi (vuoto = tutti): schermata, fluido, misure, blocco, monkey'
         default: ''
   push:
     branches: [ 'collaudo/**' ]
@@ -54,7 +54,7 @@ jobs:
       - name: Prove
         run: |
           python3 collaudo/schermata.py --titolo "Android ${{ inputs.android || '34' }}" --pkg com.nico.gcampro.prova --apk apk/emulato.apk \
-            --schermo "$RUNNER_TEMP/schermo.jar" --out risultati --solo "${{ inputs.solo }}" --monkey 1500 --max-min 13
+            --schermo "$RUNNER_TEMP/schermo.jar" --out risultati --solo "${{ inputs.solo }}" --monkey 1200 --max-min 14
       - name: Registro
         if: always()
         run: adb logcat -d -v time | grep -E "GcamPro|AndroidRuntime|FATAL|RuntimeShader|SkSL" | tail -400 > risultati/registro.txt || true

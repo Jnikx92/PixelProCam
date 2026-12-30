@@ -359,6 +359,10 @@ def t_modes(p):
         out.append(f"{name}: {fmt(good_photo(p, p.shoot(sec=45)[0]))}")
         p.check_live(f"{name} dopo lo scatto", 20)
     mode(p, "Foto")
+    # Il Ritratto si apre a 2x da sé: tornando in Foto si deve ritrovare lo zoom di prima
+    z = asked_zoom(p)
+    if z and abs(z - 1) > 0.05:
+        raise Fail(f"tornando in Foto dopo Ritratto e Macro lo zoom resta a {z}")
     # E strisciando sull'immagine si passa a quella accanto
     l, t, r, b = picture(p)
     p.swipe(l + (r - l) * 0.75, (t + b) // 2, l + (r - l) * 0.25, (t + b) // 2, 260)
@@ -561,6 +565,56 @@ def t_small(p):
     finally:
         p.sh("wm size reset; wm density reset; settings put system font_scale 1.0")
         time.sleep(3)
+
+
+@test("Aperta dalla schermata di blocco: si scatta, ma per guardare le foto si sblocca", "blocco")
+def t_lock(p):
+    fresh(p)
+    p.shoot()
+    p.stop()
+
+    def policy():
+        return p.sh("dumpsys window policy | grep -E 'showing=|occluded=|secure='").replace("\n", " ")
+
+    def on_top():
+        return p.sh("dumpsys window | grep mCurrentFocus").strip()
+
+    try:
+        p.sh("locksettings set-pin 1234")
+        p.sh("input keyevent SLEEP")
+        time.sleep(3)
+        p.sh("input keyevent WAKEUP")
+        time.sleep(2)
+        if "showing=true" not in policy():
+            raise Skip("il telefono emulato non si blocca: " + policy()[:120])
+        p.sh(f"am start -W -a android.media.action.STILL_IMAGE_CAMERA_SECURE -p {p.pkg}")
+        time.sleep(12)
+        img = pic(p, "blocco_aperta")
+        g = p.wait_id("btnGallery", 15)
+        spot = np.asarray(img.crop((g.l + 12, g.t + 12, g.r - 12, g.b - 12)).convert("L"), dtype=np.float32)
+        if spot.std() > 6:
+            raise Fail("a telefono bloccato si vede l'ultima foto")
+        i = good_photo(p, p.shoot()[0])
+        time.sleep(2)
+        p.tap("btnGallery", settle=3)
+        pic(p, "blocco_galleria")
+        if p.pkg in on_top():
+            raise Fail("toccando la galleria a telefono bloccato non viene chiesto lo sblocco: " + on_top())
+        if "showing=true" not in policy():
+            raise Fail("toccando la galleria il telefono si è sbloccato da solo")
+        p.sh("input keyevent BACK")
+        time.sleep(1.5)
+        p.sh("input keyevent SLEEP")
+        time.sleep(3)
+        p.sh("input keyevent WAKEUP")
+        time.sleep(2)
+        pic(p, "blocco_dopo")
+        if p.pkg in on_top():
+            raise Fail("spento e riacceso lo schermo, l'app resta aperta sopra il blocco")
+        return fmt(i)
+    finally:
+        p.sh("locksettings clear --old 1234; input keyevent WAKEUP; wm dismiss-keyguard")
+        time.sleep(2)
 
 
 @test("Tocchi casuali", "monkey")

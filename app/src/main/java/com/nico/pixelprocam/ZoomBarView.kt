@@ -15,6 +15,7 @@ import android.widget.Button
 import androidx.core.graphics.ColorUtils
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
@@ -138,16 +139,19 @@ class ZoomBarView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         glass.draw(canvas, cap, half, density, colors.panel)
         val hold = held.value.coerceIn(0f, 1f)
 
+        // Puntini e numeri svaniscono prima che la goccia li tocchi, e nessun puntino esce dal vetro
         if (hold > 0f) {
-            paint.color = fade(0xFFFFFFFF.toInt(), 0.75f * hold)
             for (i in 0 until scale.length.roundToInt()) for (f in DOTS) {
                 val at = xOf(i + f)
-                if (abs(at - x) > 40f * density && at < cap.right - 12f * density) canvas.drawCircle(at, y, 1.5f * density, paint)
+                val seen = min((abs(at - x) / density - 34f) / 8f, ((cap.right - at) / density - 14f) / 6f).coerceIn(0f, 1f)
+                if (seen == 0f) continue
+                paint.color = fade(0xFFFFFFFF.toInt(), 0.75f * hold * seen)
+                canvas.drawCircle(at, y, 1.5f * density, paint)
             }
         }
         scale.stops.forEachIndexed { i, z ->
             val at = xOf(i.toFloat())
-            val seen = ((abs(at - x) / density - 36f) / 10f).coerceIn(0f, 1f)
+            val seen = ((abs(at - x) / density - 40f) / 10f).coerceIn(0f, 1f)
             if (seen > 0f) {
                 number.alpha = (255 * seen).toInt()
                 write(canvas, ZoomScale.label(z).dropLast(1), at, y, number)

@@ -2910,7 +2910,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 val hdr = if (hevcVideoEnabled && !simpleSession && !paintsVideo()) videoLimits?.hdr.orEmpty() else emptyList()
 
                 try {
-                    val inHdr = hdr.firstNotNullOfOrNull { kind ->
+                    fun hdrKey(kind: CameraFacts.Hdr) = "${facts?.cameraId} ${CameraFacts.hdrName(kind.range)} $effectiveVideoRes $effectiveVideoFps"
+                    val inHdr = hdr.filter { hdrKey(it) !in refusedHdr }.firstNotNullOfOrNull { kind ->
                         try {
                             val video = videoCase(kind.range, kind.bySource)
                             val bound = provider.bindToLifecycle(this, baseSelector, preview, video)
@@ -2919,9 +2920,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                             bound
                         } catch (e: Exception) {
                             shotLog.event("video ${CameraFacts.hdrName(kind.range)} rifiutato: ${e.message.orEmpty().take(80)}")
+                            refusedHdr.add(hdrKey(kind))
                             provider.unbindAll()
                             null
                         }
+                    }
+                    if (hdr.isNotEmpty()) {
+                        if (inHdr == null && !hdrRefused) notice("Con questa qualità il telefono non dà l'HDR alle app")
+                        hdrRefused = inHdr == null
                     }
                     inHdr ?: videoCase(DynamicRange.SDR).let { video ->
                         videoCapture = video
@@ -3208,6 +3214,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             }
 
             camera = boundCamera
+            imageCapture?.setFlashMode(mapImageCaptureFlashMode())
             watchViewfinder(boundCamera)
             inspectCameraCapabilities(boundCamera)
             observeZoomState(boundCamera)
@@ -6640,7 +6647,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         syncNightQuickMode()
         startCameraTransition()
         // Davanti Foto e Video hanno numeri diversi: si riparte da 1x, come aprendo la frontale
-        if (isFrontCamera) desiredZoomRatio = FrontZoom.START
+        desiredZoomRatio = if (isFrontCamera) FrontZoom.START else openingZoom(currentPhotoMode, desiredZoomRatio)
         syncStage()
         refreshNow()
         scheduleCameraRebind()
@@ -6660,7 +6667,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         if (flashMode != FlashMode.TORCH) flashMode = FlashMode.OFF
         startCameraTransition()
         if (isFrontCamera) desiredZoomRatio = FrontZoom.START
-        else if (desiredZoomRatio > 20.0f) desiredZoomRatio = 20.0f
+        else desiredZoomRatio = min(20f, chosenZoom())
+        zoomOfMode = 0f
         syncStage()
         refreshNow()
         scheduleCameraRebind()
@@ -6701,9 +6709,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         isFrontCamera = goingToFront
         if (isFrontCamera) {
             desiredZoomRatio = FrontZoom.START
+            zoomOfMode = 0f
             if (videoFps !in listOf(30, 60)) videoFps = 30
         } else {
-            desiredZoomRatio = if (isVideoMode) 1.0f else zoomForPhotoMode(currentPhotoMode, 1.0f)
+            desiredZoomRatio = if (isVideoMode) 1.0f else openingZoom(currentPhotoMode, 1.0f)
         }
         currentDigitalExtraScale = 1.0f
         resetManualControls(applyNow = false)
@@ -6812,10 +6821,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     /** Vero se il filmato ha colori scelti da chi riprende: li mette il nostro programma grafico, che a 10 bit non lavora. */
     private fun paintsVideo(): Boolean = currentLook != Look.ORIGINAL || styleShadowsOffset != 0
 
+    /** Combinazioni di fotocamera, HDR e qualità che il telefono ha già rifiutato: riprovarle rallenterebbe e basta. */
+    private val refusedHdr = HashSet<String>()
+    private var hdrRefused = false
+
     /** Con l'HDR acceso, scegliere uno stile porta il video a quello normale; toglierlo lo riporta in HDR. */
     private fun matchVideoPath() {
         if (!isVideoMode || !hevcVideoEnabled || !supportsHevc10Bit || activeRecording != null || openRecordings > 0) return
-        if (paintsVideo() == activeVideoHdr.isEmpty()) return
+        if (paintsVideo() == activeVideoHdr.isEmpty() || (hdrRefused && !paintsVideo())) return
         if (paintsVideo()) notice("Con uno stile il video è senza HDR")
         startCameraTransition()
         scheduleCameraRebind(delayMs = 450L)
@@ -7255,6 +7268,23 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         refreshScreen()
     }
 
+    private var zoomBeforeMode = 0f
+    private var zoomOfMode = 0f
+
+    /** Lo zoom scelto da chi fotografa: quello messo da sé entrando in Ritratto o in Macro non conta, se nessuno l'ha toccato. */
+    private fun chosenZoom(): Float {
+        val now = zoomGoal()
+        return if (zoomOfMode > 0f && abs(now - zoomOfMode) < 0.05f) zoomBeforeMode else now
+    }
+
+    /** Lo zoom con cui aprire [mode] venendo da [from], ricordando se l'ha deciso la modalità. */
+    private fun openingZoom(mode: PhotoMode, from: Float): Float {
+        val opens = zoomForPhotoMode(mode, from)
+        zoomBeforeMode = from
+        zoomOfMode = if (abs(opens - from) > 0.05f) opens else 0f
+        return opens
+    }
+
     /** Zoom con cui si apre una modalità venendo da [current]: di solito lo stesso, se quella modalità lo permette. */
     private fun zoomForPhotoMode(mode: PhotoMode, current: Float): Float {
         if (isFrontCamera || selectedRearSensor != RearSensorSlot.AUTO) return current
@@ -7274,7 +7304,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         val prevMode = currentPhotoMode
         val prevWasUwMacro = isRearUwMacroMode()
-        val zoomNow = zoomGoal()
+        val zoomNow = chosenZoom()
         currentPhotoMode = mode
         val nextIsUwMacro = isRearUwMacroMode()
         val uwDirectOpenable = discoveredRearSensors[RearSensorSlot.ULTRAWIDE]?.openableCameraId != null
@@ -7293,7 +7323,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         resetManualControls(applyNow = false)
 
         // Impostazioni dedicate per ogni modalità GCam (rispettando il sensore se bloccato)
-        val targetZoom = zoomForPhotoMode(mode, zoomNow)
+        val targetZoom = openingZoom(mode, zoomNow)
         nightSightQuickMode = if (mode == PhotoMode.NIGHT) NightSightQuickMode.ON else NightSightQuickMode.AUTO
         val reopens = reopensCamera()
         if (mode == PhotoMode.PORTRAIT) {
