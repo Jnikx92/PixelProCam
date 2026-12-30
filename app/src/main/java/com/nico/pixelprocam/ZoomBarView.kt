@@ -45,6 +45,8 @@ class ZoomBarView @JvmOverloads constructor(context: Context, attrs: AttributeSe
     private val pill = RectF()
     private val glass = GlassPlate(this)
     private val spots = ArrayList<View>()
+    private var words = emptyList<String>()
+    private var halves = FloatArray(0)
     private val held = Spring(0f, 420f, 24f)
     private val motion = Motion { dt -> val m = held.step(dt); invalidate(); m }
     private val slop = max(5f * density, ViewConfiguration.get(context).scaledTouchSlop * 0.7f)
@@ -92,6 +94,8 @@ class ZoomBarView @JvmOverloads constructor(context: Context, attrs: AttributeSe
     private fun rebuild() {
         removeAllViews()
         spots.clear()
+        words = scale.stops.map { ZoomScale.label(it).dropLast(1) }
+        halves = FloatArray(words.size) { number.measureText(words[it]) / 2f / density }
         for (z in scale.stops) {
             // Il disegno lo fa la barra; questi servono a chi usa TalkBack
             val spot = object : View(context) {
@@ -149,12 +153,13 @@ class ZoomBarView @JvmOverloads constructor(context: Context, attrs: AttributeSe
                 canvas.drawCircle(at, y, 1.5f * density, paint)
             }
         }
-        scale.stops.forEachIndexed { i, z ->
+        for (i in words.indices) {
             val at = xOf(i.toFloat())
-            val seen = ZoomScale.numberSeen(at / density, x / density)
+            val word = words[i]
+            val seen = ZoomScale.numberSeen(at / density, x / density, halves[i])
             if (seen > 0f) {
                 number.alpha = (255 * seen).toInt()
-                write(canvas, ZoomScale.label(z).dropLast(1), at, y, number)
+                write(canvas, word, at, y, number)
             }
         }
 

@@ -52,9 +52,15 @@ jobs:
           SCHERMO_L: 784
           SCHERMO_A: 1744
       - name: Prove
+        env:
+          CHIESTO: ${{ inputs.solo }}
+          MESSAGGIO: ${{ github.event.head_commit.message }}
         run: |
+          # Caricando un ramo si sceglie che cosa provare scrivendo nel messaggio, per esempio, [solo: ~Stili,blocco]
+          SOLO="$CHIESTO"
+          [ -n "$SOLO" ] || SOLO=$(printf '%s' "$MESSAGGIO" | sed -n 's/.*\[solo: \([^]]*\)\].*/\1/p' | head -1)
           python3 collaudo/schermata.py --titolo "Android ${{ inputs.android || '34' }}" --pkg com.nico.gcampro.prova --apk apk/emulato.apk \
-            --schermo "$RUNNER_TEMP/schermo.jar" --out risultati --solo "${{ inputs.solo }}" --monkey 1200 --max-min 14
+            --schermo "$RUNNER_TEMP/schermo.jar" --out risultati --solo "$SOLO" --monkey 1200 --max-min 14
       - name: Registro
         if: always()
         run: adb logcat -d -v time | grep -E "GcamPro|AndroidRuntime|FATAL|RuntimeShader|SkSL" | tail -400 > risultati/registro.txt || true

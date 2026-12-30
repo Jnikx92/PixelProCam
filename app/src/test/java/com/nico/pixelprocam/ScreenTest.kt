@@ -110,12 +110,12 @@ class ScreenTest {
             scale.stops.forEachIndexed { i, z ->
                 val half = if (z == 0.5f) 11.5f else if (z == 10f) 10f else 5f
                 val gap = abs(i * step - pill) - half - swollen
-                assertTrue("a $zoom il numero $z è sotto la pillola", gap > 0f || ZoomScale.numberSeen(i * step, pill) < 0.1f)
+                assertTrue("a $zoom il numero $z è sotto la pillola", gap > 0f || ZoomScale.numberSeen(i * step, pill, half) < 0.1f)
             }
         }
         assertTrue("trascinando i puntini tra i numeri ci devono essere", dots > 2000)
         // Da fermi sul numero accanto un numero si legge per intero
-        assertEquals(1f, ZoomScale.numberSeen(step, 0f), 0f)
+        assertEquals(1f, ZoomScale.numberSeen(step, 0f, 11.5f), 0f)
     }
 
     @Test

@@ -25,6 +25,7 @@ import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * Il riquadro del mirino, con gli angoli tondi. Tiene i suoi contenuti in un nodo di disegno a parte, così il vetro che ci
@@ -144,7 +145,8 @@ class StyleGlass(private val target: View) {
     private var shine = 0f
     private var pace = 0f
     private var seed = 0f
-    private val panes = FloatArray(Look.entries.size * 4)
+    private val panes = FloatArray(GlassShaders.PANES * 4)
+    private var firstPane = 0
     private var applied = ""
 
     /** Il vetro scorrevole c'è solo da Android 13. Prima gli stili si vedono, senza vetro. */
@@ -190,7 +192,7 @@ class StyleGlass(private val target: View) {
             target.setRenderEffect(
                 GlassShaders.style(
                     target.width.toFloat(), target.height.toFloat(), density, look,
-                    if (still) 0f else min(1f, open.value), 5f + 30f * min(1f, abs(pace) / 5f), shine, seed, panes
+                    if (still) 0f else min(1f, open.value), 5f + 30f * min(1f, abs(pace) / 5f), shine, seed, firstPane, panes
                 )
             )
             applied = if (still) name else "si muove"
@@ -213,10 +215,13 @@ class StyleGlass(private val target: View) {
         val o = max(0f, open.value)
         val rush = min(1f, abs(pace) / 3.2f)
         val step = 480f + (pitch - 480f) * o
-        for (i in Look.entries.indices) {
+        // Solo i vetri vicini: gli altri sono fuori dallo schermo
+        firstPane = floor(place.value - 1.7f).toInt() + 1
+        for (n in 0 until GlassShaders.PANES) {
+            val i = firstPane + n
             val d = i - place.value
-            val near = abs(d) < 1.7f && o > 0.001f
-            val k = i * 4
+            val near = i in Look.entries.indices && abs(d) < 1.7f && o > 0.001f
+            val k = n * 4
             panes[k] = if (near) w / 2f + d * step else 0f
             panes[k + 1] = if (near) h / 2f else 0f
             panes[k + 2] = if (near) (236f + (176f - 236f) * o) * (w / 396f) * (1f + rush * 0.012f) else 0f
@@ -228,6 +233,9 @@ class StyleGlass(private val target: View) {
 /** I programmi grafici del vetro. Se il telefono li rifiuta si passa alle versioni semplici, senza che l'app se ne accorga. */
 object GlassShaders {
     private const val TAG = "GcamPro"
+
+    /** Vetri che si possono vedere insieme mentre scorrono. */
+    const val PANES = 4
 
     // Rettangolo tondo: quanto si è lontani dal bordo (negativo dentro) e da che parte si esce
     private const val BOX = """
@@ -253,7 +261,6 @@ object GlassShaders {
             float3 b = box((xy - cap.xy) / dens, cap.zw / dens, corner / dens);
             float a = 1.0 - smoothstep(-0.5, 0.8, b.x);
             float shade = 0.2 * exp(-max(b.x, 0.0) / 6.0) * (1.0 - a);
-            if (b.x > 0.8) return half4(0.0, 0.0, 0.0, half(shade));
             float k = 1.0 - clamp(-b.x / 13.0, 0.0, 1.0);
             k = k * k * k;
             float3 c = float3(content.eval(xy - b.yz * k * 26.0 * dens).rgb);
@@ -265,6 +272,8 @@ object GlassShaders {
         }
     """
 
+    // Le letture dell'immagine si fanno sempre tutte, per ogni punto: metterle dentro un "se" che cambia da un punto a
+    // quello accanto lascia al programma grafico del telefono un risultato non definito, che si vede come puntini sul bordo
     const val STYLE = """
         uniform shader content;
         uniform shader lut;
@@ -275,8 +284,8 @@ object GlassShaders {
         uniform float seed;
         uniform float open;
         uniform float shine;
-        uniform float4 pane[10];
-        uniform float grain[10];
+        uniform float first;
+        uniform float4 pane[$PANES];
     """ + BOX + """
         float3 look(float k, float3 c) {
             c = clamp(c, 0.0, 1.0) * 15.0;
@@ -292,10 +301,9 @@ object GlassShaders {
             q += dot(q, q.yzx + 33.33);
             return fract((q.x + q.y) * q.z);
         }
+        // Quanta grana ha uno stile sta nell'ultima riga della tabella
         float3 rough(float k, float3 c, float2 p) {
-            float g = 0.0;
-            for (int i = 0; i < 10; i++) { if (abs(float(i) - k) < 0.5) { g = grain[i]; } }
-            if (g < 0.004) return c;
+            float g = float(lut.eval(float2(k + 0.5, 160.5)).r) * 0.25;
             float n = noise(floor(p * 1.5) + seed) - 0.5;
             return c + n * g * (1.2 - 0.7 * dot(c, float3(0.333)));
         }
@@ -316,19 +324,18 @@ object GlassShaders {
             float d1 = 1000.0;
             float d2 = 1000.0;
             float4 mine = pane[0];
-            for (int i = 0; i < 10; i++) {
+            for (int i = 0; i < $PANES; i++) {
                 float4 v = pane[i];
                 if (v.z > 0.0 && abs(p.x - v.x) <= v.z + 40.0) {
                     float3 b = box(p - v.xy, v.zw, 34.0);
                     float h = max(merge - abs(m.x - b.x), 0.0) / merge;
                     float w = b.x < m.x ? 1.0 - 0.5 * h : 0.5 * h;
-                    if (b.x < d1) { d2 = d1; two = one; d1 = b.x; one = float(i); mine = v; }
-                    else if (b.x < d2) { d2 = b.x; two = float(i); }
+                    if (b.x < d1) { d2 = d1; two = one; d1 = b.x; one = first + float(i); mine = v; }
+                    else if (b.x < d2) { d2 = b.x; two = first + float(i); }
                     m = float3(min(m.x, b.x) - h * h * merge * 0.25, mix(m.yz, b.yz, w));
                 }
             }
             float3 below = look(0.0, float3(raw.rgb)) * (1.0 - open * (0.42 + 0.3 * exp(-max(m.x, 0.0) / 10.0)));
-            if (m.x >= 0.8) return half4(half3(below), raw.a);
             float cover = 1.0 - smoothstep(-0.5, 0.8, m.x);
             float both = 0.5 * (1.0 - smoothstep(0.0, 1.0, (d2 - d1) / merge));
             float k = 1.0 - clamp(-m.x / 21.0, 0.0, 1.0);
@@ -339,19 +346,12 @@ object GlassShaders {
                 + (1.0 - smoothstep(0.0, 7.0, abs(m.x + 9.0))) * 0.1 * max(u, 0.0)) * open;
             float ray = dot(p - mine.xy, normalize(float2(1.0, 0.42))) / 230.0;
             float gleam = shine * (0.16 * (1.0 - smoothstep(0.0, 0.42, abs(ray + 0.12))) + 0.08 * (1.0 - smoothstep(0.0, 0.12, abs(ray - 0.42))));
-            float3 c;
-            if (e > 0.002) {
-                float2 z = off * e * 0.2;
-                c = float3(seen(xy + off + z).r, seen(xy + off).g, seen(xy + off - z).b);
-            } else {
-                c = float3(raw.rgb);
-            }
-            float3 o = look(one, c);
-            if (both > 0.004) o = mix(o, look(two, c), both);
-            o = rough(one, o, p);
+            float2 z = off * e * 0.2;
+            float3 c = float3(seen(xy + off + z).r, seen(xy + off).g, seen(xy + off - z).b);
+            float3 o = rough(one, mix(look(one, c), look(two, c), both), p);
             o = mix(o, float3(1.0), min(1.0, e * 0.09 + line * 0.85 + gleam));
-            o = mix(below, o, cover);
-            return half4(half3(clamp(o, 0.0, 1.0)), raw.a);
+            o = mix(below, clamp(o, 0.0, 1.0), cover);
+            return half4(half3(o), raw.a);
         }
     """
 
@@ -387,15 +387,17 @@ object GlassShaders {
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     fun style(
-        width: Float, height: Float, density: Float, look: Look, open: Float, merge: Float, shine: Float, seed: Float, panes: FloatArray
+        width: Float, height: Float, density: Float, look: Look, open: Float, merge: Float, shine: Float, seed: Float, first: Int, panes: FloatArray
     ): RenderEffect {
         val s = (styleShader as? RuntimeShader) ?: RuntimeShader(STYLE).also { fresh ->
             val n = Look.SCREEN_SIDE
-            val table = Bitmap.createBitmap(Look.screenTable(), n * n, n * Look.entries.size, Bitmap.Config.ARGB_8888)
+            val tall = n * Look.entries.size
+            val table = Bitmap.createBitmap(n * n, tall + 1, Bitmap.Config.ARGB_8888)
+            table.setPixels(Look.screenTable(), 0, n * n, 0, 0, n * n, tall)
+            for (style in Look.entries) (style.grain * 4f * 255f).roundToInt().let { table.setPixel(style.ordinal, tall, Color.rgb(it, it, it)) }
             val source = BitmapShader(table, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
             source.filterMode = BitmapShader.FILTER_MODE_LINEAR
             fresh.setInputBuffer("lut", source)
-            fresh.setFloatUniform("grain", FloatArray(Look.entries.size) { Look.entries[it].grain })
             styleShader = fresh
         }
         // Mezzo pixel dentro: sull'ultima riga un bordo trasparente si vedrebbe
@@ -406,6 +408,7 @@ object GlassShaders {
         s.setFloatUniform("seed", seed)
         s.setFloatUniform("open", open)
         s.setFloatUniform("shine", shine)
+        s.setFloatUniform("first", first.toFloat())
         s.setFloatUniform("pane", panes)
         return RenderEffect.createRuntimeShaderEffect(s, "content")
     }
