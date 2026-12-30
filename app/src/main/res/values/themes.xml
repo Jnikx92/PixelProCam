@@ -6,7 +6,9 @@
         <item name="colorOnPrimary">@color/ink_dark</item>
         <item name="colorSecondary">@color/white</item>
         <item name="android:windowBackground">@color/black</item>
-        <item name="android:statusBarColor">@color/black</item>
-        <item name="android:navigationBarColor">@color/black</item>
+        <!-- Da Android 15 le barre sono comunque trasparenti: così lo sono ovunque e l'immagine passa sotto l'ora -->
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:enforceNavigationBarContrast">false</item>
     </style>
 </resources>

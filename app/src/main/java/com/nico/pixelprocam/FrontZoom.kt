@@ -9,12 +9,12 @@ enum class FrontZoom(
     val close: Float,
     /** Quanto il secondo pulsante ingrandisce davvero rispetto al primo. */
     private val magnifies: Float,
-    /** Tacche del cursore. */
+    /** I numeri scritti sulla barra: due soli, come sulla Fotocamera Pixel. */
     val stops: FloatArray
 ) {
-    PHOTO(0.7f, 1f, 1.26f, floatArrayOf(0.7f, 0.8f, 0.9f, 1f)),
+    PHOTO(0.7f, 1f, 1.26f, floatArrayOf(0.7f, 1f)),
     // Misurato in una registrazione della Fotocamera Pixel: da 1x a 1,4x ingrandisce di 1,38-1,39 volte
-    VIDEO(1f, 1.4f, 1.4f, floatArrayOf(1f, 1.2f, 1.4f));
+    VIDEO(1f, 1.4f, 1.4f, floatArrayOf(1f, 1.4f));
 
     /** Zoom da chiedere alla fotocamera per mostrare [display]. */
     fun toHardware(display: Float, minHardware: Float, maxHardware: Float): Float =

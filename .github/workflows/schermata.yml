@@ -1,0 +1,73 @@
+name: Prova veloce della schermata
+
+# Un quarto d'ora: test, APK e un solo telefono emulato, grande come un Pixel Pro XL, su cui si tocca tutto e si fotografa
+# ogni stato (collaudo/schermata.py). Parte caricando un ramo che comincia con collaudo/ oppure dalla pagina Actions.
+# Tra i risultati c'è anche l'APK di prova per il telefono vero: se tutto è a posto è già quello da consegnare.
+on:
+  workflow_dispatch:
+    inputs:
+      android:
+        description: 'Versione di Android'
+        default: '34'
+      solo:
+        description: 'Gruppi (vuoto = tutti): schermata, fluido, misure, blocco, icona, monkey'
+        default: ''
+  push:
+    branches: [ 'collaudo/**' ]
+
+concurrency:
+  group: schermata-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  schermata:
+    runs-on: ubuntu-latest
+    timeout-minutes: 32
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+      - name: Test e APK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          gradle testProvaUnitTest assembleProva -PabiProva=x86_64 --no-daemon --console=plain
+          mkdir -p apk
+          cp app/build/outputs/apk/prova/*.apk apk/emulato.apk
+          gradle assembleProva --no-daemon --console=plain | tail -3
+          V=$(grep -m1 versionName app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')
+          cp app/build/outputs/apk/prova/*.apk "apk/GcamPro-$V-prova.apk"
+          ls -la apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk-schermata
+          path: apk/GcamPro-*.apk
+      - name: Avvia il telefono emulato
+        run: bash collaudo/emulatore.sh "${{ inputs.android || '34' }}"
+        env:
+          SCHERMO_L: 784
+          SCHERMO_A: 1744
+      - name: Prove
+        env:
+          CHIESTO: ${{ inputs.solo }}
+          MESSAGGIO: ${{ github.event.head_commit.message }}
+        run: |
+          # Caricando un ramo si sceglie che cosa provare scrivendo nel messaggio, per esempio, [solo: ~Stili,blocco]
+          SOLO="$CHIESTO"
+          [ -n "$SOLO" ] || SOLO=$(printf '%s' "$MESSAGGIO" | sed -n 's/.*\[solo: \([^]]*\)\].*/\1/p' | head -1)
+          python3 collaudo/schermata.py --titolo "Android ${{ inputs.android || '34' }}" --pkg com.nico.gcampro.prova --apk apk/emulato.apk \
+            --schermo "$RUNNER_TEMP/schermo.jar" --out risultati --solo "$SOLO" --monkey 1200 --max-min 14
+      - name: Registro
+        if: always()
+        run: adb logcat -d -v time | grep -E "GcamPro|AndroidRuntime|FATAL|RuntimeShader|SkSL" | tail -400 > risultati/registro.txt || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: risultati-schermata
+          path: |
+            risultati
+            !risultati/file_*.mp4

@@ -39,6 +39,18 @@ class ZoomSyncModel {
         private const val LATE_RESULTS_NS = 12_000_000.0
         private const val LENS_STEADY = 4
         private const val HISTORY = 48
+        // Tornando indietro piano si anticipa al massimo di tanto; di corsa molto di più, o l'immagine resta ferma ad aspettare
+        private const val AHEAD_CALM = 0.85
+        private const val AHEAD_RUSH = 2.0
+        private const val CALM_SPEED = 3.0
+        private const val RUSH_SPEED = 7.0
+        // Uscendo di corsa da una lente le si chiede per un attimo tutto il suo campo: è pronto prima di quello della prossima
+        private const val WIDEST_FIRST_NS = 36_000_000L
+        // Quanto campo in più tenere pronto mentre il dito corre: al massimo il 22%, in proporzione alla velocità
+        private const val SPARE_MOST = 0.20
+        private const val SPARE_PER_SPEED = 0.10
+        // Dito appoggiato, anche fermo: il campo di riserva c'è già, se la lente in uso ce l'ha (1,25x, non si nota)
+        private const val SPARE_HELD = 0.22
         private const val NEW_LENS_MARGIN = 0.33
         private const val STEP_AHEAD = 0.45
         private const val LATCHED_RING = 15
@@ -53,6 +65,8 @@ class ZoomSyncModel {
         private const val CATCH_UP_RATE = 19.0      // 1/s, molla senza rimbalzo
         private const val BIAS_TAU_S = 0.150
         private const val STEADY_NS = 350_000_000L
+        private const val STUCK_NS = 1_300_000_000L
+        private const val ROUNDING = 0.06
         private const val PAUSE_NS = 120_000_000L
         // Appena aperta la fotocamera i primi fotogrammi possono avere lo zoom di prima: niente animazione
         private const val OPENING_NS = 500_000_000L
@@ -60,6 +74,8 @@ class ZoomSyncModel {
         // Freno della transizione: rallenta quando sta per finire il campo già ripreso o l'immagine è troppo sgranata
         private const val BRAKE_S = 0.055
         private const val PACE_MARGIN_S = 0.035
+        private const val PACE = 1.8
+        private const val PACE_LEAST = 1.2          // ln/s: più piano di così sembrerebbe ferma
         private const val RESTART_S = 0.070
         private const val MAX_SPEED = 9.0           // ln/s: oltre è un salto di valore, non un movimento
         private const val SOFT_UPSCALE = 1.45       // ~4,3x
@@ -134,6 +150,18 @@ class ZoomSyncModel {
      */
     @Volatile var topLog = Double.POSITIVE_INFINITY
 
+    /**
+     * Su una barra con due numeri soli il dito passa dall'uno all'altro in mezzo decimo di secondo: ripetuto tale e quale
+     * sarebbe un salto in tre gradini. Con un valore maggiore di 0 (1/s) l'immagine gli va dietro scivolando, senza mai
+     * superarlo; con 0 gli sta attaccata.
+     */
+    @Volatile var glide = 0.0
+
+    /** Un dito è appoggiato sui comandi dello zoom: può partire da un momento all'altro, in un verso o nell'altro. */
+    @Volatile var held = false
+    private var glided = Double.NaN
+    private var glideSpeed = 0.0
+
     // Differenza tra ingrandimento vero e dichiarato di ciò che si mostra, e valore verso cui sta andando. Durante una
     // corsa avanza in proporzione a lei: tutto il movimento ha una forma sola, dall'inizio alla fine
     private var driftLog = 0.0
@@ -143,6 +171,8 @@ class ZoomSyncModel {
     private var driftAimSpeed = 0.0
     private var driftExpected = false
     private var shown = Double.NaN
+    /** Quanto il fotogramma più ampio è davvero più ingrandito di ciò che dichiara. */
+    private var wallShift = 0.0
     private var shownVelocity = 0.0
     private var residual = 0.0
     private var residualVelocity = 0.0
@@ -192,6 +222,8 @@ class ZoomSyncModel {
         latchedCount = 0
         startedNs = 0L
         shownCount = 0
+        glided = Double.NaN
+        held = false
         stillDrift()
     }
 
@@ -222,6 +254,7 @@ class ZoomSyncModel {
         latchedCount = 0
         startedNs = 0L
         shownCount = 0
+        glided = Double.NaN
         stillDrift()
     }
 
@@ -311,6 +344,8 @@ class ZoomSyncModel {
             wantCount = 0
             pushWant(target, nowNs)
             lastWant = target
+            glided = target
+            glideSpeed = 0.0
             lastWantChangeNs = nowNs
             residual = 0.0
             residualVelocity = 0.0
@@ -457,7 +492,10 @@ class ZoomSyncModel {
                 resolve(ts[i], arrivedNs[i], nowNs, patience) + (if (shift != null) shift[i] - driftLog else 0.0)
             slotLog[i] = v
             if (v.isNaN()) continue
-            wall = min(wall, v)
+            if (v < wall) {
+                wall = v
+                wallShift = if (shift != null) shift[i] - driftLog else 0.0
+            }
             if (newest < 0 || ts[i] > ts[newest]) newest = i
         }
         if (newest < 0 || wantCount == 0) return@synchronized neutral(out, last, ts)
@@ -558,8 +596,11 @@ class ZoomSyncModel {
     /** True quando non serve più ridisegnare a ogni vsync. */
     fun isIdle(nowNs: Long): Boolean = synchronized(lock) {
         ramp == null && residual == 0.0 && lastScaleLog < 0.0008 + beyondTop() && !hasWaiting &&
-            abs(driftGoal - driftLog) < 0.0003 && nowNs - lastWantChangeNs > STEADY_NS
+            abs(driftGoal - driftLog) < 0.0003 && nowNs - lastWantChangeNs > STEADY_NS && !gliding()
     }
+
+    private fun gliding(): Boolean =
+        !glided.isNaN() && wantCount > 0 && abs(wantLog[(wantCount - 1) % WANT_RING] - glided) > 1e-5
 
     /** Quanto del valore richiesto supera ciò che la fotocamera sa fare: è solo ingrandimento. */
     private fun beyondTop(): Double = if (lastWant.isNaN()) 0.0 else max(0.0, lastWant - topLog)
@@ -597,26 +638,69 @@ class ZoomSyncModel {
     fun measuredFps(): Float = synchronized(lock) { (1e9 / frameIntervalNs).toFloat() }
 
     /**
-     * Zoom da chiedere alla fotocamera durante pinch e slider. In avanti coincide con quello desiderato (la GPU
-     * ingrandisce il fotogramma più ampio); indietro anticipa di una latenza, così il campo largo è già pronto.
+     * Zoom da chiedere alla fotocamera durante pinch e slider. In avanti è quello desiderato (la GPU ingrandisce il
+     * fotogramma più ampio); indietro anticipa di una latenza, così il campo largo è già pronto. Finché il dito corre si
+     * chiede sempre un campo un po' più largo del necessario: se torna indietro di colpo c'è già qualcosa da mostrare,
+     * invece di un'immagine ferma che aspetta la fotocamera. Con il dito fermo il valore è esatto e il dettaglio torna.
      * [stepwise] = si può chiedere uno zoom alla volta ([ZoomSteps]): tornando indietro si anticipa il doppio, e subito.
      */
     fun cameraZoomForScrub(desired: Float, nowNs: Long, stepwise: Boolean = false): Float = synchronized(lock) {
-        if (wantCount < 3 || desired <= 0f) return@synchronized desired
+        if (desired <= 0f) return@synchronized desired
+        val still = if (stepwise) desired else roomWhileHeld(desired)
+        if (wantCount < 3) return@synchronized still
         val a = (wantCount - 1) % WANT_RING
         val b = (wantCount - 3) % WANT_RING
-        if (nowNs - wantTs[a] > SAMPLE_GAP_NS) return@synchronized desired
+        if (nowNs - wantTs[a] > SAMPLE_GAP_NS) return@synchronized still
         val span = (wantTs[a] - wantTs[b]) / 1e9
-        if (span <= 0.004 || span > 0.120) return@synchronized desired
-        val velocity = ((wantLog[a] - wantLog[b]) / span).coerceIn(-9.0, 9.0)
-        if (velocity >= -0.05) return@synchronized desired
+        if (span <= 0.004 || span > 0.120) return@synchronized still
+        val finger = (wantLog[a] - wantLog[b]) / span
+        val velocity = finger.coerceIn(-9.0, 9.0)
+        val spare = if (stepwise) 0.0 else min(SPARE_MOST, abs(velocity) * SPARE_PER_SPEED)
+        if (velocity >= -0.05) return@synchronized min(still, (desired * exp(-spare)).toFloat())
         val leadS = max(latencyNs, frameIntervalNs * 2.4).coerceIn(MIN_LATENCY_NS, MAX_LATENCY_NS) / 1e9 * 1.15
-        val ahead = if (stepwise) (velocity * leadS * 2.2).coerceIn(-1.1, -STEP_AHEAD) else max(velocity * leadS, -0.85)
-        var ask = ln(desired.toDouble()) + ahead
+        val here = ln(desired.toDouble())
+        val rush = ((-velocity - CALM_SPEED) / (RUSH_SPEED - CALM_SPEED)).coerceIn(0.0, 1.0)
+        val most = if (rush > 0.0) max(AHEAD_CALM, min(AHEAD_CALM + (AHEAD_RUSH - AHEAD_CALM) * rush, landsAfter(-finger))) else AHEAD_CALM
+        val ahead = if (stepwise) (velocity * leadS * 2.2).coerceIn(-1.1, -STEP_AHEAD) else max(velocity * leadS, -most) - spare
+        var ask = here + ahead
+        if (!stepwise && rush > 0.0 && cmdCount > 0) {
+            // La corsa da sola non basta per cambiare lente: se il dito si ferma prima, l'altra ingrandita sarebbe sgranata. E
+            // mai due lenti più in là di dove si è
+            val lens = lensStarts.indexOfLast { it <= min(here, topLog) + 0.003 }
+            if (lens >= 0 && here + max(velocity * leadS, -AHEAD_CALM) - spare >= lensStarts[lens]) ask = max(ask, lensStarts[lens] + 0.004)
+            if (lens > 0) ask = max(ask, lensStarts[lens - 1] + 0.004)
+            // La lente in uso, se le si chiede subito la prossima, resta con il suo zoom finché l'altra non è accesa: prima
+            // deve riprendere almeno un fotogramma con tutto il suo campo
+            val edge = lensStarts.lastOrNull { it <= cmdLog[(cmdCount - 1) % CMD_RING] + 0.003 }
+            if (edge != null && ask < edge - 0.003) {
+                val since = askedAt(edge + 0.09)
+                if (since == 0L || nowNs - since < WIDEST_FIRST_NS) return@synchronized exp(edge + 0.004).toFloat()
+            }
+        }
         // Appena si passa alla lente più larga conviene che inquadri un po' di più del necessario: con quel margine lo
         // spostamento tra le due lenti può rientrare piano, invece che tutto in un colpo
         for (start in lensStarts) if (ask < start && ask > start - NEW_LENS_MARGIN) ask = start - NEW_LENS_MARGIN
-        exp(ask).toFloat()
+        min(exp(ask).toFloat(), still)
+    }
+
+    /** Tra quanta strada (ln) si fermerà il dito, se continua a rallentare come sta facendo: infinita se non rallenta. */
+    private fun landsAfter(speed: Double): Double {
+        if (wantCount < 5) return Double.POSITIVE_INFINITY
+        val b = (wantCount - 3) % WANT_RING
+        val c = (wantCount - 5) % WANT_RING
+        val span = (wantTs[b] - wantTs[c]) / 1e9
+        val apart = (wantTs[(wantCount - 1) % WANT_RING] - wantTs[c]) / 2e9
+        if (span <= 0.004 || span > 0.120) return Double.POSITIVE_INFINITY
+        val braking = ((wantLog[c] - wantLog[b]) / span - speed) / apart
+        return if (braking <= 1.0) Double.POSITIVE_INFINITY else speed * speed / (2 * braking)
+    }
+
+    /** [desired] con la riserva di chi ha il dito appoggiato: mai tanto da far cambiare lente per un semplice tocco. */
+    private fun roomWhileHeld(desired: Float): Float {
+        if (!held) return desired
+        val top = min(ln(desired.toDouble()), topLog)
+        val edge = lensStarts.lastOrNull { it <= top + 0.003 }?.let { it + 0.004 } ?: Double.NEGATIVE_INFINITY
+        return if (edge >= top) desired else exp(max(edge, top - SPARE_HELD)).toFloat()
     }
 
     private fun pushWant(v: Double, timeNs: Long) {
@@ -632,6 +716,8 @@ class ZoomSyncModel {
         residual = shown - newWant
         residualVelocity = shownVelocity.coerceIn(-MAX_SPEED, MAX_SPEED)
         lastWant = newWant
+        glided = newWant
+        glideSpeed = 0.0
         // Il valore di partenza deve essere quello nuovo, non il punto di arrivo della transizione interrotta
         wantCount = 0
     }
@@ -715,13 +801,37 @@ class ZoomSyncModel {
         if (lens) wideLensNs = next else wideNs = next
     }
 
+    /** [want] con lo scivolo di [glide]: una molla senza rimbalzo, che non può superare il dito. */
+    private fun eased(want: Double, dt: Double): Double {
+        val w = glide
+        if (w <= 0.0 || glided.isNaN()) {
+            glided = want
+            glideSpeed = 0.0
+            return want
+        }
+        val e = exp(-w * dt)
+        val a = glided - want
+        val k = glideSpeed + w * a
+        glided = want + (a + k * dt) * e
+        glideSpeed = (k - w * (a + k * dt)) * e
+        if (abs(glided - want) < 0.0003 && abs(glideSpeed) < 0.01) {
+            glided = want
+            glideSpeed = 0.0
+        }
+        return glided
+    }
+
     private fun followWant(nowNs: Long, dt: Double, wall: Double) {
-        val want = desiredLogAt(nowNs - RESAMPLE_DELAY_NS)
-        val steady = nowNs - lastWantChangeNs > STEADY_NS
-        if (steady && isFrameZoomSteady()) {
-            // A zoom fermo il mirino deve coincidere con la foto: riassorbe eventuali arrotondamenti dell'HAL
-            val actual = frameLog[(frameCount - 1) % FRAME_RING]
-            biasLog += ((min(want, topLog) - actual) - biasLog) * (1.0 - exp(-dt / BIAS_TAU_S))
+        val aim = desiredLogAt(nowNs - RESAMPLE_DELAY_NS)
+        val want = eased(aim, dt)
+        // Se alla fotocamera si è chiesto un campo più largo apposta, la differenza la fa l'ingrandimento: non va riassorbita
+        val asked = cmdCount == 0 || abs(cmdLog[(cmdCount - 1) % CMD_RING] - min(want, topLog)) < 0.004
+        val still = nowNs - lastWantChangeNs
+        val off = if (still > STEADY_NS && want == aim && asked && isFrameZoomSteady()) min(want, topLog) - frameLog[(frameCount - 1) % FRAME_RING] else Double.NaN
+        if (abs(off) < ROUNDING || still > STUCK_NS && !off.isNaN()) {
+            // A zoom fermo il mirino deve coincidere con la foto: riassorbe eventuali arrotondamenti dell'HAL. Una differenza
+            // grande invece di solito è la lente giusta che si sta ancora accendendo: ci si crede solo se dura
+            biasLog += (off - biasLog) * (1.0 - exp(-dt / BIAS_TAU_S))
         } else if (abs(want - lastWant) > 1e-6) {
             biasLog *= exp(-dt / 0.08)
         }
@@ -738,15 +848,53 @@ class ZoomSyncModel {
             }
         }
         var v = goal + residual
+        val speed = if (lastWant.isNaN() || dt < 0.001) 0.0 else (want - lastWant) / dt
+        if (!shown.isNaN() && dt > 0.001 && v < shown && nowNs - startedNs >= OPENING_NS) {
+            val paced = softFloor(goal, speed, wall, nowNs, dt)
+            if (v < paced) {
+                v = paced
+                residual = v - goal
+                residualVelocity = if (abs(speed) > MAX_SPEED) 0.0 else (v - shown) / dt - speed
+            }
+        }
         if (v < wall) {
             // Il campo largo non è ancora arrivato: resta dov'è, poi ripartirà da fermo
-            v = if (shown.isNaN() || nowNs - startedNs < OPENING_NS) wall else max(wall, shown)
+            v = if (shown.isNaN() || shown - wall < 0.001 || nowNs - startedNs < OPENING_NS) wall else shown
             residual = max(0.0, v - goal)
-            val speed = if (lastWant.isNaN() || dt < 0.001) 0.0 else (want - lastWant) / dt
             residualVelocity = if (abs(speed) > MAX_SPEED) 0.0 else -speed
         }
         lastWant = want
         shown = v
+    }
+
+    /**
+     * Fin dove può scendere lo zoom in questo passo. Il campo già ripreso si consuma piano, contando quanto manca a quello più
+     * largo: così l'immagine rallenta, invece di correre e poi fermarsi ad aspettare la fotocamera.
+     */
+    private fun softFloor(goal: Double, speed: Double, wall: Double, nowNs: Long, dt: Double): Double {
+        var floor = Double.NEGATIVE_INFINITY
+        fun pace(limit: Double, seconds: Double) {
+            val part = 1.0 - exp(-PACE * dt / max(BRAKE_S, seconds + PACE_MARGIN_S))
+            floor = max(floor, shown - max(max(0.0, shown - limit) * part, PACE_LEAST * dt))
+        }
+        if (goal < wall - 0.004) pace(wall, secondsToWide(goal, nowNs))
+        // Una lente nuova ci mette di più ad accendersi, e intanto quella vecchia resta ferma sull'ultimo campo che le è stato
+        // chiesto: se il dito ci passerà sopra prima, conviene cominciare a rallentare da subito
+        val start = lensStarts.lastOrNull { it <= frameLog[(frameCount - 1) % FRAME_RING] + 0.003 } ?: return floor
+        var asked = 0L
+        for (k in cmdCount - 1 downTo max(0, cmdCount - CMD_RING)) {
+            val c = cmdLog[k % CMD_RING]
+            if (c < start - 0.003) {
+                asked = cmdTs[k % CMD_RING]
+                continue
+            }
+            if (asked == 0L) return floor
+            val wait = max(0.0, wideLensNs - (nowNs - asked)) / 1e9
+            val last = c + wallShift
+            if (goal + speed * wait < last) pace(last, wait)
+            return floor
+        }
+        return floor
     }
 
     private fun neutral(out: Plan, index: Int, ts: LongArray): Plan {
@@ -754,6 +902,7 @@ class ZoomSyncModel {
         residualVelocity = 0.0
         lastScaleLog = 0.0
         hasWaiting = false
+        glided = Double.NaN
         out.index = index
         if (index >= 0) lastShownTs = max(lastShownTs, ts[index])
         out.shownLog = if (shown.isNaN()) 0.0 else shown

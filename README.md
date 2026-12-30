@@ -1,3 +1,18 @@
+## Novità v6.21 (`versionCode = 135`)
+
+Prima versione pubblicata con la schermata nuova: riunisce le prove dalla 6.17 alla 6.21.
+
+- **Schermata "punta e scatta"** (`StageGeometry`, `ControlViews`): Material 3 Expressive con un tocco di vetro. In basso, a portata di pollice, galleria, Condividi, scatto, Zoom+ e cambio di fotocamera, poi Stili, Foto/Video e impostazioni. Passando da 4:3 a 16:9 o ai video l'immagine cresce verso l'alto e i tasti restano dove sono, dietro e davanti.
+- **Stili** (`LiquidGlass`): vetri che scorrono davanti al mirino con lo stile già applicato dal vivo. Si applicano solo toccandoli; il nome scelto sta sempre in mezzo, e nei video e in 16:9 la riga sta dentro il vetro senza toccarne il bordo.
+- **Impostazioni** (`SettingsSheet`): un vetro che si apre dentro l'immagine e combacia con i suoi bordi, dalla rotella o dalla freccetta in fondo. Si chiudono solo a mano. Nella pagina Altro le righe si dividono lo spazio e lasciano libera la zona del foro della fotocamera.
+- **Zoom**: mentre il dito è appoggiato la fotocamera tiene un po' più di campo e si anticipa meno se il dito frena; le immagini da confrontare si rileggono senza fermare il mirino. Zoom+ lavora solo in su e in giù, con le frecce che lo dicono.
+- **Frontale**: Foto, Ritratto e Notturna, Video e Video Notturno; niente Macro. Al buio il flash lo fa lo schermo.
+- **Video HDR** (HDR10+, HLG o HDR10, il primo che il telefono accetta), da accendere nelle impostazioni. Con uno stile scelto il video è normale.
+- **Dalla schermata di blocco** si scatta subito; per vedere e condividere le foto si sblocca.
+- **Logo nuovo** (sorgenti in `logo/`). Fino al 6 gennaio 2027 l'icona ha il cappello di Natale, poi cambia da sola (`SeasonIcon`).
+- **Diagnostica** solo nell'app di prova, non nella versione del Play Store.
+- **Controlli**: 78 test automatici; "Prova veloce della schermata" (`schermata.yml`) tocca e fotografa ogni stato su un telefono emulato; "Prova del file per il Play Store" (`finale.yml`) installa proprio l'AAB da caricare e lo prova.
+
 ## Novità v6.16 (`versionCode = 130`)
 
 - **Video con la frontale: 1× e 1,4×**, come nella Fotocamera Pixel (`FrontZoom`). 1× è tutto il campo della lente, e si apre così; 1,4× lo ingrandisce davvero 1,4 volte, come misurato in una registrazione della Fotocamera Pixel. In Foto e Ritratto restano 0,7× e 1×. Passando tra Foto e Video si riparte da 1×.

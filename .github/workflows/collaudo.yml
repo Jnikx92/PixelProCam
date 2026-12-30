@@ -3,8 +3,8 @@ name: Collaudo su telefoni emulati
 # Test, controllo statico e prove su telefoni Android emulati:
 #  - dall'esterno, come una persona che tocca lo schermo (collaudo/collaudo.py);
 #  - dall'interno, per RAW, massima risoluzione e zoom oltre 15x (app/src/androidTest).
-# Dura circa un'ora e consuma minuti di GitHub Actions: parte solo a richiesta, dalla pagina Actions oppure caricando un
-# ramo che comincia con collaudo/
+# Dura circa un'ora e consuma minuti di GitHub Actions: parte solo a richiesta, dalla pagina Actions. Per un controllo di un
+# quarto d'ora sulla schermata c'è schermata.yml
 on:
   workflow_dispatch:
     inputs:
@@ -18,8 +18,6 @@ on:
         description: 'Anche le prove dall interno (app/src/androidTest)'
         type: boolean
         default: true
-  push:
-    branches: [ 'collaudo/**' ]
 
 concurrency:
   group: collaudo-${{ github.ref }}

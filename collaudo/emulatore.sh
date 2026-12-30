@@ -12,6 +12,8 @@ if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
   sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/powershell /usr/local/lib/android/sdk/ndk /usr/share/swift /opt/hostedtoolcache/CodeQL
   echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
 fi
+# Da Android 16 il disegnatore solito del telefono emulato si chiude da solo quando si applica uno stile
+case "$API" in 36*|37*) GPU=swangle_indirect ;; *) GPU=swiftshader_indirect ;; esac
 BIN="$ANDROID_HOME/cmdline-tools/latest/bin"
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
 export ANDROID_AVD_HOME="$HOME/.android/avd"
@@ -24,11 +26,11 @@ INI="$ANDROID_AVD_HOME/tel.avd/config.ini"
 # Stesso schermo in dp ma con un quarto dei pixel: qui disegna il processore e a piena risoluzione va a 2 fotogrammi al secondo
 sed -i -E '/^(hw\.lcd\.|hw\.ramSize|hw\.cpu\.ncore|hw\.camera|hw\.keyboard|vm\.heapSize|disk\.dataPartition|skin\.|showDeviceFrame)/d' "$INI"
 {
-  echo "hw.lcd.width=720"; echo "hw.lcd.height=1560"; echo "hw.lcd.density=280"; echo "skin.name=720x1560"; echo "skin.path=_no_skin"
+  echo "hw.lcd.width=${SCHERMO_L:-720}"; echo "hw.lcd.height=${SCHERMO_A:-1560}"; echo "hw.lcd.density=280"; echo "skin.name=${SCHERMO_L:-720}x${SCHERMO_A:-1560}"; echo "skin.path=_no_skin"
   echo "hw.ramSize=3584"; echo "hw.cpu.ncore=$(nproc)"; echo "disk.dataPartition.size=4G"
   echo "hw.camera.back=$CAM"; echo "hw.camera.front=emulated"; echo "hw.keyboard=yes"; echo "vm.heapSize=512"
 } >> "$INI"
-nohup "$ANDROID_HOME/emulator/emulator" -avd tel -no-window -no-snapshot -no-boot-anim -gpu swiftshader_indirect \
+nohup "$ANDROID_HOME/emulator/emulator" -avd tel -no-window -no-snapshot -no-boot-anim -gpu "$GPU" \
   -camera-back "$CAM" -camera-front emulated -memory 3584 -no-metrics ${EMU_EXTRA:-} > "${RUNNER_TEMP:-/tmp}/emulatore.log" 2>&1 &
 EMU=$!
 for _ in $(seq 1 200); do

@@ -52,7 +52,17 @@ class CameraFacts private constructor(private val info: CameraInfo) {
         false
     }
 
-    class VideoLimits(val records4k: Boolean, val hlg10: Boolean, val stabilization: Boolean)
+    class VideoLimits(
+        val records4k: Boolean,
+        /** HDR a 10 bit da provare, dal migliore: HDR10+ se fotocamera e codificatore lo fanno insieme, poi HLG, poi HDR10. */
+        val hdr: List<Hdr>,
+        /** Tutti quelli offerti, per la diagnostica. */
+        val ranges: List<String>,
+        val stabilization: Boolean
+    )
+
+    /** [bySource]: da dove il motore video deve prendere i limiti perché accetti questo formato. */
+    class Hdr(val range: DynamicRange, val bySource: Int)
 
     /** Limiti del video, null finché [readVideo] non li ha letti. */
     @Volatile var video: VideoLimits? = null
@@ -67,13 +77,27 @@ class CameraFacts private constructor(private val info: CameraInfo) {
         video?.let { return it }
         val limits = try {
             val caps = Recorder.getVideoCapabilities(info)
+            val listed = caps.supportedDynamicRanges
+            // Molti telefoni non mettono HDR10+ tra i loro profili pronti anche se fotocamera e codificatore lo sanno fare
+            val able = try {
+                Recorder.getVideoCapabilities(info, Recorder.VIDEO_CAPABILITIES_SOURCE_CODEC_CAPABILITIES).supportedDynamicRanges
+            } catch (_: Exception) {
+                emptySet()
+            }
             VideoLimits(
                 records4k = Quality.UHD in caps.getSupportedQualities(DynamicRange.SDR),
-                hlg10 = DynamicRange.HLG_10_BIT in caps.supportedDynamicRanges,
+                hdr = HDR_BY_CHOICE.mapNotNull {
+                    when (it) {
+                        in listed -> Hdr(it, Recorder.VIDEO_CAPABILITIES_SOURCE_CAMCORDER_PROFILE)
+                        in able -> Hdr(it, Recorder.VIDEO_CAPABILITIES_SOURCE_CODEC_CAPABILITIES)
+                        else -> null
+                    }
+                },
+                ranges = listed.map { hdrName(it) } + (able - listed).map { "${hdrName(it)} dal codificatore" },
                 stabilization = caps.isStabilizationSupported
             )
         } catch (_: Exception) {
-            VideoLimits(records4k = false, hlg10 = false, stabilization = false)
+            VideoLimits(records4k = false, hdr = emptyList(), ranges = emptyList(), stabilization = false)
         }
         video = limits
         return limits
@@ -118,6 +142,16 @@ class CameraFacts private constructor(private val info: CameraInfo) {
 
     companion object {
         private val known = HashMap<String, CameraFacts>()
+
+        private val HDR_BY_CHOICE = listOf(DynamicRange.HDR10_PLUS_10_BIT, DynamicRange.HLG_10_BIT, DynamicRange.HDR10_10_BIT)
+
+        fun hdrName(range: DynamicRange): String = when (range) {
+            DynamicRange.HDR10_PLUS_10_BIT -> "HDR10+"
+            DynamicRange.HDR10_10_BIT -> "HDR10"
+            DynamicRange.HLG_10_BIT -> "HDR"
+            DynamicRange.SDR -> "normale"
+            else -> "HDR a 10 bit"
+        }
 
         /** Modo antisfarfallio per questa fotocamera nel paese in cui si trova il telefono. Null = non toccare niente. */
         fun antiFlicker(context: Context, modes: IntArray?): Int? {

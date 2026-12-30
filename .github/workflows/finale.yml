@@ -1,0 +1,85 @@
+name: Prova del file per il Play Store
+
+# L'ultimo controllo prima di caricare un aggiornamento: prende l'AAB già creato da build-aab.yml, ne ricava l'APK come fa il
+# Play Store e lo prova su due telefoni emulati. Non ricompila niente: si prova proprio il file da caricare.
+# Parte caricando un ramo che comincia con finale/. Nel messaggio: [aab: numero della compilazione] e, volendo, [solo: ~Giro,monkey]
+# e [android nuovi] per provare 15, 16 e 17.
+on:
+  push:
+    branches: [ 'finale/**' ]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: finale-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  finale:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        android: ${{ contains(github.event.head_commit.message, '[android nuovi]') && fromJSON('["35", "36", "37.2"]') || fromJSON('["34", "37.2"]') }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - name: APK ricavato dall'AAB
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MESSAGGIO: ${{ github.event.head_commit.message }}
+        run: |
+          set -euo pipefail
+          ID=$(printf '%s' "$MESSAGGIO" | sed -n 's/.*\[aab: \([0-9]*\)\].*/\1/p' | head -1)
+          [ -n "$ID" ] || { echo "::error::Nel messaggio manca [aab: numero della compilazione]"; exit 1; }
+          gh run download "$ID" --repo "$GITHUB_REPOSITORY" --pattern '*-AAB' --dir aab
+          AAB=$(find aab -name '*.aab' | head -1)
+          sha256sum "$AAB" | tee -a "$GITHUB_STEP_SUMMARY"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/bundletool.jar" https://github.com/google/bundletool/releases/download/1.18.1/bundletool-all-1.18.1.jar
+          # La chiave di prova basta: sul Play Store la firma finale la mette Google
+          java -jar "$RUNNER_TEMP/bundletool.jar" build-apks --mode universal --bundle "$AAB" --output app.apks \
+            --ks app/prova.keystore --ks-pass pass:android --ks-key-alias prova --key-pass pass:android
+          mkdir -p apk risultati
+          unzip -p app.apks universal.apk > apk/finale.apk
+          ls -la apk
+          # Permessi e ingressi scritti nel file: da confrontare con la versione che è già sul Play Store
+          java -jar "$RUNNER_TEMP/bundletool.jar" dump manifest --bundle "$AAB" > risultati/manifesto.xml
+          grep -oE 'uses-permission[^>]*android:name="[^"]+"' risultati/manifesto.xml | sed -E 's/.*name="([^"]+)"/\1/' | sort
+      - name: Avvia il telefono emulato
+        run: bash collaudo/emulatore.sh "${{ matrix.android }}"
+        env:
+          SCHERMO_L: 784
+          SCHERMO_A: 1744
+      - name: Prove
+        env:
+          MESSAGGIO: ${{ github.event.head_commit.message }}
+        run: |
+          # Se il telefono emulato si spegne a metà, il suo registro e la memoria della macchina dicono perché
+          nohup adb logcat -v time > "$RUNNER_TEMP/telefono.log" 2>&1 &
+          (while true; do
+            echo "$(date +%T) libera $(free -m | awk '/Mem/{print $7}') MB, emulatore $(ps -C qemu-system-x86_64 -o rss= | awk '{s+=$1} END {print int(s/1024)}') MB, app $(timeout 5 adb shell "dumpsys meminfo com.nico.gcampro | grep -m1 'TOTAL PSS'" | tr -s ' ')"
+            sleep 6
+          done > "$RUNNER_TEMP/memoria.txt" 2>&1) &
+          SOLO=$(printf '%s' "$MESSAGGIO" | sed -n 's/.*\[solo: \([^]]*\)\].*/\1/p' | head -1)
+          python3 collaudo/schermata.py --titolo "Versione del Play Store, Android ${{ matrix.android }}" --pkg com.nico.gcampro --apk apk/finale.apk \
+            --schermo "$RUNNER_TEMP/schermo.jar" --out risultati --solo "${SOLO:-~Giro,icona,monkey}" --monkey 1500 --max-min 26
+      - name: Registro
+        if: always()
+        run: |
+          timeout 60 adb logcat -d -v time | grep -E "GcamPro|AndroidRuntime|FATAL|RuntimeShader|SkSL" | tail -400 > risultati/registro.txt || true
+          tail -40000 "$RUNNER_TEMP/telefono.log" > risultati/telefono.log || true
+          cp "$RUNNER_TEMP/memoria.txt" "$RUNNER_TEMP/emulatore.log" risultati/ || true
+          sudo dmesg | tail -120 > risultati/macchina.txt || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: risultati-finale-android-${{ matrix.android }}
+          path: |
+            risultati
+            !risultati/file_*.mp4
