@@ -26,8 +26,7 @@ def layers(raw, units, bg, bokeh, exposure=1.1, lens=72):
     edge = max(al[0].max(), al[-1].max(), al[:, 0].max(), al[:, -1].max()); print(os.path.basename(raw), 'soggetto sul bordo della finestra:', round(float(edge), 3))
     # sfondo: lo stesso della versione intera, che continua anche fuori dalla parte visibile
     k = 108 / lens; g = back(N, 72, *bg, cx=-.28 / k, cy=.42 / k, r=1.35 / k)
-    if bokeh:
-        b = np.zeros((N, N, 3)); b[o:o + m, o:o + m] = lights(m, k=bokeh); g = g + b
+    if bokeh: g = g + lights(N, k=bokeh, wide=k)
     q = N / 108 * lens / units; sh = np.maximum(gaussian_filter(np.roll(A, (int(2.2 * q), int(.8 * q)), (0, 1)), 2.6 * q), gaussian_filter(np.roll(A, int(.6 * q), 0), .7 * q) * .8) * .55
     subject = film(bloom(L, .05), exposure)                        # già moltiplicato per la trasparenza
     # l'alone di luce attorno all'obiettivo e l'ombra viaggiano con il soggetto, così se il telefono sposta gli strati restano attaccati
