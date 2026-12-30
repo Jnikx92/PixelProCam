@@ -1096,6 +1096,11 @@ def t_icon(p):
 
     if doors() != ["IconaFeste"]:
         raise Fail(f"durante le feste le icone sono {doors()}")
+    # La prova parte chiudendo l'app a forza, e Android ne avvisa chi tiene i lavori anche dieci secondi dopo: se il cambio era già
+    # prenotato lo cancella. Si aspetta che l'avviso sia passato e si apre l'app dalla sua icona, che riprenota
+    time.sleep(15)
+    p.sh(f"input keyevent HOME; sleep 2; monkey -p {p.pkg} -c android.intent.category.LAUNCHER 1")
+    time.sleep(9)
     if "107" not in p.sh(f"dumpsys jobscheduler | grep -A3 '{p.pkg}/com.nico.pixelprocam.SeasonIconJob'") and \
             "SeasonIconJob" not in p.sh("dumpsys jobscheduler | grep SeasonIconJob"):
         raise Fail("il cambio d'icona non è prenotato")
