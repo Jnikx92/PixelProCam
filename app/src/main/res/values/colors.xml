@@ -1,12 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="black">#FF000000</color>
-    <color name="bg_dark">#FF0A0B0E</color>
-    <color name="surface_panel">#EC14161B</color>
-    <color name="surface_pill">#B81C1F26</color>
     <color name="white">#FFFFFFFF</color>
     <color name="ink_dark">#FF111318</color>
-    <color name="text_secondary">#FFB4BBC6</color>
-    <color name="accent_white">#FFFFFFFF</color>
-    <color name="accent_red">#FFEA4335</color>
 </resources>

@@ -704,10 +704,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private val dualVideoTimerRunnable = object : Runnable {
         override fun run() {
             if (!isDualStreamVideoRecording) return
-            val secs = ((SystemClock.elapsedRealtime() - dualVideoRecStartMs) / 1000L).coerceAtLeast(0L)
-            val mm = secs / 60
-            val ss = secs % 60
-            binding.tvRecTimer.text = String.format(Locale.US, "REG %02d:%02d", mm, ss)
+            showRecordedTime(((SystemClock.elapsedRealtime() - dualVideoRecStartMs) / 1000L).coerceAtLeast(0L))
             mainHandler.postDelayed(this, 500L)
         }
     }
@@ -1314,6 +1311,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         keepLensMemory()
         savePreferences()
         cancelCountdown()
+        dimScreen()
         cancelActiveZoomTransition(resetPreviewScale = true)
         mainHandler.removeCallbacks(zoomSyncWatchdogRunnable)
         mainHandler.removeCallbacks(zoomProbe)
@@ -1386,6 +1384,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         portraitBokehEngine.close()
         mainHandler.removeCallbacksAndMessages(null)
         ioExecutor.shutdown()
+        cameraSounds?.release()
+        cameraSounds = null
         super.onDestroy()
     }
 
@@ -1740,7 +1740,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     }
                 }, ContextCompat.getMainExecutor(this))
             } catch (e: Exception) {
-                notice("La fotocamera non si avvia: ${e.message}", 6_000L)
+                shotLog.event("avvio fallito: ${e.javaClass.simpleName} ${e.message.orEmpty().take(120)}")
+                notice("La fotocamera non si avvia: chiudi le altre app e riprova", 6_000L)
             }
         }, ContextCompat.getMainExecutor(this))
     }
@@ -2905,7 +2906,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         .build()
                 }
                 // A 10 bit il nostro programma grafico non può lavorare: con uno stile acceso vince lo stile, senza HDR
-                val hdr = if (hevcVideoEnabled && !simpleSession && currentLook == Look.ORIGINAL) videoLimits?.hdr else null
+                val hdr = if (hevcVideoEnabled && !simpleSession && !paintsVideo()) videoLimits?.hdr else null
 
                 try {
                     activeVideoUsingHevc = false
@@ -3249,13 +3250,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             if (continuousAutoFocusEnabled && manualFocusDist == null) {
                 scheduleAutoRefocus(350L)
             }
-            if (!alreadyCapturedTransition) {
-                refreshScreen()
-            } else {
-                refreshScreen()
-            }
             syncZoomBar()
-            refreshScreen()
             applyLiveStylePreview()
             refreshScreen()
             if (isQuickVideoRebindSession && pendingStartQuickVideoAfterBind) {
@@ -3282,7 +3277,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 // Ultima possibilità prima di lasciare il mirino nero: la configurazione più semplice che c'è
                 bindSimpleSession()
             } else {
-                notice("Questa fotocamera non risponde: ${e.message}", 5_000L)
+                notice("Questa fotocamera non risponde: chiudi le altre app e riprova", 5_000L)
             }
         }
     }
@@ -5131,7 +5126,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                                 isCapturing = false
                                 refreshScreen()
                                 setQuickShareDockVisible(true, autoHide = true)
-                                showStatus("Foto salvata • Tocca un logo per condividere")
+                                showStatus("Foto salvata")
                             }
                         }
                     } else {
@@ -5143,11 +5138,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 override fun onVideoRecordingStarted() {
                     isDualStreamVideoRecording = true
                     dualVideoRecStartMs = SystemClock.elapsedRealtime()
-                    binding.primaryModeSwitch.alpha = 0.35f
-                    binding.btnShutter.setBackgroundResource(R.drawable.bg_shutter_video_rec)
-                    binding.tvRecTimer.text = "REG 00:00"
-                    binding.tvRecTimer.visibility = View.VISIBLE
-                    binding.btnSwitchCamera.alpha = 0.35f
+                    showRecordedTime(0L)
+                    refreshScreen()
                     mainHandler.removeCallbacks(dualVideoTimerRunnable)
                     mainHandler.postDelayed(dualVideoTimerRunnable, 500L)
                     applyCamera2ProControls()
@@ -5159,9 +5151,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     isDualStreamVideoRecording = false
                     mainHandler.removeCallbacks(dualVideoTimerRunnable)
                     binding.tvRecTimer.visibility = View.GONE
-                    binding.primaryModeSwitch.alpha = 1.0f
-                    binding.btnSwitchCamera.alpha = 1.0f
-                    binding.btnShutter.setBackgroundResource(R.drawable.bg_shutter_video_idle)
+                    refreshScreen()
                     applyCamera2ProControls()
 
                     if (uri != null) {
@@ -5174,7 +5164,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         loadVideoThumbnail(uri)
                         refreshScreen()
                         setQuickShareDockVisible(true, autoHide = true)
-                        showStatus("Video salvato • Tocca un logo per condividere")
+                        showStatus("Video salvato")
                         if (!isZoomMinimapVisible && isDualStreamZoomActive) {
                             exitDualStreamZoomImmediate(rebindCameraX = true)
                         }
@@ -5232,11 +5222,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         if (isDualStreamVideoRecording) {
             isDualStreamVideoRecording = false
             binding.tvRecTimer.visibility = View.GONE
-            binding.primaryModeSwitch.alpha = 1.0f
-            binding.btnSwitchCamera.alpha = 1.0f
-            binding.btnShutter.setBackgroundResource(
-                if (isVideoMode) R.drawable.bg_shutter_video_idle else R.drawable.bg_shutter_photo
-            )
+            refreshScreen()
         }
 
         dualStreamController?.closeSync()
@@ -6205,7 +6191,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val toolsLeft = g.sideX[0] + g.round / 2f + 6f
         resize(b.manualTools, ((g.width - 6f - toolsLeft) * d).roundToInt(), dp(68))
         b.manualTools.translationX = toolsLeft * d
-        b.manualTools.translationY = (g.lowTop + 2f) * d
+        for ((view, rest) in manualPlaces()) view.translationY = rest
         b.settingsSheet.translationY = g.sheetTop * d
         resize(b.settingsSheet, ViewGroup.LayoutParams.MATCH_PARENT, (h - g.sheetTop * d).roundToInt())
         b.settingsSheet.setFloor(insetBottomPx)
@@ -6322,6 +6308,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun refreshNow() {
         if (isDestroyed) return
+        if (screenLit && !isCapturing) dimScreen()
         syncModes()
         syncZoomBar()
         syncShutter()
@@ -6386,10 +6373,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun syncBadges() {
         val on = ArrayList<Pair<String, () -> Unit>>()
         if (isVideoMode) {
-            if (flashMode == FlashMode.TORCH) on.add("Torcia" to { setFlashModeSetting(FlashMode.OFF) })
+            if (flashMode == FlashMode.TORCH && !flashIsScreen()) on.add("Torcia" to { setFlashModeSetting(FlashMode.OFF) })
             if (activeVideoHdr.isNotEmpty()) on.add(activeVideoHdr to { setHevcVideoEnabled(false) })
         } else {
-            if (flashMode != FlashMode.OFF && currentPhotoMode != PhotoMode.NIGHT) {
+            if (flashMode != FlashMode.OFF && currentPhotoMode != PhotoMode.NIGHT && !(flashMode == FlashMode.TORCH && flashIsScreen())) {
                 val name = when (flashMode) { FlashMode.AUTO -> "Flash auto"; FlashMode.TORCH -> "Torcia"; else -> "Flash" }
                 on.add(name to { setFlashModeSetting(FlashMode.OFF) })
             }
@@ -6397,7 +6384,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             if (currentPhotoMode == PhotoMode.STANDARD && highResWanted()) on.add(highResLabel() to { setHighRes(false) })
             if (rawDngEnabled && currentSensorSupportsRaw && currentPhotoMode == PhotoMode.STANDARD) on.add("RAW" to { setRawDngEnabled(false) })
         }
-        if (hasAnyDockManualOverride() || styleShadowsOffset != 0) on.add("Manuale" to { styleShadowsOffset = 0; resetManualControls(); applyLiveStylePreview() })
+        if (hasAnyDockManualOverride() || styleShadowsOffset != 0) on.add("Manuale" to { resetManualControls(); matchVideoPath() })
         val glassy = isWide16x9ViewfinderActive()
         val key = on.joinToString("|") { it.first } + glassy
         if (key == shownBadges) return
@@ -6431,7 +6418,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             view.visibility = if (shown) View.VISIBLE else View.INVISIBLE
             return
         }
-        view.animate().alpha(goal).setDuration(140L).withEndAction { if (!shown) view.visibility = View.INVISIBLE }.start()
+        view.animate().alpha(goal).setDuration(140L).setInterpolator(iosInterpolator).withEndAction { if (!shown) view.visibility = View.INVISIBLE }.start()
     }
 
     /** Quali tasti si vedono: registrando restano solo quelli che servono. */
@@ -6528,7 +6515,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
         b.morePage.onReport = { haptics.confirm(b.morePage); shareCameraDiagnostics() }
         b.manualSlider.onSlide = { haptics.tick(b.manualSlider); applyManualTool(it) }
-        b.manualSlider.onDone = { refreshScreen() }
+        b.manualSlider.onDone = { matchVideoPath(); refreshScreen() }
 
         b.zoomBar.listener = object : ZoomBarView.Listener {
             override fun onPress(zoom: Float) = anticipateLensTap(zoomOfStop(zoom))
@@ -6594,7 +6581,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     @SuppressLint("ClickableViewAccessibility")
     private fun setupOneHandZoomControl() {
         val button = binding.btnOneHandZoom
-        var travelled = 0f
+        var startY = 0f
         var lastTime = 0L
         button.setOnClickListener { smoothAnimateZoomTo(zoomOfStop(binding.zoomBar.scale.after(zoomGoal()))) }
         button.setOnTouchListener { view, event ->
@@ -6605,7 +6592,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     isOneHandZoomDragging = true
                     oneHandZoomMoved = false
                     oneHandZoomLastRawY = event.rawY
-                    travelled = 0f
+                    startY = event.rawY
                     lastTime = event.eventTime
                     haptics.tick(view)
                     true
@@ -6613,9 +6600,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 MotionEvent.ACTION_MOVE -> {
                     if (!isOneHandZoomDragging) return@setOnTouchListener false
                     val dy = (event.rawY - oneHandZoomLastRawY) / dens
-                    travelled += abs(dy)
                     if (!oneHandZoomMoved) {
-                        if (travelled < 6f) { oneHandZoomLastRawY = event.rawY; return@setOnTouchListener true }
+                        if (abs(event.rawY - startY) < 7f * dens) { oneHandZoomLastRawY = event.rawY; return@setOnTouchListener true }
                         oneHandZoomMoved = true
                         button.on = true
                         beginZoomDrag()
@@ -6671,7 +6657,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun goToVideo() {
-        if (isVideoMode || isCapturing || activeRecording != null) return
+        if (isVideoMode || activeRecording != null) return
+        if (isCapturing) {
+            binding.primaryModeSwitch.choose(0)
+            notice("Un attimo, finisco lo scatto", 1200L)
+            return
+        }
         haptics.click(binding.primaryModeSwitch)
         closePanels()
         isVideoMode = true
@@ -6693,7 +6684,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun switchCamera(view: View) {
-        if (activeRecording != null || isCapturing || openRecordings > 0) return
+        if (activeRecording != null) return
+        if (isCapturing || openRecordings > 0) {
+            notice(if (isCapturing) "Un attimo, finisco lo scatto" else "Un attimo, salvo il video", 1200L)
+            return
+        }
         haptics.click(view)
         closePanels()
         clearZoomMapReference()
@@ -6786,7 +6781,20 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         if (Motion.wanted) glassMotion.start() else drawGlass()
         applyVideoLook()
         applyLiveStylePreview()
+        matchVideoPath()
         syncButtons()
+    }
+
+    /** Vero se il filmato ha colori scelti da chi riprende: li mette il nostro programma grafico, che a 10 bit non lavora. */
+    private fun paintsVideo(): Boolean = currentLook != Look.ORIGINAL || styleShadowsOffset != 0
+
+    /** Con l'HDR acceso, scegliere uno stile porta il video a quello normale; toglierlo lo riporta in HDR. */
+    private fun matchVideoPath() {
+        if (!isVideoMode || !hevcVideoEnabled || !supportsHevc10Bit || activeRecording != null || openRecordings > 0) return
+        if (paintsVideo() == activeVideoHdr.isEmpty()) return
+        if (paintsVideo()) notice("Con uno stile il video è senza HDR")
+        startCameraTransition()
+        scheduleCameraRebind(delayMs = 450L)
     }
 
     /** Lo stile dentro il filmato: nel mirino ci pensa già il vetro, dove il telefono lo permette. */
@@ -6795,6 +6803,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     // ---- controlli manuali
+
+    /** Dove stanno il cursore e gli attrezzi manuali quando sono fermi. */
+    private fun manualPlaces(): List<Pair<View, Float>> {
+        val g = stage ?: return emptyList()
+        return listOf(binding.manualTools to (g.lowTop + 2f) * dens, binding.manualSlider to g.slotY * dens - dp(48) / 2f)
+    }
 
     private fun setManualVisible(visible: Boolean) {
         if (isManualVisible == visible) return
@@ -6809,8 +6823,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         syncButtons()
         syncSlot()
         if (visible && Motion.wanted) {
-            for (v in listOf<View>(binding.manualTools, binding.manualSlider)) {
-                val rest = v.translationY
+            for ((v, rest) in manualPlaces()) {
                 v.translationY = rest + dp(26)
                 v.animate().translationY(rest).alpha(1f).setDuration(320L).setInterpolator(iosSpringTactile).start()
             }
@@ -6967,9 +6980,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val rows = ArrayList<SettingRow>()
         val hasFlash = camera?.cameraInfo?.hasFlashUnit() == true
         fun flash() {
-            if (!hasFlash) return
-            val all = listOf(FlashMode.OFF, FlashMode.AUTO, FlashMode.ON, FlashMode.TORCH)
-            rows.add(SettingRow("Flash", listOf("No", "Auto", "Sì", "Torcia"), all.indexOf(flashMode)) { tapped(); setFlashModeSetting(all[it]) })
+            if (!hasFlash && !flashIsScreen()) return
+            val all = listOf(FlashMode.OFF, FlashMode.AUTO, FlashMode.ON, FlashMode.TORCH).filter { hasFlash || it != FlashMode.TORCH }
+            val names = listOf("No", "Auto", "Sì", "Torcia").take(all.size)
+            rows.add(SettingRow("Flash", names, max(0, all.indexOf(flashMode))) { tapped(); setFlashModeSetting(all[it]) })
         }
         fun timer() = rows.add(SettingRow("Timer", listOf("No", "3", "5", "10"), TIMERS.indexOf(timerSeconds)) { tapped(); setTimerSetting(TIMERS[it]) })
         fun ratio() = rows.add(SettingRow("Formato", listOf("4:3", "16:9"), if (photoAspectRatio == PhotoAspectRatio.RATIO_16_9) 1 else 0) {
@@ -7118,7 +7132,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         var evAtDown = 0
         val slop = 8f * dens
         val longPress = Runnable {
-            if (way != 0 || isRecordingNow && !continuousAutoFocusEnabled) return@Runnable
+            if (way != 0) return@Runnable
             way = -1
             haptics.confirm(binding.previewView)
             triggerTapToFocus(downX, downY, lockAfAe = true)
@@ -7425,22 +7439,19 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         evCompensation = 0
         wbModeIndex = 0
         isAfAeLocked = false
-        refreshScreen()
-        if (isStylesPanelVisible) {
-            refreshScreen()
-        } else {
-            refreshScreen()
+        if (styleShadowsOffset != 0) {
+            styleShadowsOffset = 0
+            applyLiveStylePreview()
         }
-        if (applyNow) {
-            camera?.cameraControl?.cancelFocusAndMetering()
-            val nextExt = resolveExtensionForCurrentPhotoMode()
-            if (!isVideoMode && nextExt != activeExtensionMode) {
-                bindCameraUseCases(animateTransition = false)
-            } else {
-                applyCamera2ProControls()
-                refreshScreen()
-                if (continuousAutoFocusEnabled) scheduleAutoRefocus(180L)
-            }
+        refreshScreen()
+        if (!applyNow) return
+        camera?.cameraControl?.cancelFocusAndMetering()
+        val nextExt = resolveExtensionForCurrentPhotoMode()
+        if (!isVideoMode && nextExt != activeExtensionMode) {
+            bindCameraUseCases(animateTransition = false)
+        } else {
+            applyCamera2ProControls()
+            if (continuousAutoFocusEnabled) scheduleAutoRefocus(180L)
         }
     }
 
@@ -7507,10 +7518,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             applyCamera2ProControls()
             refreshScreen()
         }
+        binding.focusView.light = (evCompensation * evStep / 2f).coerceIn(-1f, 1f)
 
         if (manualFocusDist != null) {
             manualFocusDist = null
-            refreshScreen()
             applyCamera2ProControls()
             refreshScreen()
         }
@@ -7688,6 +7699,18 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             // La fotocamera è appena partita ed è ancora a 1x: prima lo zoom, poi lo scatto
             endWideLook()
             mainHandler.postDelayed({ if (!isCapturing && !isVideoMode && imageCapture != null && hasWindowFocus()) capturePhoto() }, 380L)
+            return
+        }
+        if (!screenLit && screenFlashWanted()) {
+            // Lo schermo si accende, l'esposizione si adegua alla luce nuova e poi si scatta. Un secondo tocco qui non conta
+            isCapturing = true
+            lightScreen()
+            mainHandler.postDelayed({
+                if (screenLit) {
+                    isCapturing = false
+                    if (!isVideoMode && imageCapture != null && hasWindowFocus()) capturePhoto() else dimScreen()
+                }
+            }, 480L)
             return
         }
         settleCameraZoom(urgent = true)
@@ -7964,14 +7987,18 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         } catch (_: Exception) {
         }
 
+        val look = currentLook
+        val mirrored = isFrontCamera && mirrorSelfies
+        playSound(MediaActionSound.SHUTTER_CLICK)
         val activeStyleMatrix = if (shouldApplyColorPipeline(forStillPhoto = true)) buildEffectiveColorMatrix(forStillPhoto = true) else null
 
         directCaptureRunning = true
         runPhotoJob {
             val outcome = rawCaptureHelper.captureRawAndJpegSync(config)
-            if (outcome.success && outcome.jpegUri != null && activeStyleMatrix != null) {
-                applyPostCaptureProcessing(outcome.jpegUri, 1.0f, activeStyleMatrix)
+            if (outcome.success && outcome.jpegUri != null && (activeStyleMatrix != null || look != Look.ORIGINAL)) {
+                applyPostCaptureProcessing(outcome.jpegUri, 1.0f, activeStyleMatrix, look)
             }
+            if (mirrored) outcome.jpegUri?.let { mirrorSavedPhoto(it) }
             runOnUiThread {
                 directCaptureRunning = false
                 isCapturing = false
@@ -9129,12 +9156,16 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         view.visibility = View.VISIBLE
     }
 
-    private val cameraSounds by lazy { MediaActionSound() }
+    private var cameraSounds: MediaActionSound? = null
 
     /** Suono dello scatto, solo se scelto in Altre impostazioni. */
     private fun playSound(which: Int) {
         if (!shutterSound) return
-        try { cameraSounds.play(which) } catch (_: Exception) { }
+        try {
+            val sounds = cameraSounds ?: MediaActionSound().also { cameraSounds = it }
+            sounds.play(which)
+        } catch (_: Exception) {
+        }
     }
 
     private fun showQuickVideoLockPill() {
@@ -9164,7 +9195,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     @SuppressLint("MissingPermission")
     private fun startVideoRecordingInternal(isQuickVideo: Boolean = false) {
         val vCapture = videoCapture ?: return
-        playSound(MediaActionSound.START_VIDEO_RECORDING)
         endWideLook()
         val prefix = if (isQuickVideo) "GCAMPRO_QUICK_" else "GCAMPRO_VID_"
         val fileName = "${prefix}${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.mp4"
@@ -9327,18 +9357,19 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     BitmapFactory.decodeStream(stream, null, opts)
                 } ?: return@runPhotoJob
 
-                val rotation = contentResolver.openInputStream(uri)?.use { stream ->
+                var rotation = 0f
+                var mirrored = false
+                contentResolver.openInputStream(uri)?.use { stream ->
                     val exif = ExifInterface(stream)
-                    when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
-                        ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-                        ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-                        ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-                        else -> 0f
-                    }
-                } ?: 0f
+                    rotation = exif.rotationDegrees.toFloat()
+                    mirrored = exif.isFlipped
+                }
 
-                val finalBmp = if (rotation != 0f) {
-                    val m = Matrix().apply { postRotate(rotation) }
+                val finalBmp = if (rotation != 0f || mirrored) {
+                    val m = Matrix().apply {
+                        if (mirrored) postScale(-1f, 1f)
+                        postRotate(rotation)
+                    }
                     Bitmap.createBitmap(rawBmp, 0, 0, rawBmp.width, rawBmp.height, m, true)
                 } else {
                     rawBmp
@@ -9727,7 +9758,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && supportsPreviewStabilization) {
             // Oltre 15x solo se la si chiede con il suo pulsante: accenderla da sé a metà zoom fermerebbe l'immagine
             val steadyZoom = isZoomStabilizationActive && (isZoomStabilizationLocked || zoomFollower == null)
-            if (isVideoMode || isQuickVideoRebindSession || (!isFrontCamera && (steadyZoom))) {
+            if (isVideoMode || isQuickVideoRebindSession || (!isFrontCamera && steadyZoom)) {
                 builder.setCaptureRequestOption(
                     CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
                     CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_PREVIEW_STABILIZATION
@@ -9935,8 +9966,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun setFlashModeSetting(target: FlashMode) {
-        val hasFlash = camera?.cameraInfo?.hasFlashUnit() == true
-        if (target != FlashMode.OFF && !hasFlash) {
+        val hasLamp = camera?.cameraInfo?.hasFlashUnit() == true
+        if (target != FlashMode.OFF && !hasLamp && !flashIsScreen()) {
             notice("Questa fotocamera non ha il flash")
             return
         }
@@ -10092,10 +10123,43 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     /** Il flash misura da solo la scena: con ISO, tempo o posa lunga decisi a mano resta spento. */
     private fun flashAllowed(): Boolean = manualExposureNow() == null && currentPhotoMode != PhotoMode.LONG_EXPOSURE
 
-    private fun mapImageCaptureFlashMode(): Int = if (!flashAllowed()) ImageCapture.FLASH_MODE_OFF else when (flashMode) {
+    private fun mapImageCaptureFlashMode(): Int = if (!flashAllowed() || flashIsScreen()) ImageCapture.FLASH_MODE_OFF else when (flashMode) {
         FlashMode.OFF, FlashMode.TORCH -> ImageCapture.FLASH_MODE_OFF
         FlashMode.AUTO -> ImageCapture.FLASH_MODE_AUTO
         FlashMode.ON -> ImageCapture.FLASH_MODE_ON
+    }
+
+    // ---- flash davanti: lo schermo bianco alla massima luce, per l'attimo dello scatto
+
+    private var screenLit = false
+    private val dimScreenRunnable = Runnable { dimScreen() }
+
+    /** Quasi nessun telefono ha una lampada davanti: lì il flash è lo schermo. */
+    private fun flashIsScreen(): Boolean = isFrontCamera && camera?.cameraInfo?.hasFlashUnit() != true
+
+    private fun screenFlashWanted(): Boolean = !isVideoMode && flashIsScreen() && flashAllowed() &&
+        currentPhotoMode != PhotoMode.NIGHT && (flashMode == FlashMode.ON || (flashMode == FlashMode.AUTO && isVeryDark()))
+
+    private fun lightScreen() {
+        screenLit = true
+        window.attributes = window.attributes.apply { screenBrightness = 1f }
+        val light = binding.screenFlash
+        light.animate().cancel()
+        light.alpha = 1f
+        light.visibility = View.VISIBLE
+        mainHandler.removeCallbacks(dimScreenRunnable)
+        // Se lo scatto si perde per strada lo schermo non deve restare bianco
+        mainHandler.postDelayed(dimScreenRunnable, 6000L)
+    }
+
+    private fun dimScreen() {
+        mainHandler.removeCallbacks(dimScreenRunnable)
+        if (!screenLit) return
+        screenLit = false
+        window.attributes = window.attributes.apply { screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE }
+        val light = binding.screenFlash
+        light.animate().cancel()
+        light.animate().alpha(0f).setDuration(180L).setInterpolator(iosInterpolator).withEndAction { if (!screenLit) light.visibility = View.GONE }.start()
     }
 
     private fun formatShutter(ns: Long): String {

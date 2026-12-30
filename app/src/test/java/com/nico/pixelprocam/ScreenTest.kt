@@ -1,0 +1,183 @@
+package com.nico.pixelprocam
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.abs
+import kotlin.math.max
+
+/** Schermata, barra dello zoom e stili: la parte che non ha bisogno di un telefono. */
+class ScreenTest {
+
+    // larghezza, altezza, spazio in alto, spazio in basso (dp)
+    private val screens = listOf(
+        floatArrayOf(412f, 916f, 46f, 24f), floatArrayOf(448f, 998f, 52f, 24f), floatArrayOf(411f, 891f, 24f, 48f),
+        floatArrayOf(393f, 851f, 40f, 24f), floatArrayOf(360f, 800f, 32f, 16f), floatArrayOf(360f, 640f, 24f, 48f),
+        floatArrayOf(384f, 832f, 30f, 0f), floatArrayOf(600f, 960f, 24f, 24f)
+    )
+
+    @Test
+    fun `su ogni schermo l'immagine sta sopra i tasti e i tasti non si toccano`() {
+        for (s in screens) {
+            val g = StageGeometry(s[0], s[1], s[2], s[3])
+            val name = "schermo ${s[0].toInt()}x${s[1].toInt()}"
+            for (box in listOf(g.photo, g.wide)) {
+                assertTrue("$name: immagine dentro lo schermo", box[0] >= 0f && box[1] >= 0f && box[2] <= s[0] && box[3] > box[1])
+                assertTrue("$name: immagine sopra lo scatto", box[3] <= g.shutterY - g.shutter / 2f)
+            }
+            assertTrue("$name: in 4:3 l'immagine finisce sopra le modalità", g.photo[3] <= g.slotY - g.slotRow / 2f)
+            assertEquals("$name: proporzioni 4:3", 4f / 3f, (g.photo[3] - g.photo[1]) / (g.photo[2] - g.photo[0]), 0.01f)
+            assertEquals("$name: proporzioni 16:9", 16f / 9f, (g.wide[3] - g.wide[1]) / (g.wide[2] - g.wide[0]), 0.11f)
+            assertTrue("$name: lo scatto sta sopra l'ultima riga", g.shutterY + g.shutter / 2f <= g.lowTop + 1f)
+            assertTrue("$name: l'ultima riga sta sopra la barra di navigazione", g.lowTop + g.lowRow <= s[1] - s[3])
+            val row = listOf(g.sideX[0] to g.round, g.sideX[1] to g.round, g.middle to g.shutter, g.sideX[2] to g.round, g.sideX[3] to g.round)
+            for (i in 1 until row.size) {
+                val space = row[i].first - row[i].second / 2f - (row[i - 1].first + row[i - 1].second / 2f)
+                assertTrue("$name: tasti accanto allo scatto troppo vicini ($space)", space >= 4f)
+            }
+            assertTrue("$name: primo e ultimo tasto dentro lo schermo", g.sideX[0] - g.round / 2f >= 4f && g.sideX[3] + g.round / 2f <= s[0] - 4f)
+        }
+    }
+
+    @Test
+    fun `da 4-3 a 16-9 l'immagine cresce soprattutto verso l'alto`() {
+        val out = FloatArray(4)
+        for (s in screens.filter { it[1] / it[0] > 2f }) {
+            val g = StageGeometry(s[0], s[1], s[2], s[3])
+            val up = g.photo[1] - g.wide[1]
+            val down = g.wide[3] - g.photo[3]
+            assertTrue("in alto $up, in basso $down", up > 0f && (up > down || s[1] < 900f))
+            // A metà strada, rimbalzo della molla compreso, non si esce mai dallo schermo e non si copre lo scatto
+            for (step in 0..24) {
+                val t = -0.05f + step * 0.0475f
+                for (open in listOf(0f, 0.5f, 1f)) {
+                    g.viewfinder(t, t * 0.9f, open, out)
+                    assertTrue(out[1] >= 0f && out[3] <= g.shutterY - g.shutter / 2f && out[3] - out[1] > 100f)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `la barra dello zoom porta ogni punto allo zoom giusto e ritorno`() {
+        val rear = ZoomScale(floatArrayOf(0.5f, 1f, 2f, 5f, 10f), 120f)
+        var z = 0.5f
+        while (z <= 120f) {
+            assertEquals(z, rear.zoomAt(rear.positionOf(z)), z * 0.002f)
+            z *= 1.07f
+        }
+        rear.stops.forEachIndexed { i, stop -> assertEquals(i.toFloat(), rear.positionOf(stop), 0.001f) }
+        assertEquals(120f, rear.zoomAt(99f), 0.01f)
+        assertEquals(0.5f, rear.zoomAt(-3f), 0.001f)
+        assertTrue(rear.crosses(0.9f, 1.1f) && rear.crosses(1.9f, 2f) && !rear.crosses(1.1f, 1.9f) && !rear.crosses(2f, 2.3f))
+        // Zoom+: un tocco per numero, poi si ricomincia da 1
+        assertEquals(listOf(2f, 5f, 10f, 1f), generateSequence(rear.after(1f)) { rear.after(it) }.take(4).toList())
+
+        val front = ZoomScale(floatArrayOf(1f, 1.4f), 1.4f)
+        assertEquals(1.4f, front.last, 0f)
+        assertEquals(1.4f, front.after(1f), 0f)
+        assertEquals(1f, front.after(1.4f), 0f)
+        assertEquals(1.4f, front.zoomAt(front.positionOf(1.4f)), 0.001f)
+        // Una fotocamera senza zoom non deve far cadere la barra
+        val fixed = ZoomScale(floatArrayOf(1f), 1f)
+        assertEquals(1f, fixed.zoomAt(fixed.positionOf(1f)), 0f)
+        assertEquals(1f, fixed.after(1f), 0f)
+    }
+
+    @Test
+    fun `lo zoom si scrive in un modo solo`() {
+        assertEquals("0,5×", ZoomScale.label(0.5f))
+        assertEquals("1×", ZoomScale.label(1f))
+        assertEquals("1×", ZoomScale.label(1.04f))
+        assertEquals("1,4×", ZoomScale.label(1.4f))
+        assertEquals("4,6×", ZoomScale.label(4.62f))
+        assertEquals("10×", ZoomScale.label(9.96f))
+        assertEquals("23×", ZoomScale.label(23.4f))
+    }
+
+    @Test
+    fun `ogni stile colora la foto come il mirino`() {
+        val table = Look.screenTable()
+        val c = FloatArray(3)
+        for (look in Look.entries) {
+            val painter = look.Painter()
+            for (r in 0..15 step 3) for (g in 0..15 step 3) for (b in 0..15 step 3) {
+                look.shade(r / 15f, g / 15f, b / 15f, c)
+                val inTable = table[((look.ordinal * 16 + g) * 16 + b) * 16 + r]
+                val px = intArrayOf((0xFF shl 24) or (r * 17 shl 16) or (g * 17 shl 8) or b * 17)
+                if (look.grain == 0f) painter.paintRow(px, 0, 1, 0, 1f)
+                for (k in 0..2) {
+                    val want = c[k] * 255f
+                    assertEquals("${look.label}: tabella del mirino", want, (inTable shr (16 - k * 8) and 0xFF).toFloat(), 0.6f)
+                    if (look.grain == 0f) assertEquals("${look.label}: foto", want, (px[0] shr (16 - k * 8) and 0xFF).toFloat(), 4f)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `Originale non tocca un pixel, gli altri si vedono e restano credibili`() {
+        assertEquals(0f, Look.ORIGINAL.changes(0.3f, 0.5f, 0.7f), 0f)
+        val c = FloatArray(3)
+        for (look in Look.entries.filter { it != Look.ORIGINAL }) {
+            val most = listOf(Triple(0.78f, 0.58f, 0.48f), Triple(0.35f, 0.55f, 0.85f), Triple(0.3f, 0.5f, 0.25f)).maxOf { (r, g, b) -> look.changes(r, g, b) }
+            assertTrue("${look.label} non si nota", most > 0.02f)
+            // Più luce in ingresso, mai meno in uscita: niente bande nei cieli
+            var before = -1f
+            for (i in 0..64) {
+                look.shade(i / 64f, i / 64f, i / 64f, c)
+                val l = 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2]
+                assertTrue("${look.label}: grigi non in ordine a $i", l >= before - 0.004f)
+                before = l
+            }
+            if (look.isMonochrome) {
+                look.shade(0.9f, 0.2f, 0.4f, c)
+                assertTrue(abs(c[0] - c[1]) < 0.001f && abs(c[1] - c[2]) < 0.001f)
+            }
+        }
+        assertEquals("i dieci nomi della Fotocamera Pixel", 10, Look.entries.size)
+        assertEquals(Look.ORIGINAL, Look.named("stile che non c'è più"))
+    }
+
+    @Test
+    fun `la grana e' fine, senza media e uguale a ogni passaggio`() {
+        val w = 512
+        val painter = Look.CLASSIC.Painter()
+        fun paint() = IntArray(w * 64) { 0xFF808080.toInt() }.also { px -> for (y in 0 until 64) painter.paintRow(px, y * w, w, y, 1.6f) }
+        val a = paint()
+        assertTrue(a.contentEquals(paint()))
+        val flat = FloatArray(3).also { Look.CLASSIC.shade(128 / 255f, 128 / 255f, 128 / 255f, it) }
+        val greens = a.map { (it shr 8 and 0xFF).toFloat() }
+        assertEquals("la grana non schiarisce né scurisce", flat[1] * 255f, greens.average().toFloat(), 1.2f)
+        val far = greens.maxOf { abs(it - flat[1] * 255f) }
+        assertTrue("grana troppo forte o assente: $far", far in 3f..20f)
+    }
+
+    @Test
+    fun `il selfie a specchio gira solo l'indicazione e due volte torna com'era`() {
+        fun photo(orientation: Int, little: Boolean): ByteArray {
+            val t = ArrayList<Int>()
+            fun n16(v: Int) { if (little) { t += v and 255; t += v shr 8 } else { t += v shr 8; t += v and 255 } }
+            fun n32(v: Int) { if (little) { n16(v and 0xFFFF); n16(v ushr 16) } else { n16(v ushr 16); n16(v and 0xFFFF) } }
+            "Exif".forEach { t += it.code }; t += 0; t += 0
+            (if (little) "II" else "MM").forEach { t += it.code }; n16(42); n32(8)
+            n16(1); n16(0x0112); n16(3); n32(1); n16(orientation); n16(0); n32(0)
+            val len = t.size + 2
+            return (listOf(0xFF, 0xD8, 0xFF, 0xE1, len shr 8, len and 255) + t + listOf(0xFF, 0xDA, 0, 4, 1, 2, 7, 7, 0xFF, 0xD9)).map { it.toByte() }.toByteArray()
+        }
+        val pairs = mapOf(1 to 2, 2 to 1, 3 to 4, 4 to 3, 5 to 6, 6 to 5, 7 to 8, 8 to 7)
+        for (little in listOf(true, false)) for ((from, to) in pairs) {
+            val file = photo(from, little)
+            val same = file.copyOf()
+            assertTrue(JpegMetadataTools.mirror(file))
+            assertTrue("da $from a $to", file.contentEquals(photo(to, little)))
+            assertTrue(JpegMetadataTools.mirror(file))
+            assertTrue(file.contentEquals(same))
+        }
+        val bare = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xDA.toByte(), 0, 4, 1, 2, 0xFF.toByte(), 0xD9.toByte())
+        assertFalse("senza indicazione resta com'è", JpegMetadataTools.mirror(bare))
+        val cut = photo(6, true)
+        for (n in 0..cut.size) JpegMetadataTools.mirror(cut.copyOf(max(0, n)))
+    }
+}
