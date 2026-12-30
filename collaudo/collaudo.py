@@ -288,17 +288,21 @@ class Phone:
         if self.fluid and self.api >= 30:
             time.sleep(9)  # la prima volta la scheda grafica finta prepara i programmi per diversi secondi
 
+    # Davanti i telefoni emulati hanno una lampada finta: senza, si prova il flash fatto con lo schermo
+    front_lamp = True
+
     def viewfinder_kind(self):
-        """Accende o spegne lo zoom sincronizzato nelle impostazioni salvate. Serve adb root, che sull'emulatore c'è."""
+        """Scrive nelle impostazioni salvate le chiavi che servono solo alle prove. Serve adb root, che sull'emulatore c'è."""
         d = f"/data/data/{self.pkg}/shared_prefs"
         f = f"{d}/{PREFS}.xml"
         old = self.sh(f"cat {f} 2>/dev/null")
-        line = f'<boolean name="collaudo_zoom_fluido" value="{"true" if self.fluid else "false"}" />'
-        if line in old:
+        lines = [f'<boolean name="collaudo_zoom_fluido" value="{str(self.fluid).lower()}" />',
+                 f'<boolean name="collaudo_senza_lampada" value="{str(not self.front_lamp).lower()}" />']
+        if all(x in old for x in lines):
             return
-        body = re.sub(r'\s*<boolean name="collaudo_zoom_fluido"[^>]*/>', "", old) if "<map>" in old else \
+        body = re.sub(r'\s*<boolean name="collaudo_[^>]*/>', "", old) if "<map>" in old else \
             "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n</map>\n"
-        body = body.replace("<map>", "<map>\n    " + line, 1)
+        body = body.replace("<map>", "<map>\n    " + "\n    ".join(lines), 1)
         tmp = os.path.join(self.out, "prefs.xml")
         with open(tmp, "w") as fh:
             fh.write(body)
@@ -329,9 +333,14 @@ class Phone:
 
     def viewfinder(self):
         if self.vf is None:
-            n = self.find("previewView") or self.find("viewfinderCard") or self.find("viewfinderContent")
-            if not n:
-                raise Fail("mirino non presente")
+            n, end = None, time.time() + 12
+            while not n:
+                nodes = self.dump()
+                n = self.find("previewView", nodes) or self.find("viewfinderCard", nodes) or self.find("viewfinderContent", nodes)
+                if not n and time.time() > end:
+                    raise Fail("mirino non presente; sullo schermo: " + ", ".join(sorted({x.pkg for x in nodes}))[:120])
+                if not n:
+                    time.sleep(0.7)
             self.vf = (n.l, n.t, n.r, n.b)
         return self.vf
 

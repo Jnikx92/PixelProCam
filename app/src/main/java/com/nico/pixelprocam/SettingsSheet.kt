@@ -82,7 +82,7 @@ class SettingsSheet @JvmOverloads constructor(context: Context, attrs: Attribute
     var onManual: (() -> Unit)? = null
     var onMore: (() -> Unit)? = null
     var onDone: (() -> Unit)? = null
-    var colors = PhoneColors(context)
+    var colors = PhoneColors.first(context)
         set(value) { field = value; dress() }
 
     init {
@@ -199,7 +199,7 @@ class MorePage @JvmOverloads constructor(context: Context, attrs: AttributeSet? 
     var onBack: (() -> Unit)? = null
     var onVolume: ((Int) -> Unit)? = null
     var onReport: (() -> Unit)? = null
-    var colors = PhoneColors(context)
+    var colors = PhoneColors.first(context)
         set(value) { field = value; dress() }
 
     init {

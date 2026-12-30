@@ -49,7 +49,7 @@ class ZoomBarView @JvmOverloads constructor(context: Context, attrs: AttributeSe
     private val slop = max(5f * density, ViewConfiguration.get(context).scaledTouchSlop * 0.7f)
 
     var listener: Listener? = null
-    var colors = PhoneColors(context)
+    var colors = PhoneColors.first(context)
         set(value) { field = value; invalidate() }
     var backdrop: Backdrop?
         get() = glass.backdrop
@@ -255,7 +255,7 @@ class LevelSlider @JvmOverloads constructor(context: Context, attrs: AttributeSe
     private val motion = Motion { dt -> val m = at.step(dt); invalidate(); m }
     private val glass = GlassPlate(this)
 
-    var colors = PhoneColors(context)
+    var colors = PhoneColors.first(context)
         set(value) { field = value; invalidate() }
     var backdrop: Backdrop?
         get() = glass.backdrop
@@ -361,7 +361,7 @@ class FocusView @JvmOverloads constructor(context: Context, attrs: AttributeSet?
     private var fx = 0f
     private var fy = 0f
 
-    var colors = PhoneColors(context)
+    var colors = PhoneColors.first(context)
     var backdrop: Backdrop?
         get() = glass.backdrop
         set(value) { glass.backdrop = value }

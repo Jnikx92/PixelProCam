@@ -4,6 +4,7 @@ import android.Manifest
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.KeyguardManager
 import android.content.ClipData
 import android.content.ComponentName
 import android.content.ContentUris
@@ -25,7 +26,6 @@ import android.graphics.ImageFormat
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Rect
-import android.graphics.RectF
 import android.graphics.RenderEffect
 import android.graphics.SurfaceTexture
 import android.graphics.drawable.BitmapDrawable
@@ -866,6 +866,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (intent?.action == MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA_SECURE) {
+            openedOnLock = true
+            setShowWhenLocked(true)
+        }
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
         // In 16:9 e nei video l'immagine arriva in cima, anche attorno al foro della fotocamera
@@ -904,6 +908,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         binding.gridOverlay.showGrid = gridMode.showGrid
         binding.gridOverlay.showLevel = gridMode.showLevel
         refreshNow()
+        findLastPhoto()
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             binding.permissionOverlay.visibility = View.GONE
@@ -1027,6 +1032,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         lensColorHarmonyMode = LensColorHarmonyMode.AUTO
         // La chiave la scrive solo il collaudo: sui telefoni emulati la scheda grafica finta è troppo lenta
         zoomSyncEnabled = prefs.getBoolean("collaudo_zoom_fluido", true)
+        ignoreFrontLamp = prefs.getBoolean("collaudo_senza_lampada", false)
         secondCameraMiniature = false
         burstFusionEnabled = true
         lensMemory = prefs.getString("lens_memory_photo", null).orEmpty()
@@ -1086,7 +1092,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             MediaStore.INTENT_ACTION_VIDEO_CAMERA -> {
                 isVideoMode = true
             }
-            MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA -> {
+            MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA, MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA_SECURE -> {
                 isVideoMode = false
             }
         }
@@ -1193,6 +1199,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         unregisterMediaStoreObserver()
         cameraWasStopped = true
         super.onStop()
+        // A schermo spento sopra il blocco non deve restare niente
+        if (onLockScreen) finish()
     }
 
     override fun onResume() {
@@ -3470,7 +3478,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         lastMacroHintMs = now
         mainHandler.post {
             if (isCapturing || isFinishing || currentPhotoMode != PhotoMode.STANDARD || isVideoMode) return@post
-            notice("Troppo vicino per questa lente: prova Macro", 3_000L)
+            macroHint = true
+            refreshScreen()
+            mainHandler.removeCallbacks(dropMacroHint)
+            mainHandler.postDelayed(dropMacroHint, 5_000L)
         }
     }
 
@@ -6031,7 +6042,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             setItems(listOf(ConnectedGroup.Item(null, "Foto", Glyphs.photo, 92f, 72f), ConnectedGroup.Item(null, "Video", Glyphs.video, 92f, 72f)), 0)
             onPick = { if (it == 0) goToPhoto() else goToVideo() }
         }
-        b.modeGroup.apply { setPadding(dp(6), dp(4), dp(6), dp(4)) }
+        b.modeGroup.apply {
+            setPadding(dp(6), dp(4), dp(6), dp(4))
+            onPick = { i ->
+                if (isVideoMode) videoModes.getOrNull(i)?.let { selectVideoSubMode(it, this) }
+                else photoModes.getOrNull(i)?.let { selectPhotoMode(it, this) }
+            }
+        }
         b.styleGroup.apply {
             setPadding(dp(60), dp(4), dp(60), dp(4))
             pad = 15f
@@ -6302,6 +6319,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     /** L'unico posto che scrive lo zoom sullo schermo: lo stesso valore che muove l'immagine. */
     private fun showZoom() {
         binding.zoomBar.zoom = desiredZoomRatio
+        val full = highResNow()
+        if (full != shownFull) {
+            shownFull = full
+            refreshScreen()
+        }
         if (isOneHandZoomDragging && oneHandZoomMoved) binding.btnOneHandZoom.caption = ZoomScale.label(desiredZoomRatio)
     }
 
@@ -6326,6 +6348,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private var shownBadges = ""
+    private var macroHint = false
+    private val dropMacroHint = Runnable { macroHint = false; refreshScreen() }
+    private var shownFull = false
 
     /** In alto solo ciò che è acceso; un tocco lo spegne. */
     private fun syncBadges() {
@@ -6339,9 +6364,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 on.add(name to { setFlashModeSetting(FlashMode.OFF) })
             }
             if (timerSeconds > 0) on.add("Timer $timerSeconds s" to { setTimerSetting(0) })
-            if (currentPhotoMode == PhotoMode.STANDARD && highResWanted()) on.add(highResLabel() to { setHighRes(false) })
+            if (highResNow()) on.add(highResLabel() to { setHighRes(false) })
             if (rawDngEnabled && currentSensorSupportsRaw && currentPhotoMode == PhotoMode.STANDARD) on.add("RAW" to { setRawDngEnabled(false) })
         }
+        val hint = macroHint && !isVideoMode && !isFrontCamera && currentPhotoMode == PhotoMode.STANDARD
+        if (hint) on.add(MACRO_HINT to { macroHint = false; selectPhotoMode(PhotoMode.MACRO, binding.modeGroup) })
         if (hasAnyDockManualOverride() || styleShadowsOffset != 0) on.add("Manuale" to { resetManualControls(); matchVideoPath() })
         val glassy = isWide16x9ViewfinderActive()
         val key = on.joinToString("|") { it.first } + glassy
@@ -6357,7 +6384,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 colors = this@MainActivity.colors
                 overImage = glassy
                 backdrop = binding.viewfinderCard
-                setItems(listOf(ConnectedGroup.Item(name, "$name: tocca per spegnere")), -1)
+                val said = if (name == MACRO_HINT) "$name: sei troppo vicino per questa lente" else "$name: tocca per spegnere"
+                setItems(listOf(ConnectedGroup.Item(name, said)), if (name == MACRO_HINT) 0 else -1)
                 onPick = { haptics.tick(this); if (activeRecording == null) off() }
             }
             row.addView(chip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(28)).apply { rightMargin = dp(5) })
@@ -6471,7 +6499,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             savePreferences()
             syncMorePage()
         }
-        b.morePage.onReport = { haptics.confirm(b.morePage); shareCameraDiagnostics() }
+        b.morePage.onReport = { haptics.confirm(b.morePage); afterUnlock { shareCameraDiagnostics() } }
         b.manualSlider.onSlide = { haptics.tick(b.manualSlider); applyManualTool(it) }
         b.manualSlider.onDone = { matchVideoPath(); refreshScreen() }
 
@@ -6491,7 +6519,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         setupShutterTouchControl()
 
         b.btnSwitchCamera.setOnClickListener { switchCamera(it) }
-        b.btnGallery.setOnClickListener { haptics.click(it); openGallery() }
+        b.btnGallery.setOnClickListener { haptics.click(it); afterUnlock { openGallery() } }
         b.btnQuickShareToggle.setOnClickListener {
             haptics.click(it)
             if (lastSavedUri == null) notice("Scatta una foto o un video, poi condividilo da qui")
@@ -6505,7 +6533,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         for ((view, target) in targets) view.setOnClickListener {
             haptics.confirm(it)
             pulseTapAnimation(it)
-            shareLastMediaTo(target)
+            afterUnlock { shareLastMediaTo(target) }
         }
     }
 
@@ -6679,6 +6707,40 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         updateZoomStabilizationButtonUi()
         refreshNow()
         scheduleCameraRebind(delayMs = 180L)
+    }
+
+    /** All'apertura il tondo mostra già l'ultima foto fatta con l'app, pronta da guardare o da condividere. */
+    private fun findLastPhoto() {
+        if (onLockScreen || externalCaptureAction != null || lastSavedUri != null) return
+        runPhotoJob {
+            val (uri, mime) = queryLatestValidAppMedia() ?: return@runPhotoJob
+            runOnUiThread {
+                if (isDestroyed || lastSavedUri != null) return@runOnUiThread
+                lastSavedUri = uri
+                lastSavedMimeType = mime
+                // Non è una foto nuova: niente rimbalzo
+                shownInGallery = uri
+                if (mime.startsWith("video/")) loadVideoThumbnail(uri) else loadPhotoThumbnail(uri)
+                refreshScreen()
+            }
+        }
+    }
+
+    // ---- aperta dalla schermata di blocco: si scatta subito, ma per guardare o condividere si deve prima sbloccare
+
+    private var openedOnLock = false
+    private val onLockScreen: Boolean
+        get() = openedOnLock && (getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager)?.isKeyguardLocked == true
+
+    private fun afterUnlock(action: () -> Unit) {
+        val guard = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        if (!onLockScreen || guard == null) {
+            action()
+            return
+        }
+        guard.requestDismissKeyguard(this, object : KeyguardManager.KeyguardDismissCallback() {
+            override fun onDismissSucceeded() = action()
+        })
     }
 
     private fun openGallery() {
@@ -6921,6 +6983,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     /** Foto alla massima misura del sensore: dietro 50 MP, davanti tutto quello che il telefono concede. */
     private fun highResWanted(): Boolean = shouldUseHighResPhotoCapture()
 
+    /** Vero se la prossima foto sarà davvero a quella misura: in Foto, e dove la lente inquadra da sé. A 2x o 10x no. */
+    private fun highResNow(): Boolean = !isVideoMode && currentPhotoMode == PhotoMode.STANDARD && highResWanted() &&
+        (isFrontCamera || isAtNativeOpticalHighResZoom())
+
     private fun highResLabel(): String = if (isFrontCamera) "${frontFullMp()} MP" else activePixelLensProfile.rearHighResLabel
 
     private fun setHighRes(on: Boolean) {
@@ -6938,8 +7004,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val rows = ArrayList<SettingRow>()
         val hasFlash = camera?.cameraInfo?.hasFlashUnit() == true
         fun flash() {
-            if (!hasFlash && !flashIsScreen()) return
-            val all = listOf(FlashMode.OFF, FlashMode.AUTO, FlashMode.ON, FlashMode.TORCH).filter { hasFlash || it != FlashMode.TORCH }
+            val lamp = hasFlash && !flashIsScreen()
+            if (!lamp && !flashIsScreen()) return
+            val all = listOf(FlashMode.OFF, FlashMode.AUTO, FlashMode.ON, FlashMode.TORCH).filter { lamp || it != FlashMode.TORCH }
             val names = listOf("No", "Auto", "Sì", "Torcia").take(all.size)
             rows.add(SettingRow("Flash", names, max(0, all.indexOf(flashMode))) { tapped(); setFlashModeSetting(all[it]) })
         }
@@ -6949,11 +7016,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         })
         if (isVideoMode) {
             val sizes = if (activeCameraRecords4k()) listOf("1080p", "4K") else listOf("1080p")
-            rows.add(SettingRow("Qualità", sizes, if (videoResolution == VideoResolution.UHD_4K && sizes.size > 1) 1 else 0) {
+            if (sizes.size > 1) rows.add(SettingRow("Qualità", sizes, if (videoResolution == VideoResolution.UHD_4K && sizes.size > 1) 1 else 0) {
                 tapped(); setVideoResolution(if (it == 1) VideoResolution.UHD_4K else VideoResolution.FHD_1080P)
             })
             val rates = getEffectiveSupportedFpsForCurrentCamera()
-            rows.add(SettingRow("Fluidità", rates.map { it.toString() }, rates.indexOf(videoFps)) { tapped(); setVideoFps(rates[it]) })
+            if (rates.size > 1) rows.add(SettingRow("Fluidità", rates.map { it.toString() }, max(0, rates.indexOfLast { it <= videoFps })) { tapped(); setVideoFps(rates[it]) })
             if (supportsHevc10Bit) rows.add(SettingRow("HDR", listOf("No", "Sì"), if (hevcVideoEnabled) 1 else 0) { tapped(); setHevcVideoEnabled(it == 1) })
             if (currentVideoSubMode == VideoSubMode.NIGHT) {
                 val steps = listOf(0, 3, 6)
@@ -10053,7 +10120,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private val dimScreenRunnable = Runnable { dimScreen() }
 
     /** Quasi nessun telefono ha una lampada davanti: lì il flash è lo schermo. */
-    private fun flashIsScreen(): Boolean = isFrontCamera && camera?.cameraInfo?.hasFlashUnit() != true
+    private fun flashIsScreen(): Boolean = isFrontCamera && (ignoreFrontLamp || camera?.cameraInfo?.hasFlashUnit() != true)
+
+    /** La scrive solo il collaudo: i telefoni emulati hanno una lampada finta anche davanti. */
+    private var ignoreFrontLamp = false
 
     private fun screenFlashWanted(): Boolean = !isVideoMode && flashIsScreen() && flashAllowed() &&
         currentPhotoMode != PhotoMode.NIGHT && (flashMode == FlashMode.ON || (flashMode == FlashMode.AUTO && isVeryDark()))

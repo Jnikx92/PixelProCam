@@ -40,7 +40,7 @@ class RoundButton @JvmOverloads constructor(context: Context, attrs: AttributeSe
     private val spin = Spring(0f, 210f, 20f, 0.05f)
     private val motion = Motion { dt -> val a = shape.step(dt); val b = light.step(dt); val c = spin.step(dt); invalidate(); a || b || c }
 
-    var colors = PhoneColors(context)
+    var colors = PhoneColors.first(context)
         set(value) { field = value; invalidate() }
     var glyph: Glyph? = null
         set(value) { field = value; invalidate() }
@@ -184,7 +184,7 @@ class ConnectedGroup @JvmOverloads constructor(context: Context, attrs: Attribut
     }
 
     var onPick: ((Int) -> Unit)? = null
-    var colors = PhoneColors(context)
+    var colors = PhoneColors.first(context)
         set(value) { field = value; invalidate() }
     /** Altezza dei tasti, spazio ai lati della scritta, larghezza minima e angoli interni, in dp. */
     var tall = 40f
@@ -400,7 +400,7 @@ class ShutterView @JvmOverloads constructor(context: Context, attrs: AttributeSe
     private val measure = PathMeasure()
     private val motion = Motion(::step)
 
-    var colors = PhoneColors(context)
+    var colors = PhoneColors.first(context)
     var face = Face.PHOTO
         set(value) { if (field != value) { field = value; follow() } }
     /** Conto alla rovescia, posa notturna, foto in arrivo. */
@@ -509,7 +509,7 @@ class CountView @JvmOverloads constructor(context: Context, attrs: AttributeSet?
     private val size = Spring(1f, 330f, 18f)
     private var turning = 0f
     private val motion = Motion { dt -> size.step(dt); turning += dt * 40f; invalidate(); visibility == VISIBLE }
-    var colors = PhoneColors(context)
+    var colors = PhoneColors.first(context)
     var turn = 0f
 
     var count = 0
@@ -559,7 +559,7 @@ class SwitchView(context: Context) : View(context) {
     private val mark = Path()
     private val box = RectF()
     private val motion = Motion { dt -> val m = slide.step(dt); invalidate(); m }
-    var colors = PhoneColors(context)
+    var colors = PhoneColors.first(context)
 
     var on = false
         set(value) {
@@ -660,7 +660,7 @@ class StyleTitlesView @JvmOverloads constructor(context: Context, attrs: Attribu
     private val density = resources.displayMetrics.density
     private val words = Fonts.paint(22f * density, 700).apply {
         color = Color.WHITE
-        setShadowLayer(9f * density, 0f, 1f * density, 0x99000000.toInt())
+        setShadowLayer(7f * density, 0f, 1f * density, 0xE6000000.toInt())
     }
     private var open = 0f
     private var place = 0f
@@ -681,7 +681,10 @@ class StyleTitlesView @JvmOverloads constructor(context: Context, attrs: Attribu
             val seen = max(0f, 1f - abs(d) * 1.15f) * open
             if (seen <= 0.01f) continue
             words.alpha = (255 * seen).toInt()
-            canvas.drawText(look.label, width / 2f + d * pitch * density, height / 2f - (1f - open) * 16f * density - (words.ascent() + words.descent()) / 2f, words)
+            val x = width / 2f + d * pitch * density
+            val y = height / 2f - (1f - open) * 16f * density - (words.ascent() + words.descent()) / 2f
+            // Due volte: l'ombra deve bastare anche su un cielo bianco
+            repeat(2) { canvas.drawText(look.label, x, y, words) }
         }
     }
 }

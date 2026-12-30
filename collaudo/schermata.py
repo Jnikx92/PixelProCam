@@ -93,6 +93,20 @@ def setting(p, text, done=True):
         p.vf = None
 
 
+def mode(p, name, sec=10):
+    """Sceglie una modalità dal suo nome e controlla che sia davvero quella accesa."""
+    end = time.time() + sec
+    while True:
+        tap_desc(p, f"Modalità {name}", sec=9, settle=2.2)
+        n = by_desc(p, f"Modalità {name}")
+        if n and n.selected:
+            break
+        if time.time() > end:
+            raise Fail(f"toccando {name} la modalità non cambia")
+    p.vf = None
+    return p.check_live(name, 25)
+
+
 def go(p, what, settle=2.6):
     """Foto o Video, dal gruppo in basso."""
     tap_desc(p, what, settle=settle)
@@ -160,6 +174,7 @@ def t_open(p):
         raise Fail("mancano " + ", ".join(missing))
     p.box43 = picture(p)
     pic(p, "foto_4_3")
+    began = re.search(r"TotalTime: (\d+)", p.started or "")
     i = good_photo(p, p.shoot()[0])
     time.sleep(1.0)
     pic(p, "dopo_lo_scatto_social")
@@ -169,7 +184,12 @@ def t_open(p):
     time.sleep(6.5)
     if p.find("quickShareDock"):
         raise Fail("i social non se ne vanno da soli")
-    return fmt(i)
+    fresh(p)
+    g = p.wait_id("btnGallery")
+    img = np.asarray(p.screen().crop((g.l + 12, g.t + 12, g.r - 12, g.b - 12)).convert("L"), dtype=np.float32)
+    if img.std() < 4 and img.mean() < 70:
+        raise Fail("alla riapertura il tondo della galleria è vuoto")
+    return f"schermata pronta in {began.group(1) if began else '?'} ms; {fmt(i)}"
 
 
 @test("Impostazioni e 16:9: l'immagine cresce verso l'alto, i tasti stanno fermi", "schermata")
@@ -253,9 +273,8 @@ def t_video(p):
     if grey > 6:
         raise Fail(f"lo stile non è nel filmato ({grey:.1f}); {vfmt(v)}")
     time.sleep(1)
-    tap_desc(p, "Modalità Notturno", settle=3)
-    p.vf = None
-    p.check_live("Video notturno", 20)
+    mode(p, "Notturno")
+    time.sleep(1.5)
     pic(p, "video_notturno")
     p.tap("btnCameraSettings", settle=1.4)
     pic(p, "impostazioni_video")
@@ -265,6 +284,7 @@ def t_video(p):
 
 @test("Davanti: tutte le modalità, 1x e 1,4x nei video, flash con lo schermo", "schermata")
 def t_front(p):
+    p.front_lamp = False
     fresh(p)
     p.tap("btnSwitchCamera", settle=3)
     p.vf = None
@@ -276,16 +296,14 @@ def t_front(p):
         if not by_desc(p, z, nodes):
             raise Fail(f"davanti in Foto manca «{z}»")
     out = []
-    for mode in ("Notturna", "Ritratto", "Macro", "Foto"):
-        tap_desc(p, f"Modalità {mode}", settle=2.6)
-        p.vf = None
-        p.check_live(f"davanti {mode}", 20)
-        pic(p, f"davanti_{mode.lower()}")
-        if mode in ("Notturna", "Macro"):
-            out.append(f"{mode}: {fmt(good_photo(p, p.shoot(sec=40)[0]))}")
+    for name in ("Notturna", "Ritratto", "Macro", "Foto"):
+        mode(p, name)
+        pic(p, f"davanti_{name.lower()}")
+        if name != "Foto":
+            out.append(f"{name}: {fmt(good_photo(p, p.shoot(sec=45)[0]))}")
     p.tap("btnCameraSettings", settle=1.2)
     pic(p, "davanti_impostazioni")
-    if by_desc(p, "Flash: Sì"):
+    if by_desc(p, "Flash: Sì") and not by_desc(p, "Flash: Torcia"):
         tap_desc(p, "Flash: Sì")
         tap_desc(p, "Fatto", settle=1.5)
         before = p.media()
@@ -334,14 +352,21 @@ def t_front(p):
 def t_modes(p):
     fresh(p)
     out = []
-    for mode in ("Notturna", "Ritratto", "Macro"):
-        tap_desc(p, f"Modalità {mode}", settle=2.6)
-        p.vf = None
-        p.check_live(mode, 20)
-        pic(p, mode.lower())
-        same_places(p, mode, p.home)
-        out.append(f"{mode}: {fmt(good_photo(p, p.shoot(sec=40)[0]))}")
-    tap_desc(p, "Modalità Foto", settle=2.6)
+    for name in ("Notturna", "Ritratto", "Macro"):
+        mode(p, name)
+        pic(p, name.lower())
+        same_places(p, name, p.home)
+        out.append(f"{name}: {fmt(good_photo(p, p.shoot(sec=45)[0]))}")
+        p.check_live(f"{name} dopo lo scatto", 20)
+    mode(p, "Foto")
+    # E strisciando sull'immagine si passa a quella accanto
+    l, t, r, b = picture(p)
+    p.swipe(l + (r - l) * 0.75, (t + b) // 2, l + (r - l) * 0.25, (t + b) // 2, 260)
+    time.sleep(2.5)
+    n = by_desc(p, "Modalità Macro")
+    if not n or not n.selected:
+        raise Fail("strisciando verso sinistra da Foto non si passa a Macro")
+    mode(p, "Foto")
     stops = [n for n in p.dump() if n.desc.startswith("Zoom ") and n.w > 2]
     bar = p.find("zoomBar")
     asked = []
@@ -549,8 +574,14 @@ def main():
     def init(self, pkg, out):
         p_init(self, pkg, out)
         self.dens = int(re.search(r"(\d+)\s*$", self.sh("wm density").strip()).group(1)) / 160
-        self.home, self.box43 = {}, None
+        self.home, self.box43, self.started = {}, None, ""
     c.Phone.__init__ = init
+    p_start = c.Phone.start
+
+    def start(self, wait=4.0, extra=""):
+        self.started = p_start(self, wait, extra)
+        return self.started
+    c.Phone.start = start
     return c.main()
 
 

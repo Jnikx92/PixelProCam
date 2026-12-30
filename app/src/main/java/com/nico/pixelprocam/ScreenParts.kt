@@ -18,14 +18,13 @@ import kotlin.math.abs
 
 /** I colori del tema del telefono (Material You). Prima di Android 12 il telefono non li offre: si usano quelli di riserva. */
 class PhoneColors(context: Context) {
-    private val resources = context.resources
-    private val theme = context.theme
+    private val resources = context.applicationContext.resources
 
     private fun system(name: String): Int? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
         val id = resources.getIdentifier(name, "color", "android")
         if (id == 0) return null
-        return try { resources.getColor(id, theme) } catch (_: Exception) { null }
+        return try { resources.getColor(id, null) } catch (_: Exception) { null }
     }
 
     private fun between(first: String, second: String, share: Float): Int? {
@@ -50,6 +49,13 @@ class PhoneColors(context: Context) {
 
     override fun equals(other: Any?) = other is PhoneColors && other.accent == accent && other.key == key && other.panel == panel
     override fun hashCode() = accent * 31 + key
+
+    companion object {
+        private var known: PhoneColors? = null
+
+        /** Quelli con cui nascono le viste: letti una volta sola, l'apertura è più svelta. Poi li dà MainActivity. */
+        fun first(context: Context): PhoneColors = known ?: PhoneColors(context).also { known = it }
+    }
 }
 
 /** Il carattere del telefono, nella versione arrotondata dove c'è. */
