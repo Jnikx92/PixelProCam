@@ -63,6 +63,8 @@ class LensBridge {
     var carryY = 0.0
         private set
     val oldGain = floatArrayOf(1f, 1f, 1f)
+    /** La vecchia immagine sta coprendo il bordo di un fotogramma più stretto dello schermo: non la si può togliere. */
+    var covering = false
 
     val active: Boolean get() = oldValid || moving
     private val moving: Boolean
@@ -149,6 +151,7 @@ class LensBridge {
         oldValid = false
         oldAlpha = 0f
         fade = 1.0
+        covering = false
     }
 
     /**
@@ -206,7 +209,7 @@ class LensBridge {
         fade = min(1.0, fade + dt / fadeS)
         oldAlpha = (1.0 - smooth(fade)).toFloat()
         // Finita la dissolvenza serve ancora a riempire il bordo che la nuova lente, spostata, lascia scoperto
-        if (fade >= 1.0 && (age > STILL_VALID_S || abs(offsetX) + abs(offsetY) < STILL)) {
+        if (fade >= 1.0 && (age > STILL_VALID_S || (abs(offsetX) + abs(offsetY) < STILL && !covering))) {
             oldValid = false
             oldAlpha = 0f
         }

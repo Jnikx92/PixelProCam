@@ -661,6 +661,7 @@ class ZoomCompositor(
             planSlots[n++] = s
         }
         if (n == 0) return false
+        model.covers = look.slot != null
         model.plan(nowNs, planTs, planArrived, n, plan, planShift)
         val slot = if (plan.index >= 0) planSlots[plan.index] else null
         slot ?: return false
@@ -685,10 +686,13 @@ class ZoomCompositor(
                 // Stessa lente ma campo molto più largo: la nuova immagine, ingrandita, è di colpo più morbida. Quella
                 // nitida di prima resta sopra un attimo e si dissolve mentre lo zoom prende velocità
                 free && look.nowMap[2] > SHARP_SPAN && span < SOFT_SPAN -> crossTo(slot, nowNs, LensBridge.FADE_WIDER_S)
+                // Stessa lente, ma misurata un po' più stretta: il bordo lo copre ciò che si vedeva fino a un attimo fa
+                !bridge.oldValid && plan.frameLog > plan.shownLog + 0.002 -> crossTo(slot, nowNs, LensBridge.FADE_SHARPER_S)
                 // Il contrario: per un po' si è ingrandita la stessa immagine, e quella nuova è di colpo più nitida
                 free && span > look.nowMap[2] * 1.22f && slot.ts - before.ts > HELD_NS -> crossTo(slot, nowNs, LensBridge.FADE_SHARPER_S)
             }
         }
+        bridge.covering = plan.known && plan.frameLog > plan.shownLog + 0.0008
         steer(nowNs, slot)
         bridge.fit(plan.shownLog, plan.frameLog)
         compose(look, slot, plan.shownLog, plan.frameLog, bridge.visibleX, bridge.visibleY)
@@ -1370,7 +1374,8 @@ class ZoomCompositor(
             film(fresh, if (abs(wanted - zoom) < 0.0004) zoom else max(wanted, zoom), zoom)
             return true
         }
-        look.slot?.let { film(it, max(wanted, plan.frameLog), plan.frameLog) }
+        val covered = bridge.oldValid && plan.frameLog > plan.shownLog
+        look.slot?.let { film(it, if (covered) plan.shownLog else max(wanted, plan.frameLog), plan.frameLog) }
         return false
     }
 
@@ -1453,7 +1458,7 @@ class ZoomCompositor(
         l.oldMap[2] = span.toFloat()
         l.blend[0] = b.oldAlpha
         // Bordi sfumati solo dove una delle due immagini finisce dentro lo schermo
-        l.blend[1] = (max(abs(x), abs(y)) * zoom * 0.6).coerceIn(0.0005, 0.05).toFloat()
+        l.blend[1] = (max(abs(x), abs(y)) * zoom * 0.6 + max(0f, l.nowMap[2] - 1f) * 0.35).coerceIn(0.0005, 0.05).toFloat()
         l.blend[2] = ((span - 1.0) * 0.5).coerceIn(0.0005, 0.12).toFloat()
     }
 

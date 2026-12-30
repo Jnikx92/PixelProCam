@@ -86,6 +86,14 @@ class ZoomSyncModel {
         private const val UPSCALE_COST_MS = 230.0   // quanto può essere più vecchio un fotogramma per ogni 2,7x in meno
         // Con il telefono in movimento un'immagine vecchia è un'immagine ferma: conta solo la più recente
         private const val UPSCALE_COST_RUSH_MS = 12.0
+        // Un fotogramma più stretto di ciò che si mostra. Fin qui (ln) si accetta e basta: il gradino non si vede, mentre
+        // aspettare che lo zoom lo raggiunga vuol dire un mirino fermo per due decimi di secondo
+        private const val SNAP = 0.012
+        // Una lente che ingrandisce più del dichiarato: il bordo che manca lo copre l'immagine di prima
+        private const val COVER_MOST = 0.15
+        private const val COVER_COST_MS = 260.0
+        // In corsa si accetta anche un gradino così: si vede meno di un'immagine ferma
+        private const val RUSH_REACH = 0.14
 
         // Dal comando all'immagine più ampia pronta da mostrare: stessa lente, oppure lente da accendere
         private const val DEFAULT_WIDE_NS = 170_000_000.0
@@ -161,6 +169,9 @@ class ZoomSyncModel {
 
     /** Il telefono si sta muovendo in fretta: meglio un'immagine morbida e nuova di una nitida e vecchia. */
     @Volatile var rushing = false
+
+    /** Chi disegna sa coprire con l'immagine di prima il bordo lasciato da un fotogramma un po' più stretto. */
+    @Volatile var covers = false
 
     /** Un dito è appoggiato sui comandi dello zoom: può partire da un momento all'altro, in un verso o nell'altro. */
     @Volatile var held = false
@@ -517,12 +528,15 @@ class ZoomSyncModel {
         for (i in 0 until count) {
             val v = slotLog[i]
             if (v.isNaN()) continue
-            if (v > shown + FIT_TOLERANCE) {
+            val tight = v - shown
+            if (tight > FIT_TOLERANCE) {
                 hasWaiting = true
-                continue
+                val lens = if (shift != null) max(0.0, shift[i] - driftLog) else 0.0
+                if (tight > (if (rushing) RUSH_REACH else if (covers) min(COVER_MOST, SNAP + lens) else SNAP)) continue
             }
             val age = (ts[newest] - ts[i]) / 1e6
-            val cost = age + (if (rushing) UPSCALE_COST_RUSH_MS else UPSCALE_COST_MS) * max(0.0, shown - v - FREE_UPSCALE)
+            val cost = age + (if (rushing) UPSCALE_COST_RUSH_MS else UPSCALE_COST_MS) * max(0.0, -tight - FREE_UPSCALE) +
+                (if (rushing) UPSCALE_COST_RUSH_MS else COVER_COST_MS) * max(0.0, tight - SNAP)
             if (cost < cheapest) {
                 cheapest = cost
                 pick = i
@@ -530,19 +544,23 @@ class ZoomSyncModel {
         }
         if (pick < 0) return@synchronized neutral(out, last, ts)
 
+        // Un fotogramma appena più stretto riempie lo schermo così com'è; uno più stretto ancora si mostra alla sua misura
+        val tight = slotLog[pick] - shown
+        val seen = if (tight > 0.0 && (rushing || tight <= SNAP || !covers)) slotLog[pick] else shown
+
         if (shownCount == 0 || nowNs > shownTs[(shownCount - 1) % HISTORY]) {
             shownTs[shownCount % HISTORY] = nowNs
             shownCount++
         }
-        shownPast[(shownCount - 1) % HISTORY] = shown
+        shownPast[(shownCount - 1) % HISTORY] = seen
 
         lastShownTs = ts[pick]
-        lastScaleLog = max(0.0, shown - slotLog[pick])
+        lastScaleLog = max(0.0, seen - slotLog[pick])
         out.index = pick
-        out.shownZoom = shown
+        out.shownZoom = seen
         out.frameZoom = slotLog[pick] - (if (shift != null) shift[pick] - driftLog else 0.0)
-        out.shownLog = shown + driftLog
-        out.frameLog = (if (lastScaleLog < 0.0004) shown else slotLog[pick]) + driftLog
+        out.shownLog = seen + driftLog
+        out.frameLog = (if (abs(seen - slotLog[pick]) < 0.0004) seen else slotLog[pick]) + driftLog
         val r = ramp
         out.targetLog = r?.to ?: if (abs(residual) > 0.02) lastWant - biasLog else shown
         out.remainingS = if (r != null) max(0.02, r.seconds - rampClock) else if (abs(residual) > 0.02) 0.20 else 0.0
