@@ -206,6 +206,179 @@ def frame_of(path):
 
 # ---------------------------------------------------------------------------------------------- prove
 
+@test("Giro unico: impostazioni nella cornice, freccetta, stili, Zoom+, scatto premuto, davanti, video", "giro")
+def t_tour(p):
+    """
+    Un'apertura sola e tutto ciò che è cambiato con la 6.19, fotografato, in circa due minuti. Un passo che non va non ferma
+    gli altri: si legge tutto alla fine.
+    """
+    bad, said = [], []
+
+    def step(what, fn):
+        try:
+            r = fn()
+            said.append(what + (f" ({r})" if r else ""))
+        except Fail as e:
+            bad.append(f"{what}: {e}")
+        except Exception as e:
+            bad.append(f"{what}: {type(e).__name__} {e}")
+        if bad and bad[-1].startswith(what):
+            print("   non va ->", bad[-1], flush=True)
+            try:
+                pic(p, "giro_KO_" + re.sub(r"\W+", "_", what)[:30])
+            except Exception:
+                pass
+
+    def tap(n, settle=1.3):
+        p.tap_xy(n.cx, n.cy)
+        time.sleep(settle)
+
+    def node(desc, nodes):
+        n = by_desc(p, desc, nodes)
+        if not n:
+            raise Fail(f"manca «{desc}»")
+        return n
+
+    def shut(what):
+        if panel(p):
+            tap(gear, 1.2)
+            if panel(p):
+                raise Fail(f"{what}: le impostazioni non si chiudono")
+
+    fresh(p)
+    d = p.dens
+    nodes = p.dump()
+    root, hand, low, gear, plus, shot = (p.find(k, nodes) for k in ("rootLayout", "settingsHandle", "primaryModeSwitch", "btnCameraSettings", "btnOneHandZoom", "btnShutter"))
+    pic(p, "giro_inizio")
+    missing = [k for k, n in (("freccetta", hand), ("Foto e Video", low), ("rotella", gear), ("Zoom+", plus), ("scatto", shot)) if not n]
+    if missing:
+        raise Fail("all'apertura mancano: " + ", ".join(missing))
+    if hand.t < low.b - 2 or hand.b > root.b - int(24 * d):
+        bad.append(f"la freccetta non sta tra Foto e Video (fino a {low.b}) e la barra dei gesti: {(hand.t, hand.b)}, schermo {root.b}")
+
+    def glass(where, far=True):
+        """Dalla rotella: le righe, poi Altro. Il vetro deve combaciare con l'immagine tutte e due le volte."""
+        tap(gear)
+        now = p.dump()
+        pic(p, f"giro_{where}_impostazioni")
+        fits(p, where, now)
+        if far:
+            tap(node("Altro", now), 1.5)
+            pic(p, f"giro_{where}_altro")
+            fits(p, where + ", Altro")
+
+    step("4:3", lambda: glass("4_3"))
+
+    def by_handle():
+        if not panel(p):
+            raise Fail("le impostazioni non erano aperte")
+        tap(hand)
+        if panel(p):
+            raise Fail("toccandola le impostazioni non si chiudono")
+        x, y = hand.cx, hand.cy
+        p.sh(f"input motionevent DOWN {x} {y}; " + "; ".join(f"input motionevent MOVE {x} {y - int(k * 24 * d)}" for k in range(1, 6)))
+        time.sleep(0.4)
+        pic(p, "giro_freccetta_tirata")
+        p.sh(f"input motionevent MOVE {x} {y - int(200 * d)}; input motionevent UP {x} {y - int(200 * d)}")
+        time.sleep(1.3)
+        fits(p, "tirata su")
+    step("freccetta", by_handle)
+
+    def wide():
+        now = p.dump()
+        if not panel(p, now):
+            tap(gear)
+            now = p.dump()
+        before = picture(p, now)
+        tap(node("Formato: 16:9", now), 2.6)
+        now = p.dump()
+        pic(p, "giro_16_9_impostazioni")
+        if picture(p, now)[1] > before[1] - 40:
+            raise Fail(f"l'immagine non sale: da {before} a {picture(p, now)}")
+        fits(p, "16:9", now)
+        tap(node("Altro", now), 1.5)
+        pic(p, "giro_16_9_altro")
+        fits(p, "16:9, Altro")
+    step("16:9", wide)
+    step("X", lambda: shut("16:9"))
+
+    def zoom_plus():
+        before = asked_zoom(p)
+        p.sh(f"input motionevent DOWN {plus.cx} {plus.cy}; " + "; ".join(f"input motionevent MOVE {plus.cx - int(k * 16 * d)} {plus.cy}" for k in range(1, 5)) +
+             f"; input motionevent UP {plus.cx - int(64 * d)} {plus.cy}")
+        time.sleep(1.2)
+        side = asked_zoom(p)
+        p.sh(f"input motionevent DOWN {plus.cx} {plus.cy}; " + "; ".join(f"input motionevent MOVE {plus.cx} {plus.cy - int(k * 15 * d)}" for k in range(1, 6)))
+        time.sleep(0.3)
+        pic(p, "giro_zoom_piu")
+        p.sh(f"input motionevent UP {plus.cx} {plus.cy - int(75 * d)}")
+        time.sleep(1.0)
+        up = asked_zoom(p)
+        if before and side and abs(before - side) > 0.02:
+            raise Fail(f"di lato cambia lo zoom: da {before} a {side}")
+        if before and up and up < before * 1.1:
+            raise Fail(f"in su non ingrandisce: da {before} a {up}")
+        return f"{before}, di lato {side}, in su {up}"
+    step("Zoom+", zoom_plus)
+
+    def held():
+        videos, photos = p.media("video"), p.media()
+        p.sh(f"input motionevent DOWN {shot.cx} {shot.cy}")
+        time.sleep(1.6)
+        pic(p, "giro_scatto_tenuto")
+        early = set(p.media()) - set(photos)
+        p.sh(f"input motionevent UP {shot.cx} {shot.cy}")
+        got = p.wait_new(photos, "images", 1, 20)
+        if early or not got or set(p.media("video")) - set(videos):
+            raise Fail(f"foto prima di alzare il dito {len(early)}, dopo {len(got)}, video {len(set(p.media('video')) - set(videos))}")
+    step("scatto tenuto premuto", held)
+
+    def styles():
+        p.tap("btnStylesToggle", settle=4.0)
+        now = p.dump()
+        pic(p, "giro_stili")
+        l, t, r, b = picture(p, now)
+        if not p.find("styleTitles", now):
+            raise Fail("lo stile si è applicato da solo")
+        p.tap_xy(r - int(42 * d), (t + b) // 2)
+        time.sleep(1.4)
+        now = p.dump()
+        pic(p, "giro_stili_freccetta")
+        chosen = [n.desc for n in now if n.desc.startswith("Stile ") and n.selected]
+        if chosen != ["Stile Naturale"] or not p.find("styleTitles", now):
+            raise Fail(f"toccando la freccetta a destra è scelto {chosen}")
+        p.tap_xy((l + r) // 2, (t + b) // 2)
+        time.sleep(0.3)
+        pic(p, "giro_stili_onda")
+        time.sleep(1.6)
+        now = p.dump()
+        pic(p, "giro_stili_applicato")
+        if p.find("styleTitles", now):
+            raise Fail("toccando il vetro lo stile non prende tutta l'immagine")
+        p.tap("btnStylesToggle", settle=1.0)
+    step("stili", styles)
+
+    def front():
+        p.tap("btnSwitchCamera", settle=3.0)
+        pic(p, "giro_davanti")
+        glass("davanti")
+        shut("davanti")
+    step("davanti", front)
+
+    def video():
+        tap_desc(p, "Video", settle=3.0)
+        pic(p, "giro_video")
+        glass("video")
+        shut("video")
+    step("video", video)
+
+    p.vf = None
+    step("mirino alla fine", lambda: p.check_live("alla fine", 12))
+    if bad:
+        raise Fail(" | ".join(bad))
+    return "; ".join(said)
+
+
 @test("Foto: apertura, posti dei tasti, scatto", "schermata")
 def t_open(p):
     fresh(p, clear=True)
