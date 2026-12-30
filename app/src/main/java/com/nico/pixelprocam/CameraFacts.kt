@@ -52,7 +52,14 @@ class CameraFacts private constructor(private val info: CameraInfo) {
         false
     }
 
-    class VideoLimits(val records4k: Boolean, val hlg10: Boolean, val stabilization: Boolean)
+    class VideoLimits(
+        val records4k: Boolean,
+        /** Il miglior HDR a 10 bit che fotocamera e codificatore offrono insieme: HDR10+ se c'è, altrimenti HLG. */
+        val hdr: DynamicRange?,
+        /** Tutti quelli offerti, per la diagnostica. */
+        val ranges: List<String>,
+        val stabilization: Boolean
+    )
 
     /** Limiti del video, null finché [readVideo] non li ha letti. */
     @Volatile var video: VideoLimits? = null
@@ -69,11 +76,12 @@ class CameraFacts private constructor(private val info: CameraInfo) {
             val caps = Recorder.getVideoCapabilities(info)
             VideoLimits(
                 records4k = Quality.UHD in caps.getSupportedQualities(DynamicRange.SDR),
-                hlg10 = DynamicRange.HLG_10_BIT in caps.supportedDynamicRanges,
+                hdr = HDR_BY_CHOICE.firstOrNull { it in caps.supportedDynamicRanges },
+                ranges = caps.supportedDynamicRanges.map { hdrName(it) },
                 stabilization = caps.isStabilizationSupported
             )
         } catch (_: Exception) {
-            VideoLimits(records4k = false, hlg10 = false, stabilization = false)
+            VideoLimits(records4k = false, hdr = null, ranges = emptyList(), stabilization = false)
         }
         video = limits
         return limits
@@ -118,6 +126,16 @@ class CameraFacts private constructor(private val info: CameraInfo) {
 
     companion object {
         private val known = HashMap<String, CameraFacts>()
+
+        private val HDR_BY_CHOICE = listOf(DynamicRange.HDR10_PLUS_10_BIT, DynamicRange.HLG_10_BIT, DynamicRange.HDR10_10_BIT)
+
+        fun hdrName(range: DynamicRange): String = when (range) {
+            DynamicRange.HDR10_PLUS_10_BIT -> "HDR10+"
+            DynamicRange.HDR10_10_BIT -> "HDR10"
+            DynamicRange.HLG_10_BIT -> "HDR"
+            DynamicRange.SDR -> "normale"
+            else -> "HDR a 10 bit"
+        }
 
         /** Modo antisfarfallio per questa fotocamera nel paese in cui si trova il telefono. Null = non toccare niente. */
         fun antiFlicker(context: Context, modes: IntArray?): Int? {

@@ -62,6 +62,33 @@ object JpegMetadataTools {
         }
     }
 
+    /**
+     * Dice a chi mostra la foto di specchiarla, sul posto e senza toccare i pixel. Falso se il file non ha l'indicazione
+     * dell'orientamento: allora resta com'è.
+     */
+    fun mirror(jpeg: ByteArray): Boolean = try {
+        val seg = headerSegments(jpeg).firstOrNull { it.marker == 0xE1 && startsWith(jpeg, it.payload, EXIF_SIGNATURE) }
+        val tiff = (seg?.payload ?: 0) + EXIF_SIGNATURE.size
+        val little = if (seg == null) null else isLittleEndian(jpeg, tiff)
+        var done = false
+        if (little != null) {
+            val ifd0 = tiff + u32(jpeg, tiff + 4, little).toInt()
+            for (i in 0 until u16(jpeg, ifd0, little)) {
+                val e = ifd0 + 2 + i * 12
+                if (u16(jpeg, e, little) != TAG_ORIENTATION) continue
+                // 1-2, 3-4, 5-6 e 7-8 sono le stesse posizioni, una dritta e una a specchio
+                val now = u16(jpeg, e + 8, little)
+                if (now in 1..8) {
+                    putNumber(jpeg, e, if (now % 2 == 1) now + 1 else now - 1, little)
+                    done = true
+                }
+            }
+        }
+        done
+    } catch (_: RuntimeException) {
+        false
+    }
+
     private fun isJpeg(b: ByteArray): Boolean = b.size > 4 && u8(b, 0) == 0xFF && u8(b, 1) == 0xD8
 
     private fun headerSegments(b: ByteArray): List<Segment> {

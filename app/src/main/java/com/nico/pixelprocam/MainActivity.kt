@@ -164,6 +164,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         const val REOPEN_DELAY_MS = 230L
         /** Comparsa e scomparsa dei comandi sopra la barra zoom (Sfocato, Luce Notte). */
         const val CONTROLS_FADE_MS = 200L
+        val TIMERS = listOf(0, 3, 5, 10)
     }
 
     private lateinit var binding: ActivityMainBinding
@@ -174,14 +175,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var rotationVectorSensor: Sensor? = null
     private var accelerometer: Sensor? = null
     private val rotationMatrix = FloatArray(9)
-    private var smoothedRollDeg: Float = 0f
+    private var levelX: Float = 0f
+    private var levelY: Float = 0f
     private var wasLevelAligned: Boolean = false
 
-    // Stato orientamento e WindowInsets per layout verticale + orizzontale
-    private var isLandscapeUi: Boolean = false
-    private var insetLeftPx: Int = 0
     private var insetTopPx: Int = 0
-    private var insetRightPx: Int = 0
     private var insetBottomPx: Int = 0
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -229,10 +227,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private enum class PhotoAspectRatio(val label: String) {
         RATIO_4_3("4:3"),
         RATIO_16_9("16:9")
-    }
-
-    private enum class ActiveLensPill {
-        Z05, Z1, Z2, Z5, Z10, Z120
     }
 
     private enum class RearSensorSlot(
@@ -283,9 +277,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     )
 
     private enum class GridMode(val label: String, val showGrid: Boolean, val showLevel: Boolean) {
-        GRID_AND_LEVEL("Griglia: Sì", true, true),
-        LEVEL_ONLY("Livella: Sì", false, true),
-        OFF("Griglia: No", false, false)
+        GRID_AND_LEVEL("Griglia e livella", true, true),
+        GRID_ONLY("Griglia", true, false),
+        LEVEL_ONLY("Livella", false, true),
+        OFF("Nessuna", false, false);
+
+        companion object {
+            fun of(grid: Boolean, level: Boolean): GridMode = entries.first { it.showGrid == grid && it.showLevel == level }
+        }
     }
 
     private enum class FlashMode(val label: String) {
@@ -304,51 +303,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         ANY("Altre app", emptyList())
     }
 
-    private enum class ProTab { ISO, SHUTTER, FOCUS, EV, WB }
-
     private enum class VolumeKeyAction(val label: String, val subtitle: String) {
         SHUTTER("Scatto", "Premi Volume + o - per scattare / registrare"),
         ZOOM("Zoom", "Volume + ingrandisce, Volume - riduce"),
         VOLUME("Volume", "Regola il volume di sistema")
-    }
-
-    private enum class PhotoStyle(
-        val label: String,
-        val subtitle: String,
-        val saturation: Float,
-        val contrast: Float,
-        val warmth: Float,
-        val tint: Float,
-        val lift: Float,
-        val isMonochrome: Boolean = false
-    ) {
-        ORIGINAL("Originale", "Naturale Pixel", 1.0f, 1.0f, 0.0f, 0.0f, 0.0f),
-        VIVID("Vivido", "Colori brillanti e ricchi", 1.28f, 1.08f, 0.04f, 0.0f, 0.0f),
-        WARM("Caldo", "Toni dorati e avvolgenti", 1.08f, 1.03f, 0.24f, 0.03f, 3.0f),
-        COOL("Freddo", "Toni nitidi e bluastri", 1.03f, 1.05f, -0.24f, -0.02f, 0.0f),
-        CONTRAST("Contrasto", "Neri profondi e incisivi", 1.06f, 1.24f, 0.0f, 0.0f, -7.0f),
-        CINEMA("Cinema", "Look cinematografico bilanciato", 0.94f, 1.15f, 0.11f, -0.06f, 5.0f),
-        FILM("Pellicola", "Morbido analogico caldo", 0.90f, 0.94f, 0.16f, 0.04f, 14.0f),
-        BW("B&N", "Bianco e nero classico", 0.0f, 1.12f, 0.0f, 0.0f, 2.0f, isMonochrome = true),
-        BW_DRAMATIC("B&N Pro", "Monocromatico ad alto contrasto", 0.0f, 1.36f, 0.0f, 0.0f, -10.0f, isMonochrome = true)
-    }
-
-    private enum class StyleTab(val label: String) {
-        BRIGHTNESS("Luce"),
-        CONTRAST("Contrasto"),
-        SATURATION("Colore"),
-        WARMTH("Calore")
-    }
-
-    private enum class DockTool {
-        STYLES,
-        NIGHT_SIGHT,
-        SHADOWS,
-        EXPOSURE,
-        WB,
-        FOCUS,
-        SHUTTER,
-        ISO
     }
 
     private enum class NightSightQuickMode {
@@ -357,98 +315,31 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         ON
     }
 
-    private enum class MagicAutoShotsLevel(val maxShots: Int, val minIntervalMs: Long, val label: String) {
-        MANUAL(0, 0L, "Solo scatto manuale"),
-        AUTO(6, 2400L, "Auto • Cattura fino a 6 momenti migliori"),
-        MAX(10, 1500L, "Max • Cattura fino a 10 momenti migliori")
-    }
-
-    private enum class AppLaunchMode(val label: String) {
-        PHOTO("Apre l'app direttamente in modalità Foto"),
-        VIDEO("Apre l'app direttamente in modalità Video"),
-        MAGIC_CAPTURE("Apre l'app direttamente in Magic Capture")
-    }
-
     private enum class LensColorHarmonyMode(val label: String, val subtitle: String) {
         OFF("No", "Colore nativo separato per ogni lente"),
         AUTO("Auto", "Uniforma UW / 1x / 5x / Front + ponte WB"),
         LOCK_VIDEO_WB("Blocco WB", "Uniforma lenti + blocco WB continuo in Video")
     }
 
-    private enum class CameraTransitionStyle {
-        NONE,
-        /** Ogni cambio di modalità o di impostazione che riapre la fotocamera: sempre la stessa dissolvenza. */
-        MODE_CHANGE,
-        FLIP_TO_FRONT,
-        FLIP_TO_REAR,
-        ROTATION_MORPH
-    }
-
     private var isVideoMode: Boolean = false
     private var currentPhotoMode: PhotoMode = PhotoMode.STANDARD
-    /** Notturna, Macro o Video Notturno, se li si è lasciati passando alla frontale: vedi [carryModesAcross]. */
-    private var rearModeToRestore: PhotoMode? = null
-    private var rearVideoModeToRestore: VideoSubMode? = null
-    private var addMeStep: Int = 1 // 1 = scatta gruppo, 2 = allinea sfondo e scatta 2° foto
-    private var addMeFirstShotFile: File? = null
-    private var addMeFirstShotRollDeg: Float = 0f
-    private var addMeFirstShotDigitalCrop: Float = 1.0f
-    private var addMeTargetSide: AddMeOverlayView.TargetSide = AddMeOverlayView.TargetSide.AUTO
-    private var addMeSplitFraction: Float = 0.50f
-    private var addMeGhostAlphaLevel: Int = 0 // 0 = 44%, 1 = 68%, 2 = 0%
-    private var isDraggingAddMeSplit: Boolean = false
-    private var wasAddMeRollAligned: Boolean = false
     private var currentVideoSubMode: VideoSubMode = VideoSubMode.STANDARD
     private var gridMode: GridMode = GridMode.OFF
     private var flashMode: FlashMode = FlashMode.OFF
     private var volumeKeyAction: VolumeKeyAction = VolumeKeyAction.SHUTTER
-    private var selectedProTab: ProTab = ProTab.ISO
-    private var selectedPhotoStyle: PhotoStyle = PhotoStyle.ORIGINAL
-    private var selectedStyleTab: StyleTab = StyleTab.BRIGHTNESS
     private var isStylesPanelVisible: Boolean = false
-    private var styleBrightnessOffset: Int = 0
     private var styleShadowsOffset: Int = 0
-    private var styleContrastOffset: Int = 0
-    private var styleSaturationOffset: Int = 0
-    private var styleWarmthOffset: Int = 0
-    private var lastStyleSeekHapticProgress: Int = 50
-    private var selectedDockTool: DockTool = DockTool.STYLES
-    private var isDockControlExpanded: Boolean = false
-    private var isInStylesSubDock: Boolean = true
-    private var activeStyleTuneTab: StyleTab? = null
-    private var isStylesPresetStripOpen: Boolean = false
     private var nightSightQuickMode: NightSightQuickMode = NightSightQuickMode.AUTO
     // Notturna automatica: in Foto, al buio, lo scatto passa da solo per l'estensione Night Sight e poi torna indietro
     private var autoNightShotActive: Boolean = false
     private var autoNightStartedMs: Long = 0L
-    private var lastDockSeekHapticProgress: Int = -1
-
-    // Suite completa Magic Capture (Pixel 11 / 11 Pro / 11 Pro XL)
-    private val magicCaptureEngine = MagicCaptureEngine()
-    private var isMagicCaptureMode: Boolean = false
-    private var isMagicPanelVisible: Boolean = false
-    private var magicVideoBoostEnabled: Boolean = false
-    private var magicProStableEnabled: Boolean = true
-    private var magicAutoShotsLevel: MagicAutoShotsLevel = MagicAutoShotsLevel.AUTO
-    private var magicAutoEditEnabled: Boolean = true
-    private var magicLimit2MinEnabled: Boolean = true
-    private var appLaunchMode: AppLaunchMode = AppLaunchMode.PHOTO
-    private var magicAutoShotCount: Int = 0
-    private var magicManualShotCount: Int = 0
-    @Volatile private var isMagicStillCapturing: Boolean = false
-    private var magicCountdownWarned: Boolean = false
-    private var magicImageCaptureAvailable: Boolean = false
-    private var lastMagicVideoUri: Uri? = null
-    private var lastMagicVideoDurationMs: Long = 0L
-    private var magicFramePreviewSeq: Int = 0
 
     private var videoResolution: VideoResolution = VideoResolution.UHD_4K
     private var videoFps: Int = 60
     private var hevcVideoEnabled: Boolean = false
-    private val supportsHevc10Bit: Boolean get() = activeFacts?.video?.hlg10 == true
+    private val supportsHevc10Bit: Boolean get() = activeFacts?.video?.hdr != null
     private var activeVideoUsingHevc: Boolean = false
     private var portraitPhotoAspectRatio: PhotoAspectRatio = PhotoAspectRatio.RATIO_4_3
-    private var landscapePhotoAspectRatio: PhotoAspectRatio = PhotoAspectRatio.RATIO_4_3
     private var photoAspectRatio: PhotoAspectRatio = PhotoAspectRatio.RATIO_4_3
     private var oneHandZoomEnabled: Boolean = true
     private var rawDngEnabled: Boolean = false
@@ -474,6 +365,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var actualCaptureResolutionText: String = ""
     private var sensorSupportsHighRes50Mp: Boolean = false
     private var rearHighRes50Mp: Boolean = false
+    /** Davanti: foto alla misura più grande che il telefono concede alle app (fino ai 42 MP del sensore). */
+    private var frontHighRes: Boolean = false
+    /** Selfie salvati a specchio, come si vedono nel mirino. */
+    private var mirrorSelfies: Boolean = false
+    private var shutterSound: Boolean = false
+    /** Come si chiama l'HDR della ripresa in corso ("HDR10+" o "HDR"); vuoto se il video è normale. */
+    private var activeVideoHdr: String = ""
     private var smart50MpLowLightHdrPlus: Boolean = false
     @Volatile private var activeSensorHudTag: String = "1x"
 
@@ -512,7 +410,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var desiredZoomRatio: Float = 1.0f
     private var currentDigitalExtraScale: Float = 1.0f
     private var lastOpticalLensZone: Int = 1 // 0 = UW (<0.98), 1 = Main (0.98..4.95), 2 = Tele (>=4.95)
-    private var lastMicroFadeMs: Long = 0L
 
     private var isoRange: Range<Int> = Range(50, 3200)
     private var exposureTimeRange: Range<Long> = Range(100_000L, 1_000_000_000L)
@@ -579,8 +476,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var isSmoothZoomLoopRunning: Boolean = false
     private var isUserActivelyScrubbingZoom: Boolean = false
     private var lastSmoothZoomFrameNs: Long = 0L
-    private var lastLensUiActiveStateKey: Int = Int.MIN_VALUE
-    private var lastFrontWidePillState: Boolean? = null
 
     // Motore fisico a molla analitica stile iOS / iPhone (UISpringTimingParameters) a 120Hz
     private class IosSpringInterpolator(
@@ -613,22 +508,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private val iosInterpolator: Interpolator = IosSpringInterpolator(damping = 0.92f, angularFreq = 7.6f)
     // Molla lenta e vellutata dedicata alla rotazione Verticale <-> Orizzontale e ai numeri zoom
     private val iosRotationInterpolator: Interpolator = IosSpringInterpolator(damping = 0.96f, angularFreq = 5.4f)
-    private var lensNumbersRotationAnimator: ValueAnimator? = null
-    private var currentLensTextRotationDeg: Float = 0f
     private var lastDisplayRotation: Int = Surface.ROTATION_0
     // Molla tattile iOS (tasti, otturatore, pillole attive — micro-rimbalzo organico ~1.8%)
     private val iosSpringTactile: Interpolator = IosSpringInterpolator(damping = 0.78f, angularFreq = 8.2f)
-    // Molla unificata per pannelli Impostazioni & Stili (apertura elastica fluida con micro-rimbalzo morbido identico)
-    private val panelSpringInterpolator: Interpolator = IosSpringInterpolator(damping = 0.84f, angularFreq = 7.8f)
     // Molla criticamente smorzata (zoom ottico e cambi fotocamera — zero overshoot, coda setosa)
     private val smoothZoomInterpolator: Interpolator = IosSpringInterpolator(damping = 1.00f, angularFreq = 7.8f)
     // Curve morbide di dissolvenza e uscita stile iPhone
     private val iosPressInInterpolator = PathInterpolator(0.25f, 0.1f, 0.25f, 1.0f)
     private val iosExitInterpolator = PathInterpolator(0.32f, 0.0f, 0.67f, 0.0f)
-    private val gcamEmphasizedInterpolator: Interpolator = iosInterpolator
-    private val gcamFlipOutInterpolator = PathInterpolator(0.38f, 0.0f, 0.82f, 0.28f)
-    private val gcamFlipInInterpolator: Interpolator = iosInterpolator
-    private val shutterOvershootInterpolator: Interpolator = iosSpringTactile
     private var currentFrontHwZoom: Float = -1f
     private var lastFrontZoomDispatchMs: Long = 0L
     private var lastRearZoomDispatchMs: Long = 0L
@@ -729,7 +616,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     @Volatile private var nightIndicator: Int = 0
     private var nearLimitSinceMs: Long = 0L
     private var lastMacroHintMs: Long = 0L
-    private var macroHintUntilMs: Long = 0L
     @Volatile private var isDualStreamZoomActive: Boolean = false
     @Volatile private var dualStreamUnsupportedOnDevice: Boolean = false
     private var isDualStreamVideoRecording: Boolean = false
@@ -742,13 +628,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var prevSensorLookZ: Float = -1f
     private var prevSensorTsNs: Long = 0L
     private var smoothedAngVelDegPerSec: Float = 0f
-    private val pillActiveState = java.util.WeakHashMap<TextView, Boolean>()
-    private var lastHapticLensBucket: Int = 1
     /** Il mirino è coperto in attesa della fotocamera nuova: lo scopre [revealRunnable]. */
     private var waitingForReveal: Boolean = false
     private var transitionStartedMs: Long = 0L
     private var transitionMinReadyMs: Long = 0L
-    private var activeTransitionStyle: CameraTransitionStyle = CameraTransitionStyle.NONE
     private var pendingRebindRunnable: Runnable? = null
     // Immagini della fotocamera nuova arrivate davvero sullo schermo, vedi [viewfinderIsLive]
     private var textureBeforeBind: TextureView? = null
@@ -758,22 +641,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var liveSinceMs: Long = 0L
     /** Ingrandimento con cui parte la copertura del mirino: 1, salvo oltre lo zoom massimo con il mirino classico. */
     private var coverScale: Float = 1f
-    private var pendingCenterModePillRunnable: Runnable? = null
-    private var lastUiVideoMode: Boolean = false
-    private var isZoomWheelVisible: Boolean = false
-    private var isLensHoldSliderActive: Boolean = false
-    private var lensHoldSliderMoved: Boolean = false
-    private var lensTouchDownRawX: Float = 0f
-    private var lensTouchDownRawY: Float = 0f
-    private var lensTouchLastRawX: Float = 0f
-    private var lensTouchLastRawY: Float = 0f
-    private var lensHoldLastTickBucket: Int = -1
-    private var activeLensTouchView: View? = null
     private var isOneHandZoomDragging: Boolean = false
     private var oneHandZoomMoved: Boolean = false
-    private var oneHandZoomStartRawY: Float = 0f
     private var oneHandZoomLastRawY: Float = 0f
-    private var oneHandZoomLastTickBucket: Int = -1
 
     // Video Rapido da modalità Foto (QuickTake: tieni premuto -> registra + scorri in avanti per zoom + lucchetto)
     @Volatile private var isQuickVideoRecording: Boolean = false
@@ -788,26 +658,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var quickHoldStartRawY: Float = 0f
     private var quickHoldCurrentRawX: Float = 0f
     private var quickHoldCurrentRawY: Float = 0f
-    private var quickHoldLastZoomAxis: Float = 0f
-    private var quickHoldLastLateralAxis: Float = 0f
     private var quickHoldZoomEngaged: Boolean = false
-    private var quickHoldLastTickBucket: Int = -1
     private val quickLockHitRect = Rect()
 
-    private val hideZoomBadgeRunnable = Runnable {
-        binding.tvZoomBadge.animate()
-            .alpha(0f)
-            .scaleX(0.94f)
-            .scaleY(0.94f)
-            .setDuration(260L)
-            .setInterpolator(iosPressInInterpolator)
-            .withEndAction {
-                binding.tvZoomBadge.visibility = View.GONE
-                binding.tvZoomBadge.scaleX = 1f
-                binding.tvZoomBadge.scaleY = 1f
-            }.start()
-    }
-    private val hideZoomWheelRunnable = Runnable { setZoomWheelVisible(false) }
     // Rete di sicurezza: se dopo il bind l'effetto GPU non disegna nulla, torna da solo al mirino classico
     private val zoomSyncWatchdogRunnable = object : Runnable {
         override fun run() {
@@ -886,12 +739,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             }
         }
     }
-    private val lensHoldActivateRunnable = Runnable {
-        val targetView = activeLensTouchView ?: return@Runnable
-        activateLensHoldSlider(targetView)
-    }
     private val quickVideoLongPressRunnable = Runnable {
-        if (!quickHoldFingerDown || isVideoMode || isMagicCaptureMode || isCapturing ||
+        if (!quickHoldFingerDown || isVideoMode || isCapturing ||
             activeRecording != null || isDualStreamVideoRecording
         ) {
             return@Runnable
@@ -900,37 +749,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         quickHoldZoomEngaged = false
         quickHoldStartRawX = quickHoldCurrentRawX
         quickHoldStartRawY = quickHoldCurrentRawY
-        quickHoldLastZoomAxis = if (isLandscapeUi) quickHoldCurrentRawX else quickHoldCurrentRawY
-        quickHoldLastLateralAxis = if (isLandscapeUi) quickHoldCurrentRawY else quickHoldCurrentRawX
-        quickHoldLastTickBucket = (ln(desiredZoomRatio.coerceAtLeast(0.5f).toDouble()) / 0.085).roundToInt()
         startQuickVideoFromHold()
     }
     private val hideQuickLockAfterLockRunnable = Runnable {
-        hideQuickVideoLockPill(animate = true)
-    }
-    private var quickTimerBlinkVisible: Boolean = true
-    private val quickTimerBlinkRunnable = object : Runnable {
-        override fun run() {
-            if (!isQuickVideoRecording || binding.quickVideoTimerPill.visibility != View.VISIBLE) return
-            quickTimerBlinkVisible = !quickTimerBlinkVisible
-            binding.ivQuickTimerRecIcon.animate().cancel()
-            binding.ivQuickTimerRecIcon.animate()
-                .alpha(if (quickTimerBlinkVisible) 1f else 0f)
-                .setDuration(140L)
-                .start()
-            mainHandler.postDelayed(this, 560L)
-        }
-    }
-    private val hideModeBannerRunnable = Runnable {
-        binding.tvModeBanner.animate()
-            .alpha(0f)
-            .translationY(-dp(4).toFloat())
-            .setDuration(260L)
-            .setInterpolator(iosPressInInterpolator)
-            .withEndAction {
-                binding.tvModeBanner.visibility = View.GONE
-                binding.tvModeBanner.translationY = 0f
-            }.start()
+        hideQuickVideoLockPill()
     }
     /** Scopre il mirino appena c'è l'immagine nuova: né prima, o si vedrebbe nero, né dopo. */
     private val revealRunnable = object : Runnable {
@@ -946,22 +768,16 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private val autoHideShareDockRunnable = Runnable { setQuickShareDockVisible(false) }
     private val autoRefocusRunnable = Runnable { triggerCenterAutoFocus(afOnly = false) }
     private val teleAutoRefocusRunnable = Runnable { triggerCenterAutoFocus(afOnly = true) }
-    @Volatile private var lastTelePhysAfTriggerMs: Long = 0L
-    private val magicAnalyzeRunnable = object : Runnable {
-        override fun run() {
-            if (!isMagicCaptureMode || activeRecording == null) return
-            evaluateMagicLiveMoment()
-            mainHandler.postDelayed(this, 560L)
-        }
-    }
 
     // Stato UI
     private var timerSeconds: Int = 0
-    private var isProPanelVisible: Boolean = false
     private var isShareDockVisible: Boolean = false
     private var isCapturing: Boolean = false
+        set(value) {
+            field = value
+            refreshScreen()
+        }
     private var activeCountdown: CountDownTimer? = null
-    private var lastSeekBarHapticProgress: Int = -1
 
     // Parametri manuali Pro (null = Auto)
     private var manualIso: Int? = null
@@ -977,30 +793,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     // Curva reattiva a zero pausa iniziale (parte subito a t=0 senza ease-in morto e chiude morbida su 12-16 frame)
     // Solo dove il mirino non può calcolare la curva da sé (estensioni di Google, oltre lo zoom massimo dell'hardware)
     private val fallbackZoomInterpolator = PathInterpolator(0.30f, 0.0f, 0.22f, 1.0f)
-    // Molle elastiche stile Pixel Camera per la barra zoom (allungamento liquido in volo + rimbalzino morbido all'arrivo)
-    private val lensPillLeadSpring: Interpolator = IosSpringInterpolator(damping = 0.70f, angularFreq = 9.6f)
-    private val lensPillTrailSpring: Interpolator = IosSpringInterpolator(damping = 0.78f, angularFreq = 7.4f)
-    private val lensCapsuleMorphSpring: Interpolator = IosSpringInterpolator(damping = 0.80f, angularFreq = 8.4f)
     private var isPresetTapTransition: Boolean = false
     private var presetTapTargetHwZoom: Float = -1f
     private var presetTapTargetDisplayZoom: Float? = null
-    private var nextLensPillAnimDurationMs: Long = 320L
-    private var nextLensPillAnimStartDelayMs: Long = 0L
-    private var pillSlideFromView: TextView? = null
-    private var pillSlideToView: TextView? = null
-    private var isZoomStabBtnVisibleUi: Boolean = false
-    private lateinit var lensCapsuleDrawable: SlidingLensCapsuleDrawable
-    // Barra dei pulsanti zoom: quanto si deve vedere (0 o 1) e la dissolvenza che ce la porta, vedi [syncLensBar]
-    private var lensBarGoal: Float = 1f
-    private var lensBarFade: ValueAnimator? = null
-    /** Durante un video rapido restano solo otturatore, lucchetto e tempo. */
-    private var quickVideoChromeHidden: Boolean = false
-    private var lensPillIndicatorAnimator: ValueAnimator? = null
-    private var lensCapsuleMorphAnimator: ValueAnimator? = null
-    private var isLensCapsuleMorphRunning: Boolean = false
-    private var pendingLensMorphPreDraw: android.view.ViewTreeObserver.OnPreDrawListener? = null
-    private var activeLensButtonView: View? = null
-    private var suppressNextLensPillAnim: Boolean = true
 
     // Media recente per condivisione 1-tap + sincronizzazione automatica rullino (anche dopo eliminazione in Google Foto)
     @Volatile private var lastSavedUri: Uri? = null
@@ -1044,7 +839,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     )
 
     private lateinit var scaleGestureDetector: ScaleGestureDetector
-    private lateinit var tapGestureDetector: GestureDetector
 
     private val requestCameraPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -1094,6 +888,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         super.onCreate(savedInstanceState)
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        // In 16:9 e nei video l'immagine arriva in cima, anche attorno al foro della fotocamera
+        window.attributes = window.attributes.apply {
+            layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            } else {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
         WindowInsetsControllerCompat(window, window.decorView).apply {
             isAppearanceLightStatusBars = false
             isAppearanceLightNavigationBars = false
@@ -1109,61 +911,19 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         rotationVectorSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
         accelerometer = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
-        isLandscapeUi = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         currentTargetRotation = getCurrentDisplayRotation()
         lastDisplayRotation = currentTargetRotation
         loadSavedPreferences()
 
-        if (intent?.action !in listOf(
-                MediaStore.ACTION_IMAGE_CAPTURE,
-                MediaStore.ACTION_VIDEO_CAPTURE,
-                MediaStore.INTENT_ACTION_VIDEO_CAMERA,
-                MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA
-            )
-        ) {
-            when (appLaunchMode) {
-                AppLaunchMode.PHOTO -> {
-                    isVideoMode = false
-                    isMagicCaptureMode = false
-                }
-                AppLaunchMode.VIDEO -> {
-                    isVideoMode = true
-                    isMagicCaptureMode = false
-                }
-                AppLaunchMode.MAGIC_CAPTURE -> {
-                    isVideoMode = false
-                    isMagicCaptureMode = true
-                    isFrontCamera = false
-                }
-            }
-        }
         handleIncomingIntent(intent)
+        setupScreen()
         applySystemBarInsets()
         setupOrientationListener()
         setupUiListeners()
         setupTouchGestures()
-        setupZoomWheel()
-        setupSlidingLensCapsule()
-        setupOneHandZoomControl()
-
         binding.gridOverlay.showGrid = gridMode.showGrid
         binding.gridOverlay.showLevel = gridMode.showLevel
-        lastUiVideoMode = isVideoMode
-        updatePrimaryModeUi(animate = false)
-        updatePhotoModeButtonsUi()
-        updateVideoSubModeButtonsUi()
-        updateProTabStyles()
-        updateProTabLabels()
-        syncSeekBarToCurrentTab()
-        updateQuickShareButtonState()
-        updateResolutionUi()
-        updateSettingsPanelUi()
-        updateStylesPanelUi()
-        updateMagicCaptureUi()
-        applyLiveStylePreview()
-        ensureViewfinderRoundedCorners()
-        applyOrientationLayout(isLandscapeUi, animate = false)
-        updateZoomStabilizationButtonUi()
+        refreshNow()
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             binding.permissionOverlay.visibility = View.GONE
@@ -1184,11 +944,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         // Foto & qualità
         rearHighRes50Mp = prefs.getBoolean("rear_high_res_50mp", false)
-        smart50MpLowLightHdrPlus = prefs.getBoolean("smart_50mp_low_light_hdr", false)
         val migratedRatio43 = prefs.getBoolean("photo_ratio_43_default_v595", false)
         if (!migratedRatio43) {
             portraitPhotoAspectRatio = PhotoAspectRatio.RATIO_4_3
-            landscapePhotoAspectRatio = PhotoAspectRatio.RATIO_4_3
             prefs.edit()
                 .putBoolean("photo_ratio_43_default_v595", true)
                 .putString("photo_aspect_ratio", PhotoAspectRatio.RATIO_4_3.name)
@@ -1202,13 +960,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 PhotoAspectRatio.values(),
                 PhotoAspectRatio.RATIO_4_3
             )
-            landscapePhotoAspectRatio = parseSavedEnum(
-                prefs.getString("landscape_photo_aspect_ratio", null),
-                PhotoAspectRatio.values(),
-                PhotoAspectRatio.RATIO_4_3
-            )
         }
-        photoAspectRatio = if (isLandscapeUi) landscapePhotoAspectRatio else portraitPhotoAspectRatio
+        photoAspectRatio = portraitPhotoAspectRatio
         rawDngEnabled = prefs.getBoolean("raw_dng_enabled", false)
         ultraHdrEnabled = prefs.getBoolean("ultra_hdr_enabled", false)
         pixelShadowBoostEnabled = prefs.getBoolean("pixel_shadow_boost_enabled", false)
@@ -1217,7 +970,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             PortraitBokehEngine.BlurLevel.values(),
             PortraitBokehEngine.BlurLevel.AUTO
         )
-        continuousAutoFocusEnabled = prefs.getBoolean("continuous_af_enabled", true)
 
         // Video (default 4K 60 fps)
         videoResolution = parseSavedEnum(
@@ -1249,7 +1001,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         // Evita di accendere la torcia involontariamente all'avvio dell'app
         flashMode = if (savedFlash == FlashMode.TORCH) FlashMode.OFF else savedFlash
         timerSeconds = prefs.getInt("timer_seconds", 0).let {
-            if (it in listOf(0, 3, 10)) it else 0
+            if (it in TIMERS) it else 0
         }
         gridMode = parseSavedEnum(
             prefs.getString("grid_mode", null),
@@ -1258,12 +1010,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         )
 
         // Stili fotografici e regolazioni fini: all'avvio sempre puliti su Originale (nessun preset salvato/attivo)
-        selectedPhotoStyle = PhotoStyle.ORIGINAL
-        styleBrightnessOffset = 0
+        currentLook = Look.ORIGINAL
         styleShadowsOffset = 0
-        styleContrastOffset = 0
-        styleSaturationOffset = 0
-        styleWarmthOffset = 0
         if (prefs.contains("photo_style") || prefs.contains("style_brightness") ||
             prefs.contains("style_shadows") || prefs.contains("style_contrast") ||
             prefs.contains("style_saturation") || prefs.contains("style_warmth")
@@ -1279,16 +1027,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
 
         // Sensore, hardware, interfaccia e comandi
-        selectedRearSensor = parseSavedEnum(
-            prefs.getString("selected_rear_sensor", null),
-            RearSensorSlot.values(),
-            RearSensorSlot.AUTO
-        )
-        if (selectedRearSensor != RearSensorSlot.AUTO) {
-            desiredZoomRatio = selectedRearSensor.defaultZoom
-        }
         oneHandZoomEnabled = prefs.getBoolean("one_hand_zoom_enabled", true)
-        opticalStabilizationEnabled = prefs.getBoolean("ois_enabled", true)
+        mirrorSelfies = prefs.getBoolean("mirror_selfies", false)
+        shutterSound = prefs.getBoolean("shutter_sound", false)
+        frontHighRes = prefs.getBoolean("front_high_res", false)
         haptics.enabled = prefs.getBoolean("haptics_enabled", true)
         volumeKeyAction = parseSavedEnum(
             prefs.getString("volume_key_action", null),
@@ -1296,51 +1038,30 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             VolumeKeyAction.SHUTTER
         )
         isZoomMinimapExpanded = prefs.getBoolean("zoom_minimap_expanded", false)
-        addMeTargetSide = parseSavedEnum(
-            prefs.getString("add_me_target_side", null),
-            AddMeOverlayView.TargetSide.values(),
-            AddMeOverlayView.TargetSide.AUTO
-        )
-        magicVideoBoostEnabled = prefs.getBoolean("magic_video_boost", false)
-        magicProStableEnabled = prefs.getBoolean("magic_pro_stable", true)
-        magicAutoShotsLevel = parseSavedEnum(
-            prefs.getString("magic_auto_shots_level", null),
-            MagicAutoShotsLevel.values(),
-            MagicAutoShotsLevel.AUTO
-        )
-        magicAutoEditEnabled = prefs.getBoolean("magic_auto_edit", true)
-        magicLimit2MinEnabled = prefs.getBoolean("magic_limit_2min", true)
-        appLaunchMode = parseSavedEnum(
-            prefs.getString("app_launch_mode", null),
-            AppLaunchMode.values(),
-            AppLaunchMode.PHOTO
-        )
-        maxMediaQualityEnabled = prefs.getBoolean("max_media_quality", true)
-        lensColorHarmonyMode = parseSavedEnum(
-            prefs.getString("lens_color_harmony_mode", null),
-            LensColorHarmonyMode.values(),
-            LensColorHarmonyMode.AUTO
-        )
-        zoomSyncEnabled = prefs.getBoolean("zoom_sync_enabled", true)
+        // Non hanno più una voce nelle impostazioni: sono sempre al loro valore migliore
+        selectedRearSensor = RearSensorSlot.AUTO
+        continuousAutoFocusEnabled = true
+        smart50MpLowLightHdrPlus = true
+        opticalStabilizationEnabled = true
+        maxMediaQualityEnabled = true
+        lensColorHarmonyMode = LensColorHarmonyMode.AUTO
+        zoomSyncEnabled = true
+        secondCameraMiniature = false
+        burstFusionEnabled = true
         lensMemory = prefs.getString("lens_memory_photo", null).orEmpty()
         lensMemoryVideo = prefs.getString("lens_memory_video", null).orEmpty()
-        secondCameraMiniature = prefs.getBoolean("second_camera_miniature", false)
-        burstFusionEnabled = prefs.getBoolean("burst_fusion_enabled", true)
     }
 
     private fun savePreferences() {
         val prefs = getSharedPreferences("gcampro_prefs", Context.MODE_PRIVATE)
         prefs.edit()
             .putBoolean("rear_high_res_50mp", rearHighRes50Mp)
-            .putBoolean("smart_50mp_low_light_hdr", smart50MpLowLightHdrPlus)
             .putString("photo_aspect_ratio", portraitPhotoAspectRatio.name)
             .putString("portrait_photo_aspect_ratio", portraitPhotoAspectRatio.name)
-            .putString("landscape_photo_aspect_ratio", landscapePhotoAspectRatio.name)
             .putBoolean("raw_dng_enabled", rawDngEnabled)
             .putBoolean("ultra_hdr_enabled", ultraHdrEnabled)
             .putBoolean("pixel_shadow_boost_enabled", pixelShadowBoostEnabled)
             .putString("portrait_blur_level", portraitBlurLevel.name)
-            .putBoolean("continuous_af_enabled", continuousAutoFocusEnabled)
             .putString("video_resolution", videoResolution.name)
             .putInt("video_fps", videoFps)
             .putBoolean("hevc_video_enabled", hevcVideoEnabled)
@@ -1355,27 +1076,16 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             .remove("style_contrast")
             .remove("style_saturation")
             .remove("style_warmth")
-            .putString("selected_rear_sensor", selectedRearSensor.name)
             .putBoolean("one_hand_zoom_enabled", oneHandZoomEnabled)
-            .putBoolean("ois_enabled", opticalStabilizationEnabled)
+            .putBoolean("mirror_selfies", mirrorSelfies)
+            .putBoolean("shutter_sound", shutterSound)
+            .putBoolean("front_high_res", frontHighRes)
             .putBoolean("haptics_enabled", haptics.enabled)
             .putString("volume_key_action", volumeKeyAction.name)
             .putBoolean("zoom_minimap_expanded", isZoomMinimapExpanded)
-            .putString("add_me_target_side", addMeTargetSide.name)
-            .putBoolean("magic_video_boost", magicVideoBoostEnabled)
-            .putBoolean("magic_pro_stable", magicProStableEnabled)
-            .putString("magic_auto_shots_level", magicAutoShotsLevel.name)
-            .putBoolean("magic_auto_edit", magicAutoEditEnabled)
-            .putBoolean("magic_limit_2min", magicLimit2MinEnabled)
-            .putString("app_launch_mode", appLaunchMode.name)
-            .putBoolean("max_media_quality", maxMediaQualityEnabled)
-            .putString("lens_color_harmony_mode", lensColorHarmonyMode.name)
-            .putBoolean("zoom_sync_enabled", zoomSyncEnabled)
             .remove("lens_memory")
             .putString("lens_memory_photo", lensMemory)
             .putString("lens_memory_video", lensMemoryVideo)
-            .putBoolean("second_camera_miniature", secondCameraMiniature)
-            .putBoolean("burst_fusion_enabled", burstFusionEnabled)
             .apply()
     }
 
@@ -1420,119 +1130,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
-    private fun applySystemBarInsets() {
-        ViewCompat.setOnApplyWindowInsetsListener(binding.rootLayout) { _, windowInsets ->
-            val bars = windowInsets.getInsets(
-                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
-            )
-            val changed = bars.left != insetLeftPx ||
-                bars.top != insetTopPx ||
-                bars.right != insetRightPx ||
-                bars.bottom != insetBottomPx
-            insetLeftPx = bars.left
-            insetTopPx = bars.top
-            insetRightPx = bars.right
-            insetBottomPx = bars.bottom
-            if (changed) {
-                applySafeInsetsPadding(isLandscapeUi)
-                updateViewfinderDimensions(animate = false)
-            }
-            windowInsets
-        }
-        ViewCompat.requestApplyInsets(binding.rootLayout)
-    }
-
-    private fun applySafeInsetsPadding(landscape: Boolean) {
-        if (landscape) {
-            val safeTop = max(insetTopPx, dp(6))
-            val safeBottom = max(insetBottomPx, dp(6))
-            binding.topBar.updatePadding(
-                left = insetLeftPx + dp(8),
-                top = safeTop + dp(6),
-                right = dp(6),
-                bottom = safeBottom + dp(6)
-            )
-            binding.previewStage.updatePadding(
-                left = dp(2),
-                top = safeTop,
-                right = dp(2),
-                bottom = safeBottom
-            )
-            binding.viewfinderChromeLayer.updatePadding(
-                left = dp(2),
-                top = safeTop,
-                right = dp(2),
-                bottom = safeBottom
-            )
-            binding.modeBarHost.updatePadding(
-                left = dp(2),
-                top = safeTop,
-                right = dp(2),
-                bottom = safeBottom
-            )
-            binding.bottomControls.updatePadding(
-                left = dp(2),
-                top = safeTop,
-                right = 0,
-                bottom = safeBottom
-            )
-            binding.shutterRow.updatePadding(left = 0, top = 0, right = 0, bottom = 0)
-            binding.bottomDockSlot.updatePadding(
-                left = 0,
-                top = 0,
-                right = insetRightPx + dp(8),
-                bottom = 0
-            )
-            val dockLp = binding.bottomDockSlot.layoutParams
-            if (dockLp != null && dockLp.height != LinearLayout.LayoutParams.MATCH_PARENT) {
-                dockLp.width = LinearLayout.LayoutParams.WRAP_CONTENT
-                dockLp.height = LinearLayout.LayoutParams.MATCH_PARENT
-                binding.bottomDockSlot.layoutParams = dockLp
-            }
-        } else {
-            binding.topBar.updatePadding(
-                left = insetLeftPx + dp(14),
-                top = insetTopPx + dp(4),
-                right = insetRightPx + dp(14),
-                bottom = dp(4)
-            )
-            binding.previewStage.updatePadding(0, 0, 0, 0)
-            binding.viewfinderChromeLayer.updatePadding(0, 0, 0, 0)
-            binding.modeBarHost.updatePadding(
-                left = insetLeftPx,
-                top = dp(4),
-                right = insetRightPx,
-                bottom = dp(4)
-            )
-            binding.bottomControls.updatePadding(
-                left = insetLeftPx,
-                top = 0,
-                right = insetRightPx,
-                bottom = 0
-            )
-            binding.shutterRow.updatePadding(left = 0, top = dp(6), right = 0, bottom = 0)
-            val bottomDockPad = insetBottomPx + dp(10)
-            binding.bottomDockSlot.updatePadding(
-                left = 0,
-                top = 0,
-                right = 0,
-                bottom = bottomDockPad
-            )
-            val dockLp = binding.bottomDockSlot.layoutParams
-            val targetDockH = dp(88) + bottomDockPad
-            if (dockLp != null && dockLp.height != targetDockH) {
-                dockLp.width = LinearLayout.LayoutParams.MATCH_PARENT
-                dockLp.height = targetDockH
-                binding.bottomDockSlot.layoutParams = dockLp
-            }
-            val timerLp = binding.quickVideoTimerPill.layoutParams as? ConstraintLayout.LayoutParams
-            if (timerLp != null) {
-                timerLp.bottomMargin = insetBottomPx + dp(24)
-                binding.quickVideoTimerPill.layoutParams = timerLp
-            }
-        }
-    }
-
     private fun surfaceRotationToDeg(rot: Int): Int = when (rot) {
         Surface.ROTATION_90 -> 90
         Surface.ROTATION_180 -> 180
@@ -1544,44 +1141,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         var d = ((deg + 180f) % 360f + 360f) % 360f - 180f
         if (d <= -180f) d += 360f
         return d
-    }
-
-    private fun getLensStepPillViews(): List<VerticalPillTextView> = listOf(
-        binding.btnLens05x,
-        binding.btnLens1x,
-        binding.btnLens2x,
-        binding.btnLens5x,
-        binding.btnLens10x
-    )
-
-    private fun setLensNumbersRotationImmediate(deg: Float) {
-        currentLensTextRotationDeg = deg
-        getLensStepPillViews().forEach { it.textRotationDegrees = deg }
-        binding.zoomWheelView.textRotationDegrees = deg
-    }
-
-    private fun animateLensNumbersRotation(startDeg: Float, targetDeg: Float, durationMs: Long) {
-        lensNumbersRotationAnimator?.cancel()
-        val delta = normalizeAngleDelta(targetDeg - startDeg)
-        val endDeg = startDeg + delta
-        if (abs(delta) < 0.5f) {
-            setLensNumbersRotationImmediate(normalizeAngleDelta(targetDeg))
-            return
-        }
-        setLensNumbersRotationImmediate(startDeg)
-        lensNumbersRotationAnimator = ValueAnimator.ofFloat(startDeg, endDeg).apply {
-            duration = durationMs
-            interpolator = iosRotationInterpolator
-            addUpdateListener { anim ->
-                setLensNumbersRotationImmediate(anim.animatedValue as Float)
-            }
-            addListener(object : android.animation.AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: android.animation.Animator) {
-                    setLensNumbersRotationImmediate(normalizeAngleDelta(targetDeg))
-                }
-            })
-            start()
-        }
     }
 
     private fun setupOrientationListener() {
@@ -1601,18 +1160,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     imageCapture?.setTargetRotation(physRotation)
                     videoCapture?.setTargetRotation(physRotation)
 
-                    // Rispetta il blocco rotazione del telefono: i pulsanti zoom ruotano solo quando
-                    // lo schermo ruota davvero (rotazione automatica attiva o pulsante rotazione Pixel)
-                    if (currentLensTextRotationDeg != 0f && lensNumbersRotationAnimator?.isRunning != true) {
-                        setLensNumbersRotationImmediate(0f)
-                    }
+                    turnIcons(physRotation)
                 }
             }
         }
-    }
-
-    private fun getActiveOrientationPhotoAspectRatio(): PhotoAspectRatio {
-        return if (isLandscapeUi) landscapePhotoAspectRatio else portraitPhotoAspectRatio
     }
 
     /**
@@ -1646,1261 +1197,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        val newLandscape = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
-        val prevDisplayRot = lastDisplayRotation
-        val displayRot = getCurrentDisplayRotation()
-        lastDisplayRotation = displayRot
-        currentTargetRotation = displayRot
-        activePreview?.setTargetRotation(displayRot)
-        imageCapture?.setTargetRotation(displayRot)
-        videoCapture?.setTargetRotation(displayRot)
-        if (isDualStreamZoomActive) {
-            dualStreamController?.updateDisplayRotation(displayRot)
-        }
-
-        // Calcola l'esatto angolo fisico di rotazione (es. -90° da verticale a orizzontale sinistro, +90° al rientro)
-        val rotationDeltaDeg = normalizeAngleDelta(
-            (surfaceRotationToDeg(prevDisplayRot) - surfaceRotationToDeg(displayRot)).toFloat()
-        )
-
-        if (newLandscape != isLandscapeUi) {
-            val prevRatio = photoAspectRatio
-            isLandscapeUi = newLandscape
-            photoAspectRatio = getActiveOrientationPhotoAspectRatio()
-            val ratioChanged = !isVideoMode && (photoAspectRatio != prevRatio)
-
-            // Morbida dissolvenza rallentata e sincronizzata del mirino durante la rotazione Verticale <-> Orizzontale
-            if (activeRecording == null) {
-                startCameraTransition(CameraTransitionStyle.ROTATION_MORPH)
-            }
-
-            applyOrientationLayout(
-                landscape = isLandscapeUi,
-                animate = true,
-                fromRotation = true,
-                rotationDeltaDeg = rotationDeltaDeg
-            )
-            updateSettingsPanelUi()
-
-            if (isSystemAutoRotateEnabled()) {
-                haptics.tick()
-            }
-
-            if (ratioChanged && activeRecording == null && cameraProvider != null) {
-                scheduleCameraRebind(delayMs = 80L)
-            }
-        } else if (abs(rotationDeltaDeg) > 1f) {
-            // Rotazione 180° (es. orizzontale sinistro <-> orizzontale destro): sincronizza numeri zoom e icone
-            val startTextDeg = normalizeAngleDelta(currentLensTextRotationDeg + rotationDeltaDeg)
-            animateLensNumbersRotation(startTextDeg, 0f, durationMs = 640L)
-        }
+        // La schermata resta sempre verticale: qui cambiano solo misura della finestra e colori del telefono
+        dressScreen()
+        refreshScreen()
         ViewCompat.requestApplyInsets(binding.rootLayout)
-    }
-
-    private fun reparentModeBar(bar: LinearLayout, targetParent: ViewGroup) {
-        if (bar.parent === targetParent) return
-        (bar.parent as? ViewGroup)?.removeView(bar)
-        targetParent.addView(bar)
-    }
-
-    private fun ensureChildOrder(container: LinearLayout, orderedChildren: List<View>) {
-        val matches = container.childCount == orderedChildren.size &&
-            orderedChildren.indices.all { container.getChildAt(it) === orderedChildren[it] }
-        if (!matches) {
-            container.removeAllViews()
-            orderedChildren.forEach { container.addView(it) }
-        }
-    }
-
-    private fun styleModeBarPills(bar: LinearLayout, vertical: Boolean) {
-        bar.orientation = if (vertical) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
-        bar.gravity = android.view.Gravity.CENTER
-        val compactCenteredBar = (bar === binding.photoModeBar || bar === binding.videoModeBar)
-        if (vertical) {
-            bar.layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                if (compactCenteredBar) android.view.Gravity.CENTER else (android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL)
-            )
-            bar.setPadding(0, dp(10), 0, dp(10))
-        } else {
-            bar.layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                if (compactCenteredBar) android.view.Gravity.CENTER else (android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL)
-            )
-            bar.setPadding(dp(12), 0, dp(12), 0)
-        }
-
-        // Dimensioni, font (12.5sp) e centratura IDENTICI tra verticale e orizzontale
-        for (i in 0 until bar.childCount) {
-            val tv = bar.getChildAt(i) as? VerticalPillTextView ?: continue
-            tv.animate().cancel()
-            tv.scaleX = 1f
-            tv.scaleY = 1f
-            tv.rotation = 0f
-            tv.translationX = 0f
-            tv.translationY = 0f
-            tv.gravity = android.view.Gravity.CENTER
-            tv.includeFontPadding = false
-            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-            tv.maxLines = 1
-            tv.ellipsize = null
-            if (vertical) {
-                tv.verticalText = true
-                tv.verticalAxisTextPaddingPx = dp(28)
-                tv.verticalMinLengthPx = dp(56)
-                tv.minWidth = 0
-                tv.minHeight = dp(56)
-                tv.layoutParams = LinearLayout.LayoutParams(
-                    dp(38),
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    gravity = android.view.Gravity.CENTER_HORIZONTAL
-                    setMargins(0, dp(3), 0, dp(3))
-                }
-                tv.setPadding(0, 0, 0, 0)
-            } else {
-                tv.verticalText = false
-                tv.minWidth = dp(56)
-                tv.minHeight = dp(38)
-                tv.layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    dp(38)
-                ).apply {
-                    gravity = android.view.Gravity.CENTER_VERTICAL
-                    setMargins(dp(3), 0, dp(3), 0)
-                }
-                tv.setPadding(dp(14), 0, dp(14), 0)
-            }
-            tv.forceLayout()
-            tv.requestLayout()
-            tv.invalidate()
-        }
-        bar.forceLayout()
-        bar.requestLayout()
-    }
-
-    private fun getActivePhotoModeScroll(): View {
-        return if (isLandscapeUi) binding.photoSubModeVerticalScroll else binding.photoSubModeScroll
-    }
-
-    private fun getActiveVideoModeScroll(): View {
-        return if (isLandscapeUi) binding.videoSubModeVerticalScroll else binding.videoSubModeScroll
-    }
-
-    private fun syncModeScrollVisibility() {
-        val allScrolls = listOf(
-            binding.photoSubModeScroll,
-            binding.videoSubModeScroll,
-            binding.photoSubModeVerticalScroll,
-            binding.videoSubModeVerticalScroll
-        )
-        val activeView = if (isVideoMode) getActiveVideoModeScroll() else getActivePhotoModeScroll()
-        allScrolls.forEach { v ->
-            v.animate().cancel()
-            v.alpha = 1f
-            v.scaleX = 1f
-            v.scaleY = 1f
-            v.translationX = 0f
-            v.translationY = 0f
-            v.visibility = if (v === activeView) View.VISIBLE else View.GONE
-        }
-    }
-
-    private fun centerActiveModePill(immediate: Boolean = false) {
-        pendingCenterModePillRunnable?.let { mainHandler.removeCallbacks(it) }
-        val expectedLandscape = isLandscapeUi
-        val expectedVideo = isVideoMode
-
-        val runnable = Runnable {
-            pendingCenterModePillRunnable = null
-            if (isLandscapeUi != expectedLandscape || isVideoMode != expectedVideo) return@Runnable
-            if (isVideoMode) {
-                val activePill = when (currentVideoSubMode) {
-                    VideoSubMode.NIGHT -> binding.btnVideoNight
-                    else -> binding.btnVideoStd
-                }
-                if (isLandscapeUi) {
-                    val sv = binding.videoSubModeVerticalScroll
-                    if (sv.height <= 0 || activePill.height <= 0) return@Runnable
-                    val targetY = (activePill.top + activePill.height / 2) - (sv.height / 2)
-                    if (immediate) sv.scrollTo(0, targetY.coerceAtLeast(0)) else sv.smoothScrollTo(0, targetY.coerceAtLeast(0))
-                } else {
-                    val hsv = binding.videoSubModeScroll
-                    if (hsv.width <= 0 || activePill.width <= 0) return@Runnable
-                    val targetX = (activePill.left + activePill.width / 2) - (hsv.width / 2)
-                    if (immediate) hsv.scrollTo(targetX.coerceAtLeast(0), 0) else hsv.smoothScrollTo(targetX.coerceAtLeast(0), 0)
-                }
-            } else {
-                val activePill = when (currentPhotoMode) {
-                    PhotoMode.NIGHT -> binding.btnModeNight
-                    PhotoMode.PORTRAIT -> binding.btnModePortrait
-                    PhotoMode.MACRO -> binding.btnModeMacro
-                    else -> binding.btnModePhotoStd
-                }
-                if (isLandscapeUi) {
-                    val sv = binding.photoSubModeVerticalScroll
-                    if (sv.height <= 0 || activePill.height <= 0) return@Runnable
-                    val targetY = (activePill.top + activePill.height / 2) - (sv.height / 2)
-                    if (immediate) sv.scrollTo(0, targetY.coerceAtLeast(0)) else sv.smoothScrollTo(0, targetY.coerceAtLeast(0))
-                } else {
-                    val hsv = binding.photoSubModeScroll
-                    if (hsv.width <= 0 || activePill.width <= 0) return@Runnable
-                    val targetX = (activePill.left + activePill.width / 2) - (hsv.width / 2)
-                    if (immediate) hsv.scrollTo(targetX.coerceAtLeast(0), 0) else hsv.smoothScrollTo(targetX.coerceAtLeast(0), 0)
-                }
-            }
-        }
-        pendingCenterModePillRunnable = runnable
-        binding.modeBarHost.post(runnable)
-    }
-
-    private fun centerActiveModePillInLandscape() = centerActiveModePill()
-
-    private fun resetOrientationAnimatedProperties() {
-        val views = listOf<View>(
-            binding.modeBarHost,
-            binding.primaryModeSwitch,
-            binding.btnPrimaryPhoto,
-            binding.btnPrimaryVideo,
-            binding.btnCameraSettings,
-            binding.btnStylesToggle,
-            binding.btnSwitchCamera,
-            binding.btnGallery,
-            binding.btnQuickShareToggle,
-            binding.btnMagicCapture,
-            binding.btnOneHandZoom,
-            binding.btnShutter,
-            binding.magicShutterRing,
-            binding.zoomIntegratedGroup,
-            binding.tvZoomCarouselPill,
-            binding.btnZoomStabilization,
-            binding.zoomWheelView
-        )
-        syncLensBar(animate = false)
-        views.forEach { v ->
-            v.animate().cancel()
-            v.scaleX = 1f
-            v.scaleY = 1f
-            v.rotation = 0f
-            v.translationX = 0f
-            v.translationY = 0f
-            v.alpha = when {
-                v === binding.btnQuickShareToggle && lastSavedUri == null -> 0.35f
-                v === binding.primaryModeSwitch && activeRecording != null -> 0.35f
-                v === binding.btnSwitchCamera && activeRecording != null -> 0.35f
-                else -> 1f
-            }
-        }
-        if (!isZoomWheelVisible) {
-            // Girando il telefono mentre la ghiera si chiude: la dissolvenza è stata fermata qui sopra, la si conclude
-            binding.zoomWheelView.visibility = View.GONE
-            binding.tvZoomCarouselPill.visibility = View.GONE
-        }
-    }
-
-    private fun runSynchronizedRotationChoreography(toLandscape: Boolean, rotationDeltaDeg: Float) {
-        val dur = 640L
-        val effectiveDelta = if (abs(rotationDeltaDeg) > 1f) {
-            rotationDeltaDeg
-        } else {
-            if (toLandscape) -90f else 90f
-        }
-        val iconRotStart = (effectiveDelta * 0.42f).coerceIn(-45f, 45f)
-        val slidePx = dp(14).toFloat()
-
-        // 1. Barra modalità: scivolata rallentata e vellutata lungo il nuovo asse
-        binding.modeBarHost.animate().cancel()
-        binding.modeBarHost.alpha = 0f
-        binding.modeBarHost.scaleX = 0.94f
-        binding.modeBarHost.scaleY = 0.94f
-        binding.modeBarHost.translationX = if (toLandscape) slidePx else 0f
-        binding.modeBarHost.translationY = if (toLandscape) 0f else slidePx
-        binding.modeBarHost.animate()
-            .alpha(1f)
-            .scaleX(1f)
-            .scaleY(1f)
-            .translationX(0f)
-            .translationY(0f)
-            .setDuration(dur)
-            .setInterpolator(iosRotationInterpolator)
-            .start()
-
-        // 2. Selettore Foto | Video: ingresso lento e fluido sincronizzato
-        binding.primaryModeSwitch.animate().cancel()
-        binding.primaryModeSwitch.alpha = 0.18f
-        binding.primaryModeSwitch.scaleX = 0.92f
-        binding.primaryModeSwitch.scaleY = 0.92f
-        binding.primaryModeSwitch.animate()
-            .alpha(1f)
-            .scaleX(1f)
-            .scaleY(1f)
-            .setDuration(dur)
-            .setInterpolator(iosRotationInterpolator)
-            .start()
-
-        // 3. Tasti circolari e icone: rotazione morbida e rallentata nella stessa direzione fisica del telefono
-        val rotatingControls = listOf<View>(
-            binding.btnCameraSettings,
-            binding.btnStylesToggle,
-            binding.btnSwitchCamera,
-            binding.btnGallery,
-            binding.btnQuickShareToggle,
-            binding.btnMagicCapture,
-            binding.btnOneHandZoom
-        )
-        rotatingControls.forEach { v ->
-            v.animate().cancel()
-            v.alpha = 0.50f
-            v.scaleX = 0.90f
-            v.scaleY = 0.90f
-            v.rotation = iconRotStart
-            v.animate()
-                .alpha(if (v === binding.btnQuickShareToggle && lastSavedUri == null) 0.35f else 1f)
-                .scaleX(1f)
-                .scaleY(1f)
-                .rotation(0f)
-                .setDuration(dur)
-                .setInterpolator(iosRotationInterpolator)
-                .start()
-        }
-
-        // 4. Otturatore: micro-respiro morbido sincronizzato
-        binding.btnShutter.animate().cancel()
-        binding.btnShutter.scaleX = 0.93f
-        binding.btnShutter.scaleY = 0.93f
-        binding.btnShutter.animate()
-            .scaleX(1f)
-            .scaleY(1f)
-            .setDuration(dur)
-            .setInterpolator(iosRotationInterpolator)
-            .start()
-
-        // 5. Gruppo zoom integrato (capsula lenti <-> carosello Pixel + Stabilizzazione zoom)
-        if (binding.zoomIntegratedGroup.visibility == View.VISIBLE) {
-            binding.zoomIntegratedGroup.animate().cancel()
-            binding.zoomIntegratedGroup.alpha = 0.35f
-            binding.zoomIntegratedGroup.scaleX = 0.92f
-            binding.zoomIntegratedGroup.scaleY = 0.92f
-            binding.zoomIntegratedGroup.translationX = if (toLandscape) slidePx else 0f
-            binding.zoomIntegratedGroup.translationY = if (toLandscape) 0f else slidePx
-            binding.zoomIntegratedGroup.animate()
-                .alpha(1f)
-                .scaleX(1f)
-                .scaleY(1f)
-                .translationX(0f)
-                .translationY(0f)
-                .setDuration(dur)
-                .setInterpolator(iosRotationInterpolator)
-                .start()
-        }
-        val startNumbersDeg = normalizeAngleDelta(currentLensTextRotationDeg + effectiveDelta)
-        animateLensNumbersRotation(startNumbersDeg, 0f, durationMs = dur)
-    }
-
-    private fun cancelLensCapsuleMorphImmediate() {
-        pendingLensMorphPreDraw?.let { listener ->
-            if (binding.lensCapsule.viewTreeObserver.isAlive) {
-                binding.lensCapsule.viewTreeObserver.removeOnPreDrawListener(listener)
-            }
-        }
-        pendingLensMorphPreDraw = null
-        isLensCapsuleMorphRunning = false
-        lensCapsuleMorphAnimator?.cancel()
-        lensCapsuleMorphAnimator = null
-        if (::lensCapsuleDrawable.isInitialized) {
-            lensCapsuleDrawable.clearAnimatedOverlay()
-        }
-        binding.lensCapsule.minimumWidth = 0
-        binding.lensCapsule.minimumHeight = 0
-        val lp = binding.lensCapsule.layoutParams
-        if (lp != null && (lp.width != FrameLayout.LayoutParams.WRAP_CONTENT || lp.height != FrameLayout.LayoutParams.WRAP_CONTENT)) {
-            lp.width = FrameLayout.LayoutParams.WRAP_CONTENT
-            lp.height = FrameLayout.LayoutParams.WRAP_CONTENT
-            binding.lensCapsule.layoutParams = lp
-        }
-        binding.lensCapsule.animate().cancel()
-        binding.lensCapsule.translationX = 0f
-        binding.lensCapsule.translationY = 0f
-        binding.lensCapsule.scaleX = 1f
-        binding.lensCapsule.scaleY = 1f
-        getLensStepPillViews().forEach { pill ->
-            pill.animate().cancel()
-            pill.alpha = 1f
-            pill.scaleX = 1f
-            pill.scaleY = 1f
-            pill.translationX = 0f
-            pill.translationY = 0f
-        }
-    }
-
-    private fun configureLensCapsuleOrientation(landscape: Boolean) {
-        suppressNextLensPillAnim = true
-        lensPillIndicatorAnimator?.cancel()
-        lensPillIndicatorAnimator = null
-        cancelLensCapsuleMorphImmediate()
-        val group = binding.zoomIntegratedGroup
-        val barRow = binding.zoomBarRow
-        val capsule = binding.lensCapsule
-        val pill = binding.tvZoomCarouselPill
-        val stabBtn = binding.btnZoomStabilization
-        val targetParent: ViewGroup = if (landscape) binding.viewfinderChromeLayer else binding.zoomControlContainer
-        if (group.parent !== targetParent) {
-            (group.parent as? ViewGroup)?.removeView(group)
-            targetParent.addView(group)
-        }
-
-        if (landscape) {
-            // In orizzontale: gruppo integrato sul bordo destro del mirino (pillola live a sinistra + barra verticale lenti/carosello + Stabilizzazione sotto)
-            group.orientation = LinearLayout.HORIZONTAL
-            group.gravity = android.view.Gravity.CENTER_VERTICAL
-            group.layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                android.view.Gravity.END or android.view.Gravity.CENTER_VERTICAL
-            ).apply {
-                marginEnd = dp(10)
-            }
-            pill.layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                dp(36)
-            ).apply {
-                marginEnd = dp(8)
-                bottomMargin = 0
-            }
-            barRow.orientation = LinearLayout.VERTICAL
-            barRow.gravity = android.view.Gravity.CENTER_HORIZONTAL
-            stabBtn.layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply {
-                marginStart = 0
-                topMargin = dp(6)
-            }
-
-            capsule.orientation = LinearLayout.VERTICAL
-            capsule.gravity = android.view.Gravity.CENTER_HORIZONTAL
-            capsule.setPadding(dp(4), dp(5), dp(4), dp(5))
-            capsule.layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                android.view.Gravity.CENTER
-            )
-            ensureChildOrder(
-                capsule,
-                listOf(
-                    binding.btnLens10x,
-                    binding.btnLens5x,
-                    binding.btnLens2x,
-                    binding.btnLens1x,
-                    binding.btnLens05x,
-                    binding.btnZoomWheelToggle
-                )
-            )
-            getLensStepPillViews().forEach { tv ->
-                tv.verticalText = false
-                tv.layoutParams = LinearLayout.LayoutParams(dp(50), dp(44)).apply {
-                    gravity = android.view.Gravity.CENTER_HORIZONTAL
-                    setMargins(0, dp(2), 0, dp(2))
-                }
-                tv.forceLayout()
-                tv.requestLayout()
-            }
-        } else {
-            // In verticale: gruppo integrato in basso al centro dentro zoomControlContainer (pillola live sopra + barra orizzontale lenti/carosello + Stabilizzazione a destra)
-            ensureChildOrder(
-                binding.zoomControlContainer,
-                listOf(
-                    binding.nightVideoControls,
-                    binding.portraitBokehControls,
-                    binding.addMeControls,
-                    binding.magicCaptureControls,
-                    binding.zoomIntegratedGroup
-                )
-            )
-            group.orientation = LinearLayout.VERTICAL
-            group.gravity = android.view.Gravity.CENTER_HORIZONTAL
-            group.layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                gravity = android.view.Gravity.CENTER_HORIZONTAL
-            }
-            pill.layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                dp(36)
-            ).apply {
-                bottomMargin = dp(8)
-                marginEnd = 0
-            }
-            barRow.orientation = LinearLayout.HORIZONTAL
-            barRow.gravity = android.view.Gravity.CENTER_VERTICAL
-            stabBtn.layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply {
-                marginStart = dp(6)
-                topMargin = 0
-            }
-
-            capsule.orientation = LinearLayout.HORIZONTAL
-            capsule.gravity = android.view.Gravity.CENTER
-            capsule.setPadding(dp(5), dp(4), dp(5), dp(4))
-            capsule.layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                android.view.Gravity.CENTER
-            )
-            ensureChildOrder(
-                capsule,
-                listOf(
-                    binding.btnLens05x,
-                    binding.btnLens1x,
-                    binding.btnLens2x,
-                    binding.btnLens5x,
-                    binding.btnLens10x,
-                    binding.btnZoomWheelToggle
-                )
-            )
-            getLensStepPillViews().forEach { tv ->
-                tv.verticalText = false
-                val wDp = if (tv.id == R.id.btnLens10x) 54 else 50
-                tv.layoutParams = LinearLayout.LayoutParams(dp(wDp), dp(44)).apply {
-                    gravity = android.view.Gravity.CENTER_VERTICAL
-                    setMargins(dp(2), 0, dp(2), 0)
-                }
-                tv.forceLayout()
-                tv.requestLayout()
-            }
-        }
-        syncZoomBarRowSymmetry(landscape)
-        capsule.forceLayout()
-        capsule.requestLayout()
-        configureZoomWheelOrientation(landscape)
-        capsule.post { syncZoomWheelLengthToCapsule() }
-    }
-
-    // Mantiene la barra lenti/carosello perfettamente centrata e immobile (0px di salto) quando compare/scompare
-    // la mano della stabilizzazione a 15x, usando INVISIBLE + padding simmetrico sul lato opposto.
-    private fun syncZoomBarRowSymmetry(landscape: Boolean = isLandscapeUi) {
-        val barRow = binding.zoomBarRow
-        if (isFrontCamera) {
-            if (barRow.paddingLeft != 0 || barRow.paddingTop != 0 || barRow.paddingRight != 0 || barRow.paddingBottom != 0) {
-                barRow.setPadding(0, 0, 0, 0)
-            }
-            return
-        }
-        val stabSlotPx = dp(50) // 44dp pulsante + 6dp margine
-        if (landscape) {
-            if (barRow.paddingTop != stabSlotPx || barRow.paddingLeft != 0 || barRow.paddingRight != 0 || barRow.paddingBottom != 0) {
-                barRow.setPadding(0, stabSlotPx, 0, 0)
-            }
-        } else {
-            val availableW = (resources.displayMetrics.widthPixels - dp(24)).coerceAtLeast(dp(300))
-            val slotW = computeLensCapsuleSpanPx(false)
-            val symStart = (availableW - slotW - stabSlotPx).coerceIn(0, stabSlotPx)
-            if (barRow.paddingLeft != symStart || barRow.paddingTop != 0 || barRow.paddingRight != 0 || barRow.paddingBottom != 0) {
-                barRow.setPadding(symStart, 0, 0, 0)
-            }
-        }
-    }
-
-    private fun computeLensCapsuleSpanPx(landscape: Boolean): Int {
-        val visiblePills = getLensStepPillViews().filter { it.visibility == View.VISIBLE }
-        val count = visiblePills.size.coerceAtLeast(2)
-        return if (landscape) {
-            (count * dp(48) + dp(10)).coerceAtLeast(dp(228))
-        } else {
-            val pillsSum = visiblePills.sumOf { pill ->
-                dp(if (pill.id == R.id.btnLens10x) 54 else 50) + dp(4)
-            }
-            (pillsSum + dp(10)).coerceAtLeast(dp(284))
-        }
-    }
-
-    private fun syncZoomWheelLengthToCapsule() {
-        val capsule = binding.lensCapsule
-        val wheel = binding.zoomWheelView
-        val lp = wheel.layoutParams ?: return
-        val expectedSpan = computeLensCapsuleSpanPx(isLandscapeUi)
-        if (isLandscapeUi) {
-            val measuredH = if (capsule.height > capsule.width && capsule.height >= dp(120)) {
-                max(capsule.height, dp(228))
-            } else {
-                expectedSpan
-            }
-            val targetW = dp(54)
-            if (lp.width != targetW || lp.height != measuredH) {
-                lp.width = targetW
-                lp.height = measuredH
-                wheel.layoutParams = lp
-            }
-        } else {
-            val sideReserve = if (isFrontCamera) dp(44) else dp(124)
-            val maxW = (resources.displayMetrics.widthPixels - sideReserve).coerceAtLeast(dp(228))
-            val minW = if (isFrontCamera) dp(248) else dp(256)
-            val measuredW = if (capsule.width > capsule.height && capsule.width >= dp(120)) {
-                max(capsule.width, minW).coerceAtMost(maxW)
-            } else {
-                expectedSpan.coerceAtMost(maxW)
-            }
-            val targetH = dp(54)
-            if (lp.width != measuredW || lp.height != targetH) {
-                lp.width = measuredW
-                lp.height = targetH
-                wheel.layoutParams = lp
-            }
-        }
-    }
-
-    private fun configureZoomWheelOrientation(landscape: Boolean) {
-        val wheel = binding.zoomWheelView
-        wheel.isVerticalOrientation = landscape
-        if (wheel.parent !== binding.zoomBarSlot) {
-            (wheel.parent as? ViewGroup)?.removeView(wheel)
-            binding.zoomBarSlot.addView(wheel)
-        }
-
-        val spanPx = computeLensCapsuleSpanPx(landscape)
-        if (landscape) {
-            wheel.layoutParams = FrameLayout.LayoutParams(
-                dp(54),
-                spanPx,
-                android.view.Gravity.CENTER
-            )
-        } else {
-            val sideReserve = if (isFrontCamera) dp(44) else dp(124)
-            val maxW = (resources.displayMetrics.widthPixels - sideReserve).coerceAtLeast(dp(228))
-            wheel.layoutParams = FrameLayout.LayoutParams(
-                spanPx.coerceAtMost(maxW),
-                dp(54),
-                android.view.Gravity.CENTER
-            )
-        }
-        wheel.forceLayout()
-        wheel.requestLayout()
-        syncZoomWheelLengthToCapsule()
-    }
-
-    private fun applyOrientationLayout(
-        landscape: Boolean,
-        animate: Boolean,
-        fromRotation: Boolean = false,
-        rotationDeltaDeg: Float = 0f
-    ) {
-        // Termina sempre eventuali transizioni ChangeBounds residue (evita layout/testi rotti nelle rotazioni rapide!)
-        TransitionManager.endTransitions(binding.rootLayout)
-        resetOrientationAnimatedProperties()
-        if (animate && !fromRotation) {
-            animateLayoutChange(240L)
-        }
-
-        // 1. Constraint principali su rootLayout
-        val rootSet = ConstraintSet()
-        rootSet.clone(binding.rootLayout)
-
-        rootSet.clear(R.id.topBar)
-        rootSet.clear(R.id.previewStage)
-        rootSet.clear(R.id.viewfinderChromeLayer)
-        rootSet.clear(R.id.modeBarHost)
-        rootSet.clear(R.id.bottomControls)
-
-        if (landscape) {
-            // Colonna sinistra (WRAP_CONTENT + insetLeftPx: Ingranaggio su, Stili giù, mai schiacciati)
-            rootSet.constrainWidth(R.id.topBar, ConstraintSet.WRAP_CONTENT)
-            rootSet.constrainHeight(R.id.topBar, ConstraintSet.MATCH_CONSTRAINT)
-            rootSet.connect(R.id.topBar, ConstraintSet.START, ConstraintSet.PARENT_ID, ConstraintSet.START)
-            rootSet.connect(R.id.topBar, ConstraintSet.TOP, ConstraintSet.PARENT_ID, ConstraintSet.TOP)
-            rootSet.connect(R.id.topBar, ConstraintSet.BOTTOM, ConstraintSet.PARENT_ID, ConstraintSet.BOTTOM)
-
-            // Estrema destra: bottomControls (colonna Otturatore 94dp + switch Video/Foto 44dp identici al verticale)
-            rootSet.constrainWidth(R.id.bottomControls, ConstraintSet.WRAP_CONTENT)
-            rootSet.constrainHeight(R.id.bottomControls, ConstraintSet.MATCH_CONSTRAINT)
-            rootSet.connect(R.id.bottomControls, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END)
-            rootSet.connect(R.id.bottomControls, ConstraintSet.TOP, ConstraintSet.PARENT_ID, ConstraintSet.TOP)
-            rootSet.connect(R.id.bottomControls, ConstraintSet.BOTTOM, ConstraintSet.PARENT_ID, ConstraintSet.BOTTOM)
-
-            // Colonna verticale Modalità (46dp, identica all'altezza 46dp in verticale) sulla destra FUORI dal mirino
-            rootSet.constrainWidth(R.id.modeBarHost, dp(46))
-            rootSet.constrainHeight(R.id.modeBarHost, ConstraintSet.MATCH_CONSTRAINT)
-            rootSet.connect(R.id.modeBarHost, ConstraintSet.END, R.id.bottomControls, ConstraintSet.START)
-            rootSet.connect(R.id.modeBarHost, ConstraintSet.TOP, ConstraintSet.PARENT_ID, ConstraintSet.TOP)
-            rootSet.connect(R.id.modeBarHost, ConstraintSet.BOTTOM, ConstraintSet.PARENT_ID, ConstraintSet.BOTTOM)
-
-            // Area sicura overlay/zoom (sempre tra topBar e modeBarHost -> zero rimbalzi tra 4:3 e 16:9!)
-            rootSet.constrainWidth(R.id.viewfinderChromeLayer, ConstraintSet.MATCH_CONSTRAINT)
-            rootSet.constrainHeight(R.id.viewfinderChromeLayer, ConstraintSet.MATCH_CONSTRAINT)
-            rootSet.connect(R.id.viewfinderChromeLayer, ConstraintSet.START, R.id.topBar, ConstraintSet.END)
-            rootSet.connect(R.id.viewfinderChromeLayer, ConstraintSet.END, R.id.modeBarHost, ConstraintSet.START)
-            rootSet.connect(R.id.viewfinderChromeLayer, ConstraintSet.TOP, ConstraintSet.PARENT_ID, ConstraintSet.TOP)
-            rootSet.connect(R.id.viewfinderChromeLayer, ConstraintSet.BOTTOM, ConstraintSet.PARENT_ID, ConstraintSet.BOTTOM)
-
-            // Centro principale: previewStage in 4:3 sta tra topBar e modeBarHost; in 16:9 si estende dietro modeBarHost + shutterRow
-            val isWideNow = isWide16x9ViewfinderActive()
-            rootSet.constrainWidth(R.id.previewStage, ConstraintSet.MATCH_CONSTRAINT)
-            rootSet.constrainHeight(R.id.previewStage, ConstraintSet.MATCH_CONSTRAINT)
-            rootSet.connect(R.id.previewStage, ConstraintSet.START, R.id.topBar, ConstraintSet.END)
-            if (isWideNow) {
-                rootSet.connect(R.id.previewStage, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END, getLandscapeWideEndMarginPx())
-            } else {
-                rootSet.connect(R.id.previewStage, ConstraintSet.END, R.id.modeBarHost, ConstraintSet.START)
-            }
-            rootSet.connect(R.id.previewStage, ConstraintSet.TOP, ConstraintSet.PARENT_ID, ConstraintSet.TOP)
-            rootSet.connect(R.id.previewStage, ConstraintSet.BOTTOM, ConstraintSet.PARENT_ID, ConstraintSet.BOTTOM)
-        } else {
-            // Verticale: topBar in alto
-            rootSet.constrainWidth(R.id.topBar, ConstraintSet.MATCH_CONSTRAINT)
-            rootSet.constrainHeight(R.id.topBar, ConstraintSet.WRAP_CONTENT)
-            rootSet.connect(R.id.topBar, ConstraintSet.TOP, ConstraintSet.PARENT_ID, ConstraintSet.TOP)
-            rootSet.connect(R.id.topBar, ConstraintSet.START, ConstraintSet.PARENT_ID, ConstraintSet.START)
-            rootSet.connect(R.id.topBar, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END)
-
-            // Verticale: bottomControls in basso
-            rootSet.constrainWidth(R.id.bottomControls, ConstraintSet.MATCH_CONSTRAINT)
-            rootSet.constrainHeight(R.id.bottomControls, ConstraintSet.WRAP_CONTENT)
-            rootSet.connect(R.id.bottomControls, ConstraintSet.BOTTOM, ConstraintSet.PARENT_ID, ConstraintSet.BOTTOM)
-            rootSet.connect(R.id.bottomControls, ConstraintSet.START, ConstraintSet.PARENT_ID, ConstraintSet.START)
-            rootSet.connect(R.id.bottomControls, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END)
-
-            // Verticale: modeBarHost sopra bottomControls
-            rootSet.constrainWidth(R.id.modeBarHost, ConstraintSet.MATCH_CONSTRAINT)
-            rootSet.constrainHeight(R.id.modeBarHost, ConstraintSet.WRAP_CONTENT)
-            rootSet.connect(R.id.modeBarHost, ConstraintSet.BOTTOM, R.id.bottomControls, ConstraintSet.TOP)
-            rootSet.connect(R.id.modeBarHost, ConstraintSet.START, ConstraintSet.PARENT_ID, ConstraintSet.START)
-            rootSet.connect(R.id.modeBarHost, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END)
-
-            // Verticale: area sicura overlay/zoom sempre tra topBar e modeBarHost (zero rimbalzi tra 4:3 e 16:9!)
-            rootSet.constrainWidth(R.id.viewfinderChromeLayer, ConstraintSet.MATCH_CONSTRAINT)
-            rootSet.constrainHeight(R.id.viewfinderChromeLayer, ConstraintSet.MATCH_CONSTRAINT)
-            rootSet.connect(R.id.viewfinderChromeLayer, ConstraintSet.TOP, R.id.topBar, ConstraintSet.BOTTOM)
-            rootSet.connect(R.id.viewfinderChromeLayer, ConstraintSet.BOTTOM, R.id.modeBarHost, ConstraintSet.TOP)
-            rootSet.connect(R.id.viewfinderChromeLayer, ConstraintSet.START, ConstraintSet.PARENT_ID, ConstraintSet.START)
-            rootSet.connect(R.id.viewfinderChromeLayer, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END)
-
-            // Verticale: previewStage in 4:3 sta tra topBar e modeBarHost; in 16:9 scende dietro modeBarHost + shutterRow!
-            val isWideNow = isWide16x9ViewfinderActive()
-            rootSet.constrainWidth(R.id.previewStage, ConstraintSet.MATCH_CONSTRAINT)
-            rootSet.constrainHeight(R.id.previewStage, ConstraintSet.MATCH_CONSTRAINT)
-            rootSet.connect(R.id.previewStage, ConstraintSet.TOP, R.id.topBar, ConstraintSet.BOTTOM)
-            if (isWideNow) {
-                rootSet.connect(R.id.previewStage, ConstraintSet.BOTTOM, ConstraintSet.PARENT_ID, ConstraintSet.BOTTOM, getPortraitWideBottomMarginPx())
-            } else {
-                rootSet.connect(R.id.previewStage, ConstraintSet.BOTTOM, R.id.modeBarHost, ConstraintSet.TOP)
-            }
-            rootSet.connect(R.id.previewStage, ConstraintSet.START, ConstraintSet.PARENT_ID, ConstraintSet.START)
-            rootSet.connect(R.id.previewStage, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END)
-        }
-        rootSet.clear(R.id.quickVideoTimerPill)
-        rootSet.constrainWidth(R.id.quickVideoTimerPill, ConstraintSet.WRAP_CONTENT)
-        rootSet.constrainHeight(R.id.quickVideoTimerPill, dp(30))
-        if (landscape) {
-            rootSet.connect(R.id.quickVideoTimerPill, ConstraintSet.TOP, R.id.previewStage, ConstraintSet.TOP, max(insetTopPx, dp(6)) + dp(12))
-            rootSet.connect(R.id.quickVideoTimerPill, ConstraintSet.START, R.id.previewStage, ConstraintSet.START)
-            rootSet.connect(R.id.quickVideoTimerPill, ConstraintSet.END, R.id.previewStage, ConstraintSet.END)
-        } else {
-            rootSet.connect(R.id.quickVideoTimerPill, ConstraintSet.BOTTOM, R.id.bottomControls, ConstraintSet.BOTTOM, insetBottomPx + dp(24))
-            rootSet.connect(R.id.quickVideoTimerPill, ConstraintSet.START, ConstraintSet.PARENT_ID, ConstraintSet.START)
-            rootSet.connect(R.id.quickVideoTimerPill, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END)
-        }
-        rootSet.setVisibility(
-            R.id.quickVideoTimerPill,
-            if (isQuickVideoRecording) View.VISIBLE else View.GONE
-        )
-        // Riposiziona pannelli Stili e Impostazioni preservando SEMPRE lo stato reale di visibilità (fix apertura automatica all'avvio!)
-        val stylesRoot = binding.stylesPanelInclude.root
-        val settingsRoot = binding.settingsPanelInclude.root
-        val stylesVis = if (isStylesPanelVisible) View.VISIBLE else View.GONE
-        val settingsVis = if (isSettingsPanelVisible) View.VISIBLE else View.GONE
-
-        if (landscape) {
-            if (stylesRoot.parent !== binding.rootLayout) {
-                (stylesRoot.parent as? ViewGroup)?.removeView(stylesRoot)
-                binding.rootLayout.addView(stylesRoot)
-            }
-            stylesRoot.setBackgroundResource(R.drawable.bg_unified_panel)
-            stylesRoot.elevation = dp(16).toFloat()
-            rootSet.clear(R.id.stylesPanelInclude)
-            rootSet.constrainWidth(R.id.stylesPanelInclude, ConstraintSet.MATCH_CONSTRAINT)
-            rootSet.constrainHeight(R.id.stylesPanelInclude, ConstraintSet.WRAP_CONTENT)
-            rootSet.connect(R.id.stylesPanelInclude, ConstraintSet.START, R.id.viewfinderChromeLayer, ConstraintSet.START, dp(12))
-            rootSet.connect(R.id.stylesPanelInclude, ConstraintSet.END, R.id.viewfinderChromeLayer, ConstraintSet.END, dp(12))
-            rootSet.connect(R.id.stylesPanelInclude, ConstraintSet.BOTTOM, ConstraintSet.PARENT_ID, ConstraintSet.BOTTOM, dp(8))
-            rootSet.setVisibility(R.id.stylesPanelInclude, stylesVis)
-        } else {
-            if (stylesRoot.parent !== binding.bottomDockSlot) {
-                (stylesRoot.parent as? ViewGroup)?.removeView(stylesRoot)
-                binding.bottomDockSlot.addView(
-                    stylesRoot,
-                    FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.MATCH_PARENT,
-                        FrameLayout.LayoutParams.WRAP_CONTENT,
-                        android.view.Gravity.CENTER_VERTICAL
-                    )
-                )
-            }
-            stylesRoot.setBackgroundColor(ContextCompat.getColor(this, R.color.black))
-            stylesRoot.elevation = 0f
-        }
-
-        // Impostazioni resta sempre in rootLayout centrato su viewfinderChromeLayer (sopra modeBarHost in 4:3 e 16:9!)
-        rootSet.clear(R.id.settingsPanelInclude)
-        rootSet.constrainWidth(R.id.settingsPanelInclude, ConstraintSet.MATCH_CONSTRAINT)
-        rootSet.constrainHeight(R.id.settingsPanelInclude, ConstraintSet.MATCH_CONSTRAINT)
-        rootSet.connect(R.id.settingsPanelInclude, ConstraintSet.TOP, R.id.viewfinderChromeLayer, ConstraintSet.TOP, dp(12))
-        rootSet.connect(R.id.settingsPanelInclude, ConstraintSet.BOTTOM, R.id.viewfinderChromeLayer, ConstraintSet.BOTTOM, dp(12))
-        rootSet.connect(R.id.settingsPanelInclude, ConstraintSet.START, R.id.viewfinderChromeLayer, ConstraintSet.START, dp(12))
-        rootSet.connect(R.id.settingsPanelInclude, ConstraintSet.END, R.id.viewfinderChromeLayer, ConstraintSet.END, dp(12))
-        rootSet.setVisibility(R.id.settingsPanelInclude, settingsVis)
-
-        rootSet.applyTo(binding.rootLayout)
-        stylesRoot.visibility = stylesVis
-        settingsRoot.visibility = settingsVis
-        binding.pixelStylesOverlay.root.visibility = stylesVis
-        binding.primaryControlsTray.visibility = if (!landscape && isStylesPanelVisible) View.INVISIBLE else View.VISIBLE
-        if (!isQuickVideoRecording) {
-            binding.quickVideoTimerPill.visibility = View.GONE
-        }
-
-        // 2. Orienta e posiziona Ingranaggio e Stili (46x46dp identici in entrambi gli orientamenti):
-        //    - Orizzontale: Ingranaggio SU (in alto a sinistra) e Stili SOTTO (in basso a sinistra)
-        //    - Verticale: Stili a sinistra e Ingranaggio a destra
-        ensureChildOrder(
-            binding.topBarRow2,
-            if (landscape) {
-                listOf(binding.btnCameraSettings, binding.topBarRow2Spacer, binding.btnStylesToggle)
-            } else {
-                listOf(binding.btnStylesToggle, binding.topBarRow2Spacer, binding.btnCameraSettings)
-            }
-        )
-
-        if (landscape) {
-            binding.topBar.minimumWidth = dp(58)
-            binding.topBar.gravity = android.view.Gravity.CENTER_HORIZONTAL
-            binding.topBarRow2.orientation = LinearLayout.VERTICAL
-            binding.topBarRow2.gravity = android.view.Gravity.CENTER_HORIZONTAL
-            binding.topBarRow2.layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.MATCH_PARENT
-            )
-            binding.btnCameraSettings.layoutParams = LinearLayout.LayoutParams(dp(46), dp(46))
-            binding.topBarRow2Spacer.layoutParams = LinearLayout.LayoutParams(1, 0, 1f)
-            binding.btnStylesToggle.layoutParams = LinearLayout.LayoutParams(dp(46), dp(46))
-        } else {
-            binding.topBar.minimumWidth = 0
-            binding.topBar.gravity = android.view.Gravity.NO_GRAVITY
-            binding.topBarRow2.orientation = LinearLayout.HORIZONTAL
-            binding.topBarRow2.gravity = android.view.Gravity.CENTER_VERTICAL
-            binding.topBarRow2.layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-            binding.btnStylesToggle.layoutParams = LinearLayout.LayoutParams(dp(46), dp(46))
-            binding.topBarRow2Spacer.layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
-            binding.btnCameraSettings.layoutParams = LinearLayout.LayoutParams(dp(46), dp(46))
-        }
-
-        // 2b. Barra modalità con dimensioni/font/centratura identici in entrambi gli orientamenti
-        if (landscape) {
-            reparentModeBar(binding.photoModeBar, binding.photoSubModeVerticalScroll)
-            reparentModeBar(binding.videoModeBar, binding.videoSubModeVerticalScroll)
-            styleModeBarPills(binding.photoModeBar, vertical = true)
-            styleModeBarPills(binding.videoModeBar, vertical = true)
-        } else {
-            reparentModeBar(binding.photoModeBar, binding.photoSubModeScroll)
-            reparentModeBar(binding.videoModeBar, binding.videoSubModeScroll)
-            styleModeBarPills(binding.photoModeBar, vertical = false)
-            styleModeBarPills(binding.videoModeBar, vertical = false)
-        }
-        syncModeScrollVisibility()
-
-        // 3. Plancia otturatore con DIMENSIONI 100% UNIFICATE tra Verticale e Orizzontale:
-        //    Otturatore 86dp | Cambio camera 54dp | Rullino 54dp | Condividi 44dp | Zoom+ 68x44dp | Foto/Video 176x44dp
-        val shutterSet = ConstraintSet()
-        shutterSet.clone(binding.shutterRow)
-        shutterSet.clear(R.id.btnGallery)
-        shutterSet.clear(R.id.btnQuickShareToggle)
-        shutterSet.clear(R.id.btnMagicCapture)
-        shutterSet.clear(R.id.magicShutterRing)
-        shutterSet.clear(R.id.btnShutter)
-        shutterSet.clear(R.id.quickVideoLockPill)
-        shutterSet.clear(R.id.btnOneHandZoom)
-        shutterSet.clear(R.id.btnSwitchCamera)
-
-        if (landscape) {
-            binding.bottomControls.orientation = LinearLayout.HORIZONTAL
-            binding.bottomControls.gravity = android.view.Gravity.CENTER_VERTICAL
-
-            binding.shutterRow.layoutParams = LinearLayout.LayoutParams(
-                dp(102),
-                LinearLayout.LayoutParams.MATCH_PARENT
-            )
-
-            // Esterno in alto: Cambio fotocamera squircle grande (60x60dp)
-            shutterSet.constrainWidth(R.id.btnSwitchCamera, dp(60))
-            shutterSet.constrainHeight(R.id.btnSwitchCamera, dp(60))
-            shutterSet.connect(R.id.btnSwitchCamera, ConstraintSet.TOP, ConstraintSet.PARENT_ID, ConstraintSet.TOP, dp(8))
-            shutterSet.connect(R.id.btnSwitchCamera, ConstraintSet.START, ConstraintSet.PARENT_ID, ConstraintSet.START)
-            shutterSet.connect(R.id.btnSwitchCamera, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END)
-
-            // Interno superiore: Zoom+ squircle 50x50dp centrato tra Cambio fotocamera e Otturatore
-            shutterSet.constrainWidth(R.id.btnOneHandZoom, dp(50))
-            shutterSet.constrainHeight(R.id.btnOneHandZoom, dp(50))
-            shutterSet.connect(R.id.btnOneHandZoom, ConstraintSet.TOP, R.id.btnSwitchCamera, ConstraintSet.BOTTOM, dp(4))
-            shutterSet.connect(R.id.btnOneHandZoom, ConstraintSet.BOTTOM, R.id.btnShutter, ConstraintSet.TOP, dp(4))
-            shutterSet.connect(R.id.btnOneHandZoom, ConstraintSet.START, ConstraintSet.PARENT_ID, ConstraintSet.START)
-            shutterSet.connect(R.id.btnOneHandZoom, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END)
-
-            // Centro: Otturatore 90x90dp
-            shutterSet.constrainWidth(R.id.btnShutter, dp(90))
-            shutterSet.constrainHeight(R.id.btnShutter, dp(90))
-            shutterSet.connect(R.id.btnShutter, ConstraintSet.TOP, ConstraintSet.PARENT_ID, ConstraintSet.TOP)
-            shutterSet.connect(R.id.btnShutter, ConstraintSet.BOTTOM, ConstraintSet.PARENT_ID, ConstraintSet.BOTTOM)
-            shutterSet.connect(R.id.btnShutter, ConstraintSet.START, ConstraintSet.PARENT_ID, ConstraintSet.START)
-            shutterSet.connect(R.id.btnShutter, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END)
-
-            shutterSet.constrainWidth(R.id.magicShutterRing, dp(100))
-            shutterSet.constrainHeight(R.id.magicShutterRing, dp(100))
-            shutterSet.connect(R.id.magicShutterRing, ConstraintSet.TOP, R.id.btnShutter, ConstraintSet.TOP)
-            shutterSet.connect(R.id.magicShutterRing, ConstraintSet.BOTTOM, R.id.btnShutter, ConstraintSet.BOTTOM)
-            shutterSet.connect(R.id.magicShutterRing, ConstraintSet.START, R.id.btnShutter, ConstraintSet.START)
-            shutterSet.connect(R.id.magicShutterRing, ConstraintSet.END, R.id.btnShutter, ConstraintSet.END)
-
-            shutterSet.constrainWidth(R.id.quickVideoLockPill, dp(52))
-            shutterSet.constrainHeight(R.id.quickVideoLockPill, dp(52))
-            shutterSet.connect(R.id.quickVideoLockPill, ConstraintSet.TOP, R.id.btnShutter, ConstraintSet.BOTTOM, dp(18))
-            shutterSet.connect(R.id.quickVideoLockPill, ConstraintSet.START, R.id.btnShutter, ConstraintSet.START)
-            shutterSet.connect(R.id.quickVideoLockPill, ConstraintSet.END, R.id.btnShutter, ConstraintSet.END)
-
-            // Interno inferiore: Condividi squircle 50x50dp centrato tra Otturatore e Galleria (speculare a Zoom+)
-            shutterSet.constrainWidth(R.id.btnQuickShareToggle, dp(50))
-            shutterSet.constrainHeight(R.id.btnQuickShareToggle, dp(50))
-            shutterSet.connect(R.id.btnQuickShareToggle, ConstraintSet.TOP, R.id.btnShutter, ConstraintSet.BOTTOM, dp(4))
-            shutterSet.connect(R.id.btnQuickShareToggle, ConstraintSet.BOTTOM, R.id.btnGallery, ConstraintSet.TOP, dp(4))
-            shutterSet.connect(R.id.btnQuickShareToggle, ConstraintSet.START, ConstraintSet.PARENT_ID, ConstraintSet.START)
-            shutterSet.connect(R.id.btnQuickShareToggle, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END)
-
-            // Esterno in basso: Galleria squircle grande (60x60dp, r=18dp)
-            shutterSet.constrainWidth(R.id.btnGallery, dp(60))
-            shutterSet.constrainHeight(R.id.btnGallery, dp(60))
-            shutterSet.connect(R.id.btnGallery, ConstraintSet.BOTTOM, ConstraintSet.PARENT_ID, ConstraintSet.BOTTOM, dp(8))
-            shutterSet.connect(R.id.btnGallery, ConstraintSet.START, ConstraintSet.PARENT_ID, ConstraintSet.START)
-            shutterSet.connect(R.id.btnGallery, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END)
-            binding.btnGallery.radius = dp(18).toFloat()
-
-            binding.bottomDockSlot.layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.MATCH_PARENT
-            ).apply {
-                gravity = android.view.Gravity.CENTER_VERTICAL
-            }
-            binding.primaryControlsTray.apply {
-                animate().cancel()
-                alpha = 1f
-                scaleX = 1f
-                scaleY = 1f
-                translationY = 0f
-                visibility = View.VISIBLE
-            }
-            // Selettore minimal Video (SOPRA) | Foto (SOTTO) con soli simboli in VERTICALE (44x132dp)
-            binding.primaryModeSwitch.orientation = LinearLayout.VERTICAL
-            ensureChildOrder(
-                binding.primaryModeSwitch,
-                listOf(binding.btnPrimaryVideo, binding.btnPrimaryPhoto)
-            )
-            binding.primaryModeSwitch.layoutParams = LinearLayout.LayoutParams(dp(44), dp(132)).apply {
-                gravity = android.view.Gravity.CENTER_VERTICAL
-                marginStart = dp(6)
-                topMargin = 0
-            }
-            binding.btnPrimaryVideo.layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
-            )
-            binding.btnPrimaryPhoto.layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
-            )
-            binding.tvStatus.visibility = View.GONE
-        } else {
-            binding.bottomControls.orientation = LinearLayout.VERTICAL
-            binding.bottomControls.gravity = android.view.Gravity.CENTER
-
-            binding.shutterRow.layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(108)
-            )
-
-            // Esterno a sinistra: Galleria squircle grande (62x62dp, r=18dp)
-            shutterSet.constrainWidth(R.id.btnGallery, dp(62))
-            shutterSet.constrainHeight(R.id.btnGallery, dp(62))
-            shutterSet.connect(R.id.btnGallery, ConstraintSet.START, ConstraintSet.PARENT_ID, ConstraintSet.START, dp(12))
-            shutterSet.connect(R.id.btnGallery, ConstraintSet.TOP, ConstraintSet.PARENT_ID, ConstraintSet.TOP)
-            shutterSet.connect(R.id.btnGallery, ConstraintSet.BOTTOM, ConstraintSet.PARENT_ID, ConstraintSet.BOTTOM)
-            binding.btnGallery.radius = dp(18).toFloat()
-
-            // Interno a sinistra: Condividi squircle 50x50dp centrato perfettamente tra Galleria e Otturatore
-            shutterSet.constrainWidth(R.id.btnQuickShareToggle, dp(50))
-            shutterSet.constrainHeight(R.id.btnQuickShareToggle, dp(50))
-            shutterSet.connect(R.id.btnQuickShareToggle, ConstraintSet.START, R.id.btnGallery, ConstraintSet.END, dp(4))
-            shutterSet.connect(R.id.btnQuickShareToggle, ConstraintSet.END, R.id.btnShutter, ConstraintSet.START, dp(4))
-            shutterSet.connect(R.id.btnQuickShareToggle, ConstraintSet.TOP, ConstraintSet.PARENT_ID, ConstraintSet.TOP)
-            shutterSet.connect(R.id.btnQuickShareToggle, ConstraintSet.BOTTOM, ConstraintSet.PARENT_ID, ConstraintSet.BOTTOM)
-
-            // Centro: Otturatore 90x90dp
-            shutterSet.constrainWidth(R.id.btnShutter, dp(90))
-            shutterSet.constrainHeight(R.id.btnShutter, dp(90))
-            shutterSet.connect(R.id.btnShutter, ConstraintSet.START, ConstraintSet.PARENT_ID, ConstraintSet.START)
-            shutterSet.connect(R.id.btnShutter, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END)
-            shutterSet.connect(R.id.btnShutter, ConstraintSet.TOP, ConstraintSet.PARENT_ID, ConstraintSet.TOP)
-            shutterSet.connect(R.id.btnShutter, ConstraintSet.BOTTOM, ConstraintSet.PARENT_ID, ConstraintSet.BOTTOM)
-
-            shutterSet.constrainWidth(R.id.magicShutterRing, dp(100))
-            shutterSet.constrainHeight(R.id.magicShutterRing, dp(100))
-            shutterSet.connect(R.id.magicShutterRing, ConstraintSet.START, R.id.btnShutter, ConstraintSet.START)
-            shutterSet.connect(R.id.magicShutterRing, ConstraintSet.END, R.id.btnShutter, ConstraintSet.END)
-            shutterSet.connect(R.id.magicShutterRing, ConstraintSet.TOP, R.id.btnShutter, ConstraintSet.TOP)
-            shutterSet.connect(R.id.magicShutterRing, ConstraintSet.BOTTOM, R.id.btnShutter, ConstraintSet.BOTTOM)
-
-            shutterSet.constrainWidth(R.id.quickVideoLockPill, dp(52))
-            shutterSet.constrainHeight(R.id.quickVideoLockPill, dp(52))
-            shutterSet.connect(R.id.quickVideoLockPill, ConstraintSet.END, R.id.btnShutter, ConstraintSet.START, dp(28))
-            shutterSet.connect(R.id.quickVideoLockPill, ConstraintSet.TOP, R.id.btnShutter, ConstraintSet.TOP)
-            shutterSet.connect(R.id.quickVideoLockPill, ConstraintSet.BOTTOM, R.id.btnShutter, ConstraintSet.BOTTOM)
-
-            // Interno a destra: Zoom+ squircle 50x50dp centrato perfettamente tra Otturatore e Cambio Fotocamera (gemello di Condividi)
-            shutterSet.constrainWidth(R.id.btnOneHandZoom, dp(50))
-            shutterSet.constrainHeight(R.id.btnOneHandZoom, dp(50))
-            shutterSet.connect(R.id.btnOneHandZoom, ConstraintSet.START, R.id.btnShutter, ConstraintSet.END, dp(4))
-            shutterSet.connect(R.id.btnOneHandZoom, ConstraintSet.END, R.id.btnSwitchCamera, ConstraintSet.START, dp(4))
-            shutterSet.connect(R.id.btnOneHandZoom, ConstraintSet.TOP, ConstraintSet.PARENT_ID, ConstraintSet.TOP)
-            shutterSet.connect(R.id.btnOneHandZoom, ConstraintSet.BOTTOM, ConstraintSet.PARENT_ID, ConstraintSet.BOTTOM)
-
-            // Esterno a destra: Cambio Fotocamera squircle grande (62x62dp, r=18dp)
-            shutterSet.constrainWidth(R.id.btnSwitchCamera, dp(62))
-            shutterSet.constrainHeight(R.id.btnSwitchCamera, dp(62))
-            shutterSet.connect(R.id.btnSwitchCamera, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END, dp(12))
-            shutterSet.connect(R.id.btnSwitchCamera, ConstraintSet.TOP, ConstraintSet.PARENT_ID, ConstraintSet.TOP)
-            shutterSet.connect(R.id.btnSwitchCamera, ConstraintSet.BOTTOM, ConstraintSet.PARENT_ID, ConstraintSet.BOTTOM)
-
-            binding.bottomDockSlot.layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(88) + insetBottomPx + dp(10)
-            )
-            binding.primaryControlsTray.apply {
-                animate().cancel()
-                alpha = if (isStylesPanelVisible) 0f else 1f
-                scaleX = 1f
-                scaleY = 1f
-                translationY = 0f
-                visibility = if (isStylesPanelVisible) View.INVISIBLE else View.VISIBLE
-            }
-            // Selettore minimal Foto | Video con soli simboli stile Google Camera (132x44dp)
-            binding.primaryModeSwitch.orientation = LinearLayout.HORIZONTAL
-            ensureChildOrder(
-                binding.primaryModeSwitch,
-                listOf(binding.btnPrimaryPhoto, binding.btnPrimaryVideo)
-            )
-            binding.primaryModeSwitch.layoutParams = LinearLayout.LayoutParams(
-                dp(132), dp(44)
-            ).apply {
-                gravity = android.view.Gravity.CENTER_HORIZONTAL
-                marginStart = 0
-                topMargin = dp(6)
-            }
-            binding.btnPrimaryPhoto.layoutParams = LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.MATCH_PARENT, 1f
-            )
-            binding.btnPrimaryVideo.layoutParams = LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.MATCH_PARENT, 1f
-            )
-            binding.tvStatus.visibility = View.VISIBLE
-        }
-        shutterSet.setVisibility(R.id.btnMagicCapture, View.GONE)
-        shutterSet.setVisibility(
-            R.id.quickVideoLockPill,
-            if (isQuickVideoRecording && !isQuickVideoLocked) View.VISIBLE else View.GONE
-        )
-        shutterSet.setVisibility(R.id.magicShutterRing, View.GONE)
-        shutterSet.applyTo(binding.shutterRow)
-        binding.btnMagicCapture.visibility = View.GONE
-        if (!isQuickVideoRecording || isQuickVideoLocked) {
-            binding.quickVideoLockPill.visibility = View.GONE
-        }
-        updateOneHandZoomVisibility()
-
-        // 4. Capsula lenti zoom (orizzontale in verticale, verticale sul bordo destro in orizzontale)
-        configureLensCapsuleOrientation(landscape)
-        if (!fromRotation) {
-            lensNumbersRotationAnimator?.cancel()
-            setLensNumbersRotationImmediate(0f)
-        }
-
-        // 5. Adatta barra verticale zoom live + mirino PiP (in orizzontale li sposta a sinistra della capsula zoom verticale)
-        val trackLp = binding.verticalZoomTrack.layoutParams as FrameLayout.LayoutParams
-        trackLp.height = if (landscape) dp(154) else dp(188)
-        trackLp.bottomMargin = if (landscape) dp(24) else dp(56)
-        trackLp.marginEnd = if (landscape) dp(72) else dp(12)
-        binding.verticalZoomTrack.layoutParams = trackLp
-        applyZoomMinimapSize(animate = false)
-
-        binding.btnOneHandZoom.forceLayout()
-        binding.btnPrimaryPhoto.forceLayout()
-        binding.btnPrimaryVideo.forceLayout()
-        binding.primaryModeSwitch.forceLayout()
-        binding.modeBarHost.forceLayout()
-
-        applySafeInsetsPadding(landscape)
-        updateViewfinderDimensions()
-        binding.rootLayout.requestLayout()
-        centerActiveModePill(immediate = fromRotation)
-
-        if (animate && fromRotation) {
-            runSynchronizedRotationChoreography(toLandscape = landscape, rotationDeltaDeg = rotationDeltaDeg)
-        }
-    }
-
-    private fun showViewfinderCornerMask() {
-        binding.gridOverlay.cornerMaskRadiusPx = dp(22).toFloat()
-        binding.gridOverlay.invalidate()
-    }
-
-    private fun hideViewfinderCornerMask() {
-        // La maschera 22dp in GridOverlayView resta sempre attiva a costo zero per impedire angoli squadrati
-        binding.viewfinderCornerMask.visibility = View.GONE
-    }
-
-    private fun ensureViewfinderRoundedCorners() {
-        val radiusPx = dp(22).toFloat()
-        val roundedProvider = object : android.view.ViewOutlineProvider() {
-            override fun getOutline(view: View, outline: android.graphics.Outline) {
-                if (view.width > 0 && view.height > 0) {
-                    outline.setRoundRect(0, 0, view.width, view.height, radiusPx)
-                }
-            }
-        }
-        binding.viewfinderCard.radius = radiusPx
-        binding.viewfinderCard.clipToOutline = true
-        binding.viewfinderCard.outlineProvider = roundedProvider
-        binding.viewfinderCard.invalidateOutline()
-
-        binding.viewfinderContent.clipToOutline = true
-        binding.viewfinderContent.outlineProvider = roundedProvider
-        binding.viewfinderContent.invalidateOutline()
-
-        binding.ivTransitionSnapshot.clipToOutline = true
-        binding.ivTransitionSnapshot.outlineProvider = roundedProvider
-        binding.ivTransitionSnapshot.invalidateOutline()
-
-        binding.gridOverlay.cornerMaskRadiusPx = radiusPx
-    }
-
-    private fun isWide16x9ViewfinderActive(): Boolean {
-        val isVideoPipeline = isVideoMode || isMagicCaptureMode
-        return isVideoPipeline || photoAspectRatio == PhotoAspectRatio.RATIO_16_9
-    }
-
-    private fun getPortraitWideBottomMarginPx(): Int {
-        val measured = binding.bottomDockSlot.height
-        val fallback = dp(88) + insetBottomPx + dp(10)
-        return (if (measured > 0) measured else fallback) + dp(2)
-    }
-
-    private fun getLandscapeWideEndMarginPx(): Int {
-        val measured = binding.bottomDockSlot.width
-        val fallback = dp(50) + insetRightPx + dp(8)
-        return (if (measured > 0) measured else fallback) + dp(2)
-    }
-
-    private fun updateWideControlsBackdrop(isWide: Boolean) {
-        if (isWide) {
-            if (isLandscapeUi) {
-                binding.modeBarHost.setBackgroundResource(R.drawable.bg_wide_modebar_scrim_landscape)
-                binding.shutterRow.setBackgroundResource(R.drawable.bg_wide_shutter_scrim_landscape)
-            } else {
-                binding.modeBarHost.setBackgroundResource(R.drawable.bg_wide_modebar_scrim_portrait)
-                binding.shutterRow.setBackgroundResource(R.drawable.bg_wide_shutter_scrim_portrait)
-            }
-        } else {
-            binding.modeBarHost.background = null
-            binding.shutterRow.background = null
-        }
-    }
-
-    private fun updateViewfinderDimensions(animate: Boolean = false) {
-        ensureViewfinderRoundedCorners()
-        val isWide = isWide16x9ViewfinderActive()
-        updateWideControlsBackdrop(isWide)
-
-        val stageLp = binding.previewStage.layoutParams as? ConstraintLayout.LayoutParams
-        val cardLp = binding.viewfinderCard.layoutParams as ConstraintLayout.LayoutParams
-
-        // Foto 4:3 -> 3:4 completo in verticale / 4:3 completo in orizzontale sopra/accanto a modeBarHost;
-        // Video 16:9 e Foto 16:9 -> taglio unico esteso dietro modeBarHost + shutterRow con angoli arrotondati 22dp!
-        val nextRatio = when {
-            !isWide -> if (isLandscapeUi) "4:3" else "3:4"
-            isLandscapeUi -> "16:9"
-            else -> null
-        }
-
-        val targetStageBottom = if (!isLandscapeUi && isWide) ConstraintLayout.LayoutParams.PARENT_ID else ConstraintLayout.LayoutParams.UNSET
-        val targetStageBottomToTop = if (!isLandscapeUi && !isWide) R.id.modeBarHost else ConstraintLayout.LayoutParams.UNSET
-        val targetStageBottomMargin = if (!isLandscapeUi && isWide) getPortraitWideBottomMarginPx() else 0
-
-        val targetStageEnd = if (isLandscapeUi && isWide) ConstraintLayout.LayoutParams.PARENT_ID else ConstraintLayout.LayoutParams.UNSET
-        val targetStageEndToStart = if (isLandscapeUi && !isWide) R.id.modeBarHost else ConstraintLayout.LayoutParams.UNSET
-        val targetStageEndMargin = if (isLandscapeUi && isWide) getLandscapeWideEndMarginPx() else 0
-
-        val stageNeedsChange = stageLp != null && (
-            if (isLandscapeUi) {
-                stageLp.endToEnd != targetStageEnd ||
-                    stageLp.endToStart != targetStageEndToStart ||
-                    stageLp.marginEnd != targetStageEndMargin
-            } else {
-                stageLp.bottomToBottom != targetStageBottom ||
-                    stageLp.bottomToTop != targetStageBottomToTop ||
-                    stageLp.bottomMargin != targetStageBottomMargin
-            }
-        )
-        val cardNeedsChange = cardLp.dimensionRatio != nextRatio
-
-        if (animate && (stageNeedsChange || cardNeedsChange)) {
-            val frame = ChangeBounds().apply {
-                addTarget(binding.previewStage)
-                addTarget(binding.viewfinderCard)
-                addTarget(binding.viewfinderContent)
-                addTarget(binding.ivTransitionSnapshot)
-                addTarget(binding.gridOverlay)
-            }
-            val picture = ChangeImageTransform().apply { addTarget(binding.ivTransitionSnapshot) }
-            val growing = TransitionSet().apply {
-                ordering = TransitionSet.ORDERING_TOGETHER
-                addTransition(frame)
-                addTransition(picture)
-                duration = 250L
-                interpolator = iosInterpolator
-            }
-            TransitionManager.beginDelayedTransition(binding.rootLayout, growing)
-        }
-
-        if (stageNeedsChange && stageLp != null) {
-            if (isLandscapeUi) {
-                stageLp.endToEnd = targetStageEnd
-                stageLp.endToStart = targetStageEndToStart
-                stageLp.marginEnd = targetStageEndMargin
-                stageLp.bottomToBottom = ConstraintLayout.LayoutParams.PARENT_ID
-                stageLp.bottomToTop = ConstraintLayout.LayoutParams.UNSET
-                stageLp.bottomMargin = 0
-            } else {
-                stageLp.bottomToBottom = targetStageBottom
-                stageLp.bottomToTop = targetStageBottomToTop
-                stageLp.bottomMargin = targetStageBottomMargin
-                stageLp.endToEnd = ConstraintLayout.LayoutParams.PARENT_ID
-                stageLp.endToStart = ConstraintLayout.LayoutParams.UNSET
-                stageLp.marginEnd = 0
-            }
-            binding.previewStage.layoutParams = stageLp
-        }
-
-        if (cardNeedsChange) {
-            cardLp.dimensionRatio = nextRatio
-            binding.viewfinderCard.layoutParams = cardLp
-            binding.viewfinderCard.requestLayout()
-        }
-
-        binding.viewfinderCard.post { ensureViewfinderRoundedCorners() }
     }
 
     override fun onStart() {
@@ -2923,18 +1223,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             onCameraPermissionGranted()
         }
         orientationListener?.enable()
-        val liveLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        if (liveLandscape != isLandscapeUi) {
-            val prevRatio = photoAspectRatio
-            isLandscapeUi = liveLandscape
-            photoAspectRatio = getActiveOrientationPhotoAspectRatio()
-            applyOrientationLayout(isLandscapeUi, animate = false)
-            updateSettingsPanelUi()
-            if (!isVideoMode && photoAspectRatio != prevRatio && cameraProvider != null) {
-                bindCameraUseCases(animateTransition = false)
-                needsRebindOnResume = false
-            }
-        }
+        dressScreen()
         if (cameraProvider != null && (needsRebindOnResume || viewfinderWasTaken())) {
             bindCameraUseCases(animateTransition = false)
         } else {
@@ -2944,11 +1233,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
         cameraWasStopped = false
         needsRebindOnResume = false
-        if (currentLensTextRotationDeg != 0f && lensNumbersRotationAnimator?.isRunning != true) {
-            setLensNumbersRotationImmediate(0f)
-        }
         registerOrientationSensor(highRate = isZoomMinimapVisible)
         verifyOrRefreshLastSavedMedia()
+        syncStage(animate = false)
+        refreshScreen()
     }
 
     /**
@@ -3026,7 +1314,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         if (isDualStreamZoomActive || dualStreamController?.isOpening == true || directCaptureRunning) return false
         val preview = activePreview ?: return true
         val shutterMissing = when {
-            isVideoMode || isMagicCaptureMode -> videoCapture == null
+            isVideoMode -> videoCapture == null
             else -> imageCapture == null
         }
         return shutterMissing || !provider.isBound(preview)
@@ -3037,10 +1325,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         keepLensMemory()
         savePreferences()
         cancelCountdown()
-        lensNumbersRotationAnimator?.cancel()
-        lensNumbersRotationAnimator = null
-        lensPillIndicatorAnimator?.cancel()
-        lensPillIndicatorAnimator = null
         cancelActiveZoomTransition(resetPreviewScale = true)
         mainHandler.removeCallbacks(zoomSyncWatchdogRunnable)
         mainHandler.removeCallbacks(zoomProbe)
@@ -3050,13 +1334,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             isCapturing = false
             needsRebindOnResume = true
         }
-        mainHandler.removeCallbacks(lensHoldActivateRunnable)
         mainHandler.removeCallbacks(normalScreenRunnable)
         setPreviewRate(fast = false)
         mainHandler.removeCallbacks(quickVideoLongPressRunnable)
         mainHandler.removeCallbacks(hideQuickLockAfterLockRunnable)
-        mainHandler.removeCallbacks(quickTimerBlinkRunnable)
-        binding.quickVideoTimerPill.visibility = View.GONE
         quickHoldFingerDown = false
         quickHoldTriggered = false
         isQuickVideoRecording = false
@@ -3064,25 +1345,21 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         pendingStartQuickVideoAfterBind = false
         quickVideoPendingStopOnStart = false
         isQuickVideoRebindSession = false
-        hideQuickVideoLockPill(animate = false)
-        restoreQuickVideoUiChrome()
+        binding.zoomBar.dragging = false
+        isOneHandZoomDragging = false
+        glassHeld = false
+        setQuickShareDockVisible(false)
+        hideFocus()
         // Uscendo a metà di un cambio di modalità la fotocamera è ancora quella di prima: la si riapre al rientro
         if (pendingRebindRunnable != null) needsRebindOnResume = true
         pendingRebindRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingRebindRunnable = null
-        pendingCenterModePillRunnable?.let { mainHandler.removeCallbacks(it) }
-        pendingCenterModePillRunnable = null
         mainHandler.removeCallbacks(revealRunnable)
         waitingForReveal = false
-        activeTransitionStyle = CameraTransitionStyle.NONE
         binding.ivTransitionSnapshot.animate().cancel()
         clearTransitionSnapshot()
         binding.transitionBackdrop.animate().cancel()
         binding.transitionBackdrop.visibility = View.GONE
-        hideViewfinderCornerMask()
-        isLensHoldSliderActive = false
-        activeLensTouchView = null
-        cancelLensCapsuleMorphImmediate()
         stopSmoothZoomLoop()
         clearZoomSeamOverlayImmediate()
         mainHandler.removeCallbacks(teleAutoRefocusRunnable)
@@ -3092,8 +1369,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         stopMinimapLiveFeed()
         exitDualStreamZoomImmediate(rebindCameraX = false)
         isTransientAwbLockActive = false
-        mainHandler.removeCallbacks(magicAnalyzeRunnable)
-        binding.magicShutterRing.isRecordingAnimation = false
         resetZoomStabilizationLock(animate = false)
         if (activeRecording != null) {
             activeRecording?.stop()
@@ -3107,7 +1382,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     override fun onDestroy() {
         (getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager)?.unregisterDisplayListener(displayFlipListener)
-        resetAddMeSession(showFeedback = false)
         clearZoomMapReference()
         exitDualStreamZoomImmediate(rebindCameraX = false)
         try {
@@ -3175,28 +1449,35 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun triggerPrimaryShutter() {
+        val shutter = binding.btnShutter
         if (isQuickVideoRecording) {
-            haptics.confirm(binding.btnShutter)
-            pulseTapAnimation(binding.btnShutter)
+            haptics.confirm(shutter)
             stopQuickVideoRecording()
+            return
+        }
+        // Un secondo tocco durante il conto alla rovescia lo annulla
+        if (activeCountdown != null) {
+            haptics.tick(shutter)
+            cancelCountdown()
             return
         }
         finishPendingRebind()
         if (zoomAnimator?.isRunning == true || isSmoothZoomLoopRunning) {
             flushSmoothZoomForCapture()
         }
-        val shutterView = binding.btnShutter
-        pulseTapAnimation(shutterView)
-        setQuickShareDockVisible(false)
-        setZoomWheelVisible(false)
+        closeSocial()
         setSettingsPanelVisible(false)
-        setStylesPanelVisible(false)
-        setMagicPanelVisible(false)
-        if (isMagicCaptureMode || isVideoMode) {
-            haptics.confirm(shutterView)
+        if (isVideoMode) {
+            haptics.confirm(shutter)
+            if (activeRecording == null) {
+                setStylesPanelVisible(false)
+                setManualVisible(false)
+                hideFocus()
+            }
             toggleVideoRecording()
+            refreshScreen()
         } else {
-            haptics.shutter(shutterView)
+            haptics.shutter(shutter)
             // Un secondo tocco mentre si raccolgono gli scatti extra vince: ci si tiene quelli già presi
             activeBurst?.let { if (it.canInterrupt) it.cancel() }
             if (isCapturing) return
@@ -3222,7 +1503,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val nextZoom = (baseZ * factor).coerceIn(minAllowed, maxAllowed)
         if (abs(nextZoom - baseZ) < 0.005f) return
         setSmoothZoomTarget(nextZoom, isScrubbing = false)
-        showZoomBadge(nextZoom, forceDuringRecording = true)
         haptics.tick(binding.previewView)
         if (continuousAutoFocusEnabled && manualFocusDist == null && !isAfAeLocked) {
             scheduleAutoRefocus(280L)
@@ -3240,10 +1520,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     // Livella elettronica + tracciamento 3D giroscopico per Mirino Zoom PiP >= 15x
     override fun onSensorChanged(event: SensorEvent) {
-        val addMeAlignActive = !isVideoMode && currentPhotoMode == PhotoMode.ADD_ME && addMeStep == 2
         val follower = zoomFollower?.takeIf { it.keepsWide }
         val trackZoomMap = !isFrontCamera && (isZoomMinimapVisible || desiredZoomRatio >= 3.5f || follower != null)
-        if (!gridMode.showLevel && !addMeAlignActive && !trackZoomMap) return
+        if (!gridMode.showLevel && !trackZoomMap) return
 
         val gx: Float
         val gy: Float
@@ -3298,17 +1577,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     val deltaVertRad = atan2(dotUp.toDouble(), dotLook.toDouble()).toFloat()
 
                     // FOV ottico reale 24mm-eq (distingue 16:9 Video/Foto da 4:3 Foto per scorrimento PiP 1:1)
-                    val isWide16x9 = isVideoMode || isMagicCaptureMode || photoAspectRatio == PhotoAspectRatio.RATIO_16_9
-                    val baseFovHRad = when {
-                        isLandscapeUi -> 1.18f
-                        isWide16x9 -> 0.70f
-                        else -> 0.92f
-                    }
-                    val baseFovVRad = when {
-                        !isLandscapeUi -> 1.18f
-                        isWide16x9 -> 0.70f
-                        else -> 0.92f
-                    }
+                    val isWide16x9 = isVideoMode || photoAspectRatio == PhotoAspectRatio.RATIO_16_9
+                    val baseFovHRad = if (isWide16x9) 0.70f else 0.92f
+                    val baseFovVRad = 1.18f
                     val minimapFovZoom = binding.zoomMinimapView.displayFovZoom.coerceAtLeast(1.0f)
                     val refFovH = (baseFovHRad / minimapFovZoom).coerceAtLeast(0.03f)
                     val refFovV = (baseFovVRad / minimapFovZoom).coerceAtLeast(0.03f)
@@ -3386,7 +1657,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             else -> return
         }
 
-        if (!gridMode.showLevel && !addMeAlignActive) return
+        if (!gridMode.showLevel) return
 
         // Rimappa il vettore di gravità rispetto alla rotazione reale dello schermo
         val sx: Float
@@ -3410,49 +1681,20 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             }
         }
 
-        val rawRoll = -Math.toDegrees(atan2(sx.toDouble(), sy.toDouble())).toFloat()
-        smoothedRollDeg = smoothedRollDeg * 0.82f + rawRoll * 0.18f
-        if (gridMode.showLevel) {
-            binding.gridOverlay.rollAngleDegrees = smoothedRollDeg
-            val aligned = abs(smoothedRollDeg) <= 1.5f
-            if (aligned && !wasLevelAligned) {
-                haptics.tick()
-            }
-            wasLevelAligned = aligned
-        }
-        if (addMeAlignActive) {
-            val delta = smoothedRollDeg - addMeFirstShotRollDeg
-            val addMeAligned = abs(delta) <= 2.2f
-            binding.addMeOverlay.rollDeltaDegrees = delta
-            binding.addMeOverlay.isAlignedWithFirstShot = addMeAligned
-            if (addMeAligned && !wasAddMeRollAligned) {
-                haptics.tick()
-            }
-            wasAddMeRollAligned = addMeAligned
-        }
+        // Si addolcisce la direzione, non l'angolo: così non c'è salto passando dal dritto al capovolto
+        levelX += (sx - levelX) * 0.18f
+        levelY += (sy - levelY) * 0.18f
+        val strength = sqrt(levelX * levelX + levelY * levelY)
+        val whole = if (event.sensor.type == Sensor.TYPE_ACCELEROMETER) 9.81f else 1f
+        // Con il telefono rivolto in basso o in alto non c'è un orizzonte
+        val roll = if (strength < whole * 0.35f) Float.NaN else -Math.toDegrees(atan2(levelX.toDouble(), levelY.toDouble())).toFloat()
+        binding.gridOverlay.rollAngleDegrees = roll
+        val aligned = binding.gridOverlay.isLevel
+        if (aligned && !wasLevelAligned) haptics.tick()
+        wasLevelAligned = aligned
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
-
-    private fun animateLayoutChange(durationMs: Long = 320L) {
-        TransitionManager.endTransitions(binding.rootLayout)
-        val transition = AutoTransition().apply {
-            duration = durationMs
-            interpolator = iosInterpolator
-            // Il mirino resta fuori: la sua copertura sfumata compariva in ritardo, con un quarto di secondo di nero
-            excludeTarget(binding.previewStage, true)
-            excludeChildren(binding.previewStage, true)
-            // Esclude sempre la capsula lenti e i controlli sovrapposti al mirino (Sfocato/Notte/Aggiungimi):
-            // evita che ChangeBounds/Fade desincronizzi la pillola bianca o renda semi-trasparente la barra Sfocato!
-            excludeTarget(binding.zoomControlContainer, true)
-            excludeChildren(binding.zoomControlContainer, true)
-            excludeTarget(binding.lensCapsule, true)
-            excludeChildren(binding.lensCapsule, true)
-            excludeTarget(binding.portraitBokehControls, true)
-            excludeChildren(binding.portraitBokehControls, true)
-        }
-        TransitionManager.beginDelayedTransition(binding.rootLayout, transition)
-    }
 
     // Pressione morbida stile iPhone: compressione fluida (60ms) + ritorno elastico a molla (280ms)
     private fun pulseTapAnimation(view: View) {
@@ -3509,7 +1751,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     }
                 }, ContextCompat.getMainExecutor(this))
             } catch (e: Exception) {
-                showStatus("Errore avvio fotocamera: ${e.message}")
+                notice("La fotocamera non si avvia: ${e.message}", 6_000L)
             }
         }, ContextCompat.getMainExecutor(this))
     }
@@ -3924,11 +2166,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun isRearPortraitMode(): Boolean {
-        return !isFrontCamera && !isVideoMode && !isMagicCaptureMode && currentPhotoMode == PhotoMode.PORTRAIT
+        return !isFrontCamera && !isVideoMode && currentPhotoMode == PhotoMode.PORTRAIT
     }
 
     private fun isRearMacroMode(): Boolean {
-        return !isFrontCamera && !isVideoMode && !isMagicCaptureMode && currentPhotoMode == PhotoMode.MACRO
+        return !isFrontCamera && !isVideoMode && currentPhotoMode == PhotoMode.MACRO
     }
 
     private fun isRearUwMacroMode(): Boolean {
@@ -3939,7 +2181,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun getEffectiveMaxContinuousZoom(): Float {
-        if (isVideoMode && !isMagicCaptureMode) {
+        if (isVideoMode) {
             return maxHardwareZoomRatio.coerceIn(2.0f, 20.0f)
         }
         if (isRearPortraitMode()) {
@@ -4108,15 +2350,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun hasManualPhotoProOverrides(): Boolean {
-        return isProPanelVisible ||
-            manualIso != null ||
+        return manualIso != null ||
             manualShutterNs != null ||
             manualFocusDist != null ||
             wbModeIndex != 0
     }
 
     private fun resolveExtensionForCurrentPhotoMode(): Int {
-        if (isVideoMode || isMagicCaptureMode || isQuickVideoRebindSession) return ExtensionMode.NONE
+        if (isVideoMode || isQuickVideoRebindSession) return ExtensionMode.NONE
         val ext = extensionsManager ?: return ExtensionMode.NONE
         val base = getBaseCameraSelector()
         // Quando si forza un singolo sensore fisico standalone, lasciamo il controllo diretto a CameraX+Camera2
@@ -4224,18 +2465,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         if (isVideoGlEffectActive || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) null
         else lastAppliedRenderMatrixValues?.let { ColorMatrixColorFilter(it) }
 
-    private fun clearSnapshotBlurEffect() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            binding.ivTransitionSnapshot.setRenderEffect(null)
-        }
-    }
-
     /**
      * Copre il mirino mentre la fotocamera si riapre. Si parte sempre dall'ultima immagine, identica a quella che si vede,
-     * che si sfoca da sola: cambiando modalità sul posto, passando da una fotocamera all'altra mentre il quadro gira su sé
-     * stesso. A scoprirlo ci pensa [revealRunnable], quando la nuova immagine è davvero sullo schermo.
+     * che si sfoca da sola: uguale cambiando modalità, formato o fotocamera. A scoprirlo ci pensa [revealRunnable], quando
+     * la nuova immagine è davvero sullo schermo.
      */
-    private fun startCameraTransition(style: CameraTransitionStyle = CameraTransitionStyle.MODE_CHANGE) {
+    private fun startCameraTransition() {
         if (zoomAnimator?.isRunning == true || isSmoothZoomLoopRunning) {
             // A metà di uno zoom: nella nuova modalità si arriva dove si stava andando, non dove lo si è interrotto
             val goal = zoomGoal()
@@ -4252,20 +2487,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             val live = captureFastPreviewSnapshot() ?: return
             val frosted = createFrostedSnapshot(live)
             snap.animate().cancel()
-            clearSnapshotBlurEffect()
             snap.colorFilter = shownColorFilter()
-            if (style == CameraTransitionStyle.ROTATION_MORPH) {
-                live.recycle()
-                snap.setImageBitmap(frosted)
-            } else {
-                val blurring = TransitionDrawable(arrayOf(BitmapDrawable(resources, live), BitmapDrawable(resources, frosted)))
-                snap.setImageDrawable(blurring)
-                blurring.startTransition(MODE_FADE_MS.toInt())
-            }
+            val blurring = TransitionDrawable(arrayOf(BitmapDrawable(resources, live), BitmapDrawable(resources, frosted)))
+            snap.setImageDrawable(blurring)
+            blurring.startTransition(MODE_FADE_MS.toInt())
             snap.alpha = 1f
-            snap.rotation = 0f
-            snap.rotationY = 0f
-            snap.translationX = 0f
             // Oltre lo zoom massimo il mirino classico ingrandisce la vista: la copertura parte da lì
             coverScale = binding.previewView.scaleX.coerceAtLeast(1f)
             snap.scaleX = coverScale
@@ -4274,83 +2500,24 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             snap.animate().cancel()
         }
         backdrop.animate().cancel()
-        ensureViewfinderRoundedCorners()
-        showViewfinderCornerMask()
-        snap.cameraDistance = 10000f * resources.displayMetrics.density
         snap.visibility = View.VISIBLE
 
         waitingForReveal = true
-        activeTransitionStyle = style
         transitionStartedMs = SystemClock.elapsedRealtime()
-
-        when (style) {
-            CameraTransitionStyle.FLIP_TO_FRONT, CameraTransitionStyle.FLIP_TO_REAR -> {
-                val goingFront = (style == CameraTransitionStyle.FLIP_TO_FRONT)
-                val outAngle = if (goingFront) 86f else -86f
-                val inStartAngle = -outAngle
-                transitionMinReadyMs = transitionStartedMs + 410L
-                snap.alpha = 1f
-                backdrop.alpha = 1f
-                backdrop.visibility = View.VISIBLE
-
-                snap.animate()
-                    .rotationY(outAngle)
-                    .scaleX(0.90f * coverScale)
-                    .scaleY(0.90f * coverScale)
-                    .alpha(0.76f)
-                    .setDuration(170L)
-                    .setInterpolator(gcamFlipOutInterpolator)
-                    .withEndAction {
-                        if (activeTransitionStyle != style) return@withEndAction
-                        coverScale = 1f
-                        snap.rotationY = inStartAngle
-                        snap.scaleX = -0.90f
-                        snap.scaleY = 0.90f
-                        snap.animate()
-                            .rotationY(0f)
-                            .scaleX(-1.0f)
-                            .scaleY(1.0f)
-                            .alpha(1f)
-                            .setDuration(240L)
-                            .setInterpolator(iosInterpolator)
-                            .start()
-                    }
-                    .start()
+        transitionMinReadyMs = transitionStartedMs + MODE_FADE_MS
+        snap.animate()
+            .alpha(1f)
+            .scaleX(1.03f * coverScale)
+            .scaleY(1.03f * coverScale)
+            .setDuration(MODE_FADE_MS)
+            .setInterpolator(smoothZoomInterpolator)
+            .withEndAction {
+                if (waitingForReveal) {
+                    backdrop.alpha = 1f
+                    backdrop.visibility = View.VISIBLE
+                }
             }
-
-            CameraTransitionStyle.ROTATION_MORPH -> {
-                transitionMinReadyMs = transitionStartedMs + 310L
-                snap.alpha = 1f
-                backdrop.alpha = 1f
-                backdrop.visibility = View.VISIBLE
-                snap.scaleX = 1.018f
-                snap.scaleY = 1.018f
-                snap.animate()
-                    .scaleX(1.0f)
-                    .scaleY(1.0f)
-                    .setDuration(420L)
-                    .setInterpolator(iosRotationInterpolator)
-                    .start()
-            }
-
-            else -> {
-                transitionMinReadyMs = transitionStartedMs + MODE_FADE_MS
-                snap.animate()
-                    .alpha(1f)
-                    .rotationY(0f)
-                    .scaleX(if (snap.scaleX < 0f) -1.03f else 1.03f * coverScale)
-                    .scaleY(1.03f * coverScale)
-                    .setDuration(MODE_FADE_MS)
-                    .setInterpolator(smoothZoomInterpolator)
-                    .withEndAction {
-                        if (waitingForReveal && activeTransitionStyle == style) {
-                            backdrop.alpha = 1f
-                            backdrop.visibility = View.VISIBLE
-                        }
-                    }
-                    .start()
-            }
-        }
+            .start()
         mainHandler.post(revealRunnable)
     }
 
@@ -4390,47 +2557,34 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun fadeOutTransitionSnapshot() {
-        val rotation = (activeTransitionStyle == CameraTransitionStyle.ROTATION_MORPH)
         waitingForReveal = false
-        activeTransitionStyle = CameraTransitionStyle.NONE
         mainHandler.removeCallbacks(revealRunnable)
-
-        ensureViewfinderRoundedCorners()
-        // Rimuove il backdrop nero sotto lo snapshot sfocato così il fade-out dissolve direttamente sul feed live
+        // Via il nero sotto la copertura sfocata, così si scioglie direttamente sull'immagine viva
         binding.transitionBackdrop.animate().cancel()
         binding.transitionBackdrop.visibility = View.GONE
 
         val snap = binding.ivTransitionSnapshot
-        if (snap.visibility != View.VISIBLE) {
-            hideViewfinderCornerMask()
-            return
-        }
+        if (snap.visibility != View.VISIBLE) return
         snap.animate().cancel()
         snap.animate()
             .alpha(0f)
-            .scaleX(if (snap.scaleX < 0f) -1.0f else coverScale)
+            .scaleX(coverScale)
             .scaleY(coverScale)
-            .rotationY(0f)
-            .setDuration(if (rotation) 420L else 260L)
-            .setInterpolator(if (rotation) iosRotationInterpolator else iosPressInInterpolator)
+            .setDuration(260L)
+            .setInterpolator(iosPressInInterpolator)
             .withEndAction { clearTransitionSnapshot() }
             .start()
     }
 
     private fun clearTransitionSnapshot() {
         val snap = binding.ivTransitionSnapshot
-        clearSnapshotBlurEffect()
         snap.colorFilter = null
         // Non GONE: deve restare impaginata, perché quando la cornice cambia misura cresca con lei dal punto giusto
         snap.visibility = View.INVISIBLE
         snap.scaleX = 1f
         snap.scaleY = 1f
-        snap.rotation = 0f
-        snap.rotationY = 0f
-        snap.translationX = 0f
         snap.alpha = 1f
         snap.setImageDrawable(null)
-        hideViewfinderCornerMask()
     }
 
     /**
@@ -4555,7 +2709,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             baseSelector
         }
 
-        updateViewfinderDimensions()
+        syncStage()
 
         // Video resta sempre fisso a 16:9; Foto segue lo switch nelle impostazioni (4:3 o 16:9)
         val photoAspectStrategy = if (photoAspectRatio == PhotoAspectRatio.RATIO_16_9) {
@@ -4563,7 +2717,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         } else {
             AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
         }
-        val isVideoPipeline = isVideoMode || isMagicCaptureMode || isQuickVideoRebindSession
+        val isVideoPipeline = isVideoMode || isQuickVideoRebindSession
         val aspectStrategy = if (isVideoPipeline) {
             AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
         } else {
@@ -4686,7 +2840,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val stabilizePreview = isVideoPipeline && !simpleSession && facts?.previewStabilization == true
         if (isVideoPipeline) {
             if (stabilizePreview) {
-                previewBuilder.setPreviewStabilizationEnabled(!isMagicCaptureMode || magicProStableEnabled)
+                previewBuilder.setPreviewStabilizationEnabled(true)
             }
             if ((isVideoMode || isQuickVideoRebindSession) && targetFpsRange != null) {
                 previewBuilder.setTargetFrameRate(targetFpsRange)
@@ -4726,102 +2880,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             releaseActiveVideoGlEffect()
 
             var usedVideoFpsFallback = false
-            magicImageCaptureAvailable = false
-            val boundCamera = if (isMagicCaptureMode) {
-                val magicQualitySelector = if (magicVideoBoostEnabled) {
-                    QualitySelector.fromOrderedList(
-                        listOf(Quality.UHD, Quality.FHD, Quality.HD),
-                        FallbackStrategy.lowerQualityOrHigherThan(Quality.UHD)
-                    )
-                } else {
-                    QualitySelector.fromOrderedList(
-                        listOf(Quality.FHD, Quality.UHD, Quality.HD),
-                        FallbackStrategy.lowerQualityOrHigherThan(Quality.FHD)
-                    )
-                }
-                val magicRecorderBuilder = Recorder.Builder()
-                    .setQualitySelector(magicQualitySelector)
-                if (maxMediaQualityEnabled) {
-                    magicRecorderBuilder.setTargetVideoEncodingBitRate(getTargetVideoBitrateBps(isMagic = true))
-                }
-                val magicRecorder = magicRecorderBuilder.build()
-                val useHdr10 = magicVideoBoostEnabled && videoLimits?.hlg10 == true
-                val magicVideoBuilder = VideoCapture.Builder(magicRecorder)
-                    .setVideoStabilizationEnabled(magicProStableEnabled && stabilizeVideo)
-                    .setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
-                    .setTargetRotation(currentTargetRotation)
-                    .setDynamicRange(if (useHdr10) DynamicRange.HLG_10_BIT else DynamicRange.SDR)
-                val magicVideoCap = magicVideoBuilder.build()
-
-                val magicStillSelector = ResolutionSelector.Builder()
-                    .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
-                    .setResolutionStrategy(
-                        ResolutionStrategy(
-                            Size(4032, 2268),
-                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
-                        )
-                    )
-                    .setAllowedResolutionMode(ResolutionSelector.PREFER_CAPTURE_RATE_OVER_HIGHER_RESOLUTION)
-                    .build()
-                val magicStillCap = ImageCapture.Builder()
-                    .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-                    .setJpegQuality(if (maxMediaQualityEnabled) 100 else 96)
-                    .setTargetRotation(currentTargetRotation)
-                    .setResolutionSelector(magicStillSelector)
-                    .setFlashMode(ImageCapture.FLASH_MODE_OFF)
-                    .build()
-
-                try {
-                    videoCapture = magicVideoCap
-                    imageCapture = magicStillCap
-                    activeVideoUsingHevc = useHdr10
-                    val bound = provider.bindToLifecycle(this, baseSelector, preview, magicVideoCap, magicStillCap)
-                    magicImageCaptureAvailable = true
-                    bound
-                } catch (_: Exception) {
-                    usedVideoFpsFallback = true
-                    provider.unbindAll()
-                    val fbPreviewBuilder = Preview.Builder()
-                        .setResolutionSelector(previewResolutionSelector)
-                        .setTargetRotation(getCurrentDisplayRotation())
-                    if (magicProStableEnabled && stabilizePreview) {
-                        fbPreviewBuilder.setPreviewStabilizationEnabled(true)
-                    }
-                    Camera2Interop.Extender(fbPreviewBuilder).setSessionCaptureCallback(liveTelemetryCallback)
-                    val fbPreview = fbPreviewBuilder.build().also {
-                        it.surfaceProvider = binding.previewView.surfaceProvider
-                    }
-                    activePreview = fbPreview
-                    val fbRecorder = Recorder.Builder()
-                        .setQualitySelector(magicQualitySelector)
-                        .build()
-                    val fbVideoCap = VideoCapture.Builder(fbRecorder)
-                        .setVideoStabilizationEnabled(magicProStableEnabled && stabilizeVideo)
-                        .setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
-                        .setTargetRotation(currentTargetRotation)
-                        .setDynamicRange(if (useHdr10) DynamicRange.HLG_10_BIT else DynamicRange.SDR)
-                        .build()
-                    videoCapture = fbVideoCap
-                    imageCapture = null
-                    magicImageCaptureAvailable = false
-                    try {
-                        activeVideoUsingHevc = useHdr10
-                        provider.bindToLifecycle(this, baseSelector, fbPreview, fbVideoCap)
-                    } catch (_: Exception) {
-                        provider.unbindAll()
-                        val sdrVideoCap = VideoCapture.Builder(
-                            Recorder.Builder().setQualitySelector(magicQualitySelector).build()
-                        )
-                            .setVideoStabilizationEnabled(magicProStableEnabled && stabilizeVideo)
-                            .setTargetRotation(currentTargetRotation)
-                            .setDynamicRange(DynamicRange.SDR)
-                            .build()
-                        videoCapture = sdrVideoCap
-                        activeVideoUsingHevc = false
-                        provider.bindToLifecycle(this, baseSelector, fbPreview, sdrVideoCap)
-                    }
-                }
-            } else if (isVideoMode) {
+            activeVideoHdr = ""
+            val boundCamera = if (isVideoMode) {
                 imageCapture = null
                 val effectiveVideoRes = when {
                     isFrontCamera && !activePixelLensProfile.frontSupports4kVideo -> VideoResolution.FHD_1080P
@@ -4843,57 +2903,39 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     )
                 }
 
-                val recorderBuilder = Recorder.Builder()
-                    .setQualitySelector(qualitySelector)
-                if (maxMediaQualityEnabled) {
-                    recorderBuilder.setTargetVideoEncodingBitRate(getTargetVideoBitrateBps(isMagic = false))
+                fun videoCase(range: DynamicRange): VideoCapture<Recorder> {
+                    val recorder = Recorder.Builder().setQualitySelector(qualitySelector)
+                        .setTargetVideoEncodingBitRate(getTargetVideoBitrateBps(tenBit = range != DynamicRange.SDR))
+                        .build()
+                    return VideoCapture.Builder(recorder)
+                        .setVideoStabilizationEnabled(stabilizeVideo)
+                        .setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
+                        .setTargetRotation(currentTargetRotation)
+                        .setDynamicRange(range)
+                        .also { b -> targetFpsRange?.let { b.setTargetFrameRate(it) } }
+                        .build()
                 }
-                val recorder = recorderBuilder.build()
-
-                val primaryVideoBuilder = VideoCapture.Builder(recorder)
-                    .setVideoStabilizationEnabled(stabilizeVideo)
-                    .setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
-                    .setTargetRotation(currentTargetRotation)
-                targetFpsRange?.let { primaryVideoBuilder.setTargetFrameRate(it) }
-
-                // L'H.265 dell'app è a 10 bit: se questa fotocamera non lo offre si resta in H.264, senza perdere gli fps
-                val useHevc = hevcVideoEnabled && videoLimits?.hlg10 == true && !simpleSession
-                if (useHevc) {
-                    primaryVideoBuilder.setDynamicRange(DynamicRange.HLG_10_BIT)
-                } else {
-                    primaryVideoBuilder.setDynamicRange(DynamicRange.SDR)
-                }
-                val primaryVideoCapture = primaryVideoBuilder.build()
+                // A 10 bit il nostro programma grafico non può lavorare: con uno stile acceso vince lo stile, senza HDR
+                val hdr = if (hevcVideoEnabled && !simpleSession && currentLook == Look.ORIGINAL) videoLimits?.hdr else null
 
                 try {
-                    videoCapture = primaryVideoCapture
-                    activeVideoUsingHevc = useHevc
-                    if (!useHevc && !simpleSession) {
-                        // Pipeline GPU Apple Color & Chroma-Clean condivisa tra Preview e VideoCapture (SDR)
-                        val glProcessor = AppleGradeSurfaceProcessor()
-                        syncVideoGlProcessorUniforms(glProcessor)
-                        val glEffect = AppleGradeVideoEffect(glProcessor, Consumer { })
-                        val group = UseCaseGroup.Builder()
-                            .addUseCase(preview)
-                            .addUseCase(primaryVideoCapture)
-                            .addEffect(glEffect)
-                            .build()
-                        try {
-                            val boundWithGl = provider.bindToLifecycle(this, baseSelector, group)
-                            activeVideoGlProcessor = glProcessor
-                            isVideoGlEffectActive = true
-                            isZoomSyncActive = zoomSyncEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
-                            boundWithGl
-                        } catch (_: Exception) {
-                            glProcessor.release()
-                            activeVideoGlProcessor = null
-                            isVideoGlEffectActive = false
-                            isZoomSyncActive = false
-                            provider.unbindAll()
-                            provider.bindToLifecycle(this, baseSelector, preview, primaryVideoCapture)
-                        }
-                    } else {
-                        provider.bindToLifecycle(this, baseSelector, preview, primaryVideoCapture)
+                    activeVideoUsingHevc = false
+                    val inHdr = if (hdr == null) null else try {
+                        val video = videoCase(hdr)
+                        val bound = provider.bindToLifecycle(this, baseSelector, preview, video)
+                        videoCapture = video
+                        activeVideoUsingHevc = true
+                        activeVideoHdr = CameraFacts.hdrName(hdr)
+                        bound
+                    } catch (e: Exception) {
+                        shotLog.event("video ${CameraFacts.hdrName(hdr)} rifiutato: ${e.message.orEmpty().take(80)}")
+                        provider.unbindAll()
+                        null
+                    }
+                    inHdr ?: videoCase(DynamicRange.SDR).let { video ->
+                        videoCapture = video
+                        if (simpleSession) provider.bindToLifecycle(this, baseSelector, preview, video)
+                        else bindGraded(provider, baseSelector, preview, video)
                     }
                 } catch (_: Exception) {
                     // Fallback sicuro se la lente non supporta quel frame rate fisso o H.265/HEVC 10-bit
@@ -4944,9 +2986,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 videoCapture = quickVideoCap
                 activeVideoUsingHevc = false
                 try {
-                    provider.bindToLifecycle(this, baseSelector, preview, quickVideoCap)
+                    // Come in Video: lo zoom col dito resta fluido e lo stile finisce anche nel filmato
+                    if (simpleSession) provider.bindToLifecycle(this, baseSelector, preview, quickVideoCap)
+                    else bindGraded(provider, baseSelector, preview, quickVideoCap)
                 } catch (_: Exception) {
                     provider.unbindAll()
+                    releaseActiveVideoGlEffect()
                     val fbPreviewBuilder = Preview.Builder()
                         .setResolutionSelector(previewResolutionSelector)
                         .setTargetRotation(getCurrentDisplayRotation())
@@ -5216,21 +3261,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 scheduleAutoRefocus(350L)
             }
             if (!alreadyCapturedTransition) {
-                updatePrimaryModeUi(animate = false)
+                refreshScreen()
             } else {
-                updateQualityButtonUi()
-                updateResolutionUi()
-                updateNightVideoControlsUi()
-                updatePortraitBokehControlsUi()
+                refreshScreen()
             }
-            syncZoomWheelConfig()
-            updatePhotoModeButtonsUi()
-            updateVideoSubModeButtonsUi()
-            updateLensButtonsUi()
-            updateResolutionUi()
-            updateSettingsPanelUi()
+            syncZoomBar()
+            refreshScreen()
             applyLiveStylePreview()
-            updateMagicCaptureUi()
+            refreshScreen()
             if (isQuickVideoRebindSession && pendingStartQuickVideoAfterBind) {
                 pendingStartQuickVideoAfterBind = false
                 if (quickHoldFingerDown || isQuickVideoLocked) {
@@ -5238,14 +3276,15 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 } else {
                     isQuickVideoRebindSession = false
                     isQuickVideoRecording = false
-                    hideQuickVideoLockPill(animate = false)
-                    restoreQuickVideoUiChrome()
+                    hideQuickVideoLockPill()
+                    syncStage()
+                    refreshNow()
                     bindCameraUseCases(animateTransition = false, alreadyCapturedTransition = true)
                     hideCrispWhenLive()
                     return
                 }
             } else {
-                showStatus(buildDefaultStatusText(usedVideoFpsFallback, isNightVideoActive, effectiveVideoFps))
+                showStatus(sessionSummary() + if (usedVideoFpsFallback) " (ripiego)" else "")
             }
         } catch (e: Exception) {
             fadeOutTransitionSnapshot()
@@ -5254,8 +3293,34 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 // Ultima possibilità prima di lasciare il mirino nero: la configurazione più semplice che c'è
                 bindSimpleSession()
             } else {
-                showStatus("Errore sensore: ${e.message}")
+                notice("Questa fotocamera non risponde: ${e.message}", 5_000L)
             }
+        }
+    }
+
+    /** Mirino e video passano insieme dal nostro programma grafico: zoom fluido, colori curati e stile, uguali nel filmato. */
+    private fun bindGraded(provider: ProcessCameraProvider, selector: CameraSelector, preview: Preview, video: VideoCapture<Recorder>): Camera {
+        val processor = AppleGradeSurfaceProcessor()
+        syncVideoGlProcessorUniforms(processor)
+        processor.setLook(currentLook, alsoViewfinder = false)
+        val group = UseCaseGroup.Builder()
+            .addUseCase(preview)
+            .addUseCase(video)
+            .addEffect(AppleGradeVideoEffect(processor, Consumer { }))
+            .build()
+        return try {
+            val bound = provider.bindToLifecycle(this, selector, group)
+            activeVideoGlProcessor = processor
+            isVideoGlEffectActive = true
+            isZoomSyncActive = zoomSyncEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+            bound
+        } catch (_: Exception) {
+            processor.release()
+            activeVideoGlProcessor = null
+            isVideoGlEffectActive = false
+            isZoomSyncActive = false
+            provider.unbindAll()
+            provider.bindToLifecycle(this, selector, preview, video)
         }
     }
 
@@ -5302,7 +3367,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     problem != null -> {
                         shotLog.event("mirino fermo: ${state?.type} errore ${state?.error?.code}")
                         showStatus(problem)
-                        showModeBanner(problem, durationMs = 4_000L)
+                        notice(problem, 4_000L)
                         mainHandler.postDelayed(this, 4_000L)
                     }
                     busy -> mainHandler.postDelayed(this, 1_000L)
@@ -5314,7 +3379,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     }
                     else -> {
                         shotLog.event("mirino senza immagini anche con la sessione semplice (${state?.type})")
-                        showStatus("La fotocamera non dà immagini • chiudi le altre app o riavvia il telefono")
+                        notice("La fotocamera non dà immagini: chiudi le altre app o riavvia il telefono", 6_000L)
                     }
                 }
             }
@@ -5448,7 +3513,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun watchNearLimit(result: TotalCaptureResult) {
         val distance = result.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: return
         val slot = result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)?.let { physicalIdToSlot[it] }
-        val atLimit = !isFrontCamera && !isVideoMode && !isMagicCaptureMode && currentPhotoMode == PhotoMode.STANDARD &&
+        val atLimit = !isFrontCamera && !isVideoMode && currentPhotoMode == PhotoMode.STANDARD &&
             desiredZoomRatio in 0.98f..2.6f && selectedRearSensor == RearSensorSlot.AUTO && manualFocusDist == null &&
             slot != RearSensorSlot.ULTRAWIDE && minFocusDistance > 2f && distance >= minFocusDistance * 0.97f
         val now = SystemClock.elapsedRealtime()
@@ -5461,8 +3526,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         lastMacroHintMs = now
         mainHandler.post {
             if (isCapturing || isFinishing || currentPhotoMode != PhotoMode.STANDARD || isVideoMode) return@post
-            macroHintUntilMs = SystemClock.elapsedRealtime() + 3_600L
-            showModeBanner("Troppo vicino per questa lente • tocca qui per la Macro", durationMs = 3_600L)
+            notice("Troppo vicino per questa lente: prova Macro", 3_000L)
         }
     }
 
@@ -5519,7 +3583,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             // In Foto i limiti del video servono solo al pannello Impostazioni: si leggono senza fermare il mirino
             Thread({
                 facts.readVideo()
-                runOnUiThread { if (!isDestroyed && activeFacts === facts) updateSettingsPanelUi() }
+                runOnUiThread { if (!isDestroyed && activeFacts === facts) refreshScreen() }
             }, "GcamPro-Limiti").start()
         }
 
@@ -5665,11 +3729,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         } catch (_: Exception) {
         }
 
-        updateQualityButtonUi()
+        refreshScreen()
         if (isSettingsPanelVisible) {
-            updateSettingsPanelUi()
+            refreshScreen()
         }
-        syncSeekBarToCurrentTab()
+        refreshScreen()
     }
 
     private fun resetPhotoFpsProbeState() {
@@ -5928,7 +3992,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     floatArrayOf(1f, 2f)
                 }
             }
-            isVideoMode && !isMagicCaptureMode -> {
+            isVideoMode -> {
                 val uw = ((getEffectiveMinDisplayZoom() * 10f).roundToInt() / 10f).coerceIn(0.5f, 0.8f)
                 val maxVidZ = getEffectiveMaxContinuousZoom()
                 val midTele = getMidTelePresetZoom()
@@ -5951,17 +4015,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 baseStops.filter { it <= maxZ + 0.05f }.ifEmpty { listOf(1f, 2f) }.toFloatArray()
             }
         }
-    }
-
-    private fun syncZoomWheelConfig() {
-        val effMin = getEffectiveMinDisplayZoom()
-        val effMax = getEffectiveMaxDisplayZoom().coerceAtLeast(effMin + 0.05f)
-        binding.zoomWheelView.minZoom = effMin
-        binding.zoomWheelView.maxZoom = effMax
-        binding.zoomWheelView.customMilestones = getActiveZoomMilestones()
-        binding.zoomWheelView.currentZoom = desiredZoomRatio.coerceIn(effMin, effMax)
-        binding.verticalZoomTrack.minZoom = effMin
-        binding.verticalZoomTrack.maxZoom = effMax
     }
 
     private fun getEffectiveMinDisplayZoom(): Float {
@@ -6029,12 +4082,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             minZoomRatio = state.minZoomRatio
             maxHardwareZoomRatio = state.maxZoomRatio
             tuneZoomFollower()
-            syncZoomWheelConfig()
+            syncZoomBar()
             val zoomBusy = zoomAnimator?.isRunning == true || isSmoothZoomLoopRunning
             if (isFrontCamera && !zoomBusy) {
                 applyHybridZoom(desiredZoomRatio, allowMicroCrossfade = false)
             } else if (!zoomBusy) {
-                updateLensButtonsUi()
+                refreshScreen()
             }
         }
     }
@@ -6375,6 +4428,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         if (!skipCameraDispatch) {
             if (isFrontCamera) {
+                // C'è una lente sola: finché lo zoom si muove le si chiede tutto il campo e la corsa la fa il mirino, senza
+                // aspettarla. Da fermi stringe davvero, e torna il dettaglio pieno del sensore
+                val hwZoom = if (zoomSync != null && !stepwise && throttleCamera) frontWideHw else hwZoom
                 val nowMs = System.currentTimeMillis()
                 val frontChanged = currentFrontHwZoom < 0f || abs(hwZoom - currentFrontHwZoom) >= 0.003f
                 val frontIntervalMs = 12L
@@ -6443,13 +4499,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             updateZoomSeamOverlayScale(clamped)
         }
 
-        if (binding.zoomWheelView.visibility == View.VISIBLE && !binding.zoomWheelView.isDragging && !isLensHoldSliderActive) {
-            binding.zoomWheelView.currentZoom = clamped
-            updateZoomCarouselPillText(clamped)
-        }
-        if (binding.verticalZoomTrack.visibility == View.VISIBLE) {
-            binding.verticalZoomTrack.currentZoom = clamped
-        }
+        showZoom()
         if (!isFrontCamera) {
             // Mai eseguire readback GPU sincrono (previewView.bitmap) durante i cambi lente 0.5x..10x:
             // cattura il riferimento PiP solo in prossimità della soglia 15x e a transizione ferma!
@@ -6461,9 +4511,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             }
         } else if (isZoomMinimapVisible) {
             updateZoomMinimapUi(clamped)
-        }
-        if (!isPresetTapTransition || presetTapTargetDisplayZoom == null) {
-            updateLensButtonsUi()
         }
         // Su multi-camera logica il cambio matrice colore viene sincronizzato al frame reale in liveTelemetryCallback
         // (evita il flash di tinta anticipato prima che il sensore fisico sia effettivamente commutato!).
@@ -6552,22 +4599,22 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     /**
-     * Dito appoggiato su un preset più ampio di quello attuale: la fotocamera comincia subito ad allargare, senza che nel
+     * Dito appoggiato su un numero più largo di quello attuale: la fotocamera comincia subito ad allargare, senza che nel
      * mirino cambi nulla. Quando il dito si alza (circa un decimo di secondo dopo) il campo largo è già in arrivo.
      */
-    private fun anticipateLensTap(view: View) {
+    private fun anticipateLensTap(target: Float) {
         endLensAnticipation()
         val zoomSync = zoomFollower ?: return
         if (zoomSync.guessesZoom) return
-        if (isFrontCamera || isBoundDirectlyToPhysicalSensor || selectedRearSensor != RearSensorSlot.AUTO || isRearMacroMode()) return
+        if (isBoundDirectlyToPhysicalSensor || isRearMacroMode()) return
         if (isCapturing || activeRecording != null || activeCountdown != null) return
         if (zoomAnimator?.isRunning == true || isSmoothZoomLoopRunning || zoomSync.model.isRamping()) return
-        val target = when (view) {
-            binding.btnLens05x -> getEffectiveMinDisplayZoom()
-            binding.btnLens1x -> 1.0f
-            binding.btnLens2x -> if (hasPhysicalTelephoto() && getTelephotoOpticalZoom() <= 2.4f) getTelephotoOpticalZoom() else 2.0f
-            binding.btnLens5x -> getMidTelePresetZoom()
-            else -> return
+        if (isFrontCamera) {
+            // Davanti c'è una lente sola: basta che si allarghi
+            if (currentFrontHwZoom <= 0f || hardwareZoomFor(target) >= currentFrontHwZoom * 0.97f) return
+            anticipatedLensTap = true
+            sendAnticipatedZoom(FrontZoom.widest(minZoomRatio).coerceIn(minZoomRatio, maxHardwareZoomRatio))
+            return
         }
         val current = lastSentRearHwZoom
         if (current <= 0f || target >= current * 0.92f || !viewfinderCanRamp(current, target)) return
@@ -6578,17 +4625,19 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         sendAnticipatedZoom(first)
         // Il dito è ancora lì, fermo: è un tocco, si va già verso la lente di arrivo
         if (first > target * 1.02f) {
-            lensTapTargetRunnable = Runnable {
-                val slop = 3f * resources.displayMetrics.density
-                val still = abs(lensTouchLastRawX - lensTouchDownRawX) < slop && abs(lensTouchLastRawY - lensTouchDownRawY) < slop
-                if (anticipatedLensTap && activeLensTouchView === view && !isLensHoldSliderActive && still) sendAnticipatedZoom(target)
-            }.also { mainHandler.postDelayed(it, 50L) }
+            lensTapTargetRunnable = Runnable { if (anticipatedLensTap) sendAnticipatedZoom(target) }
+                .also { mainHandler.postDelayed(it, 50L) }
         }
     }
 
     private fun sendAnticipatedZoom(zoom: Float) {
-        lastSentRearHwZoom = zoom
-        lastRearZoomDispatchMs = System.currentTimeMillis()
+        if (isFrontCamera) {
+            currentFrontHwZoom = zoom
+            lastFrontZoomDispatchMs = System.currentTimeMillis()
+        } else {
+            lastSentRearHwZoom = zoom
+            lastRearZoomDispatchMs = System.currentTimeMillis()
+        }
         zoomFollower?.model?.onCameraCommand(zoom, System.nanoTime())
         camera?.cameraControl?.setZoomRatio(zoom)
     }
@@ -6623,11 +4672,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         // Libera subito eventuali refocus pendenti, badge o overlay così l'HAL si dedica al 100% allo zoom
         mainHandler.removeCallbacks(autoRefocusRunnable)
         mainHandler.removeCallbacks(teleAutoRefocusRunnable)
-        mainHandler.removeCallbacks(hideZoomBadgeRunnable)
-        if (binding.tvZoomBadge.visibility == View.VISIBLE) {
-            binding.tvZoomBadge.animate().cancel()
-            binding.tvZoomBadge.visibility = View.GONE
-        }
         clearZoomSeamOverlayImmediate()
         if (isTransientAwbLockActive) {
             isTransientAwbLockActive = false
@@ -6687,10 +4731,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         isPresetTapTransition = true
         presetTapTargetDisplayZoom = clampedTarget
-        nextLensPillAnimDurationMs = (durationMs * 0.80f).toLong().coerceIn(220L, 285L)
-        nextLensPillAnimStartDelayMs = 0L
-        updateLensButtonsUi()
-
         val zoomSync = zoomFollower
         // Con lo zoom sincronizzato la curva a schermo è continua e la fotocamera riceve in anticipo il punto in cui
         // dovrà essere quando il fotogramma arriverà davvero: poco in avanti, di più indietro (serve campo largo pronto).
@@ -6875,7 +4915,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun canActivateDualStreamZoom(): Boolean {
         if (dualStreamUnsupportedOnDevice || viewfinderDrawsMiniature()) return false
         if (isFrontCamera || selectedRearSensor != RearSensorSlot.AUTO) return false
-        if (isMagicCaptureMode || activeRecording != null || isQuickVideoRecording) return false
+        if (activeRecording != null || isQuickVideoRecording) return false
         if (activeExtensionMode != ExtensionMode.NONE && activeExtensionMode != ExtensionMode.AUTO) return false
         val modeOk = (!isVideoMode && currentPhotoMode == PhotoMode.STANDARD) ||
             (isVideoMode && currentVideoSubMode == VideoSubMode.STANDARD)
@@ -6917,7 +4957,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             continuousAf = continuousAutoFocusEnabled,
             oisEnabled = opticalStabilizationEnabled || isZoomStabilizationActive,
             previewStabEnabled = isVideoMode || isZoomStabilizationActive,
-            monochromeEffect = selectedPhotoStyle.isMonochrome,
+            monochromeEffect = false,
             targetFpsRange = fpsRange,
             disablePreviewEdge = lowLightTuning.disablePreviewEdge,
             lockAwb = lockAwbNow,
@@ -6930,7 +4970,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         if (bmp == null || bmp.isRecycled) return
         binding.ivTransitionSnapshot.apply {
             animate().cancel()
-            clearSnapshotBlurEffect()
             setImageBitmap(bmp)
             colorFilter = shownColorFilter()
             alpha = 1f
@@ -7009,7 +5048,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             videoWidth = effVideoRes.width,
             videoHeight = effVideoRes.height,
             videoFps = realVideoFps(),
-            videoBitrateBps = getTargetVideoBitrateBps(isMagic = false),
+            videoBitrateBps = getTargetVideoBitrateBps(),
             useHevcVideo = hevcVideoEnabled,
             maxMediaQuality = maxMediaQualityEnabled
         )
@@ -7101,10 +5140,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                                 lastSavedMimeType = "image/jpeg"
                                 loadPhotoThumbnail(uri)
                                 isCapturing = false
-                                updateQuickShareButtonState()
-                                if (!isProPanelVisible) {
-                                    setQuickShareDockVisible(true, autoHide = true)
-                                }
+                                refreshScreen()
+                                setQuickShareDockVisible(true, autoHide = true)
                                 showStatus("Foto salvata • Tocca un logo per condividere")
                             }
                         }
@@ -7117,7 +5154,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 override fun onVideoRecordingStarted() {
                     isDualStreamVideoRecording = true
                     dualVideoRecStartMs = SystemClock.elapsedRealtime()
-                    binding.tvZoomBadge.visibility = View.GONE
                     binding.primaryModeSwitch.alpha = 0.35f
                     binding.btnShutter.setBackgroundResource(R.drawable.bg_shutter_video_rec)
                     binding.tvRecTimer.text = "REG 00:00"
@@ -7147,10 +5183,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         lastSavedUri = uri
                         lastSavedMimeType = "video/mp4"
                         loadVideoThumbnail(uri)
-                        updateQuickShareButtonState()
-                        if (!isProPanelVisible) {
-                            setQuickShareDockVisible(true, autoHide = true)
-                        }
+                        refreshScreen()
+                        setQuickShareDockVisible(true, autoHide = true)
                         showStatus("Video salvato • Tocca un logo per condividere")
                         if (!isZoomMinimapVisible && isDualStreamZoomActive) {
                             exitDualStreamZoomImmediate(rebindCameraX = true)
@@ -7325,21 +5359,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun applyZoomMinimapSize(animate: Boolean) {
         val v = binding.zoomMinimapView
         val targetW = when {
-            isLandscapeUi && isZoomMinimapExpanded -> dp(192)
-            isLandscapeUi -> dp(138)
             isZoomMinimapExpanded -> dp(144)
             else -> dp(104)
         }
         val targetH = when {
-            isLandscapeUi && isZoomMinimapExpanded -> dp(144)
-            isLandscapeUi -> dp(104)
             isZoomMinimapExpanded -> dp(192)
             else -> dp(138)
         }
         val lp = v.layoutParams ?: return
-        if (lp is FrameLayout.LayoutParams) {
-            lp.marginEnd = if (isLandscapeUi) dp(72) else dp(12)
-        }
         if (!animate || v.visibility != View.VISIBLE || (lp.width == targetW && lp.height == targetH)) {
             lp.width = targetW
             lp.height = targetH
@@ -7350,7 +5377,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val startH = lp.height.takeIf { it > 0 } ?: v.height
         ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 210L
-            interpolator = gcamEmphasizedInterpolator
+            interpolator = iosInterpolator
             addUpdateListener { anim ->
                 val f = anim.animatedValue as Float
                 lp.width = (startW + (targetW - startW) * f).roundToInt()
@@ -7478,95 +5505,25 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             applyCamera2ProControls()
             binding.zoomMinimapView.isStabilized = true
             updateZoomStabilizationButtonUi()
-            showModeBanner("Stabilizzazione zoom bloccata • Inquadratura ferma", durationMs = 2000L)
         } else {
             resetZoomStabilizationLock(animate = true)
             applyCamera2ProControls()
             if (continuousAutoFocusEnabled && manualFocusDist == null) {
                 scheduleAutoRefocus(180L)
             }
-            showModeBanner("Stabilizzazione zoom: Auto", durationMs = 1500L)
         }
     }
 
+    /** Tasto per tenere ferma l'immagine: compare oltre 15x, a sinistra della barra. */
     private fun updateZoomStabilizationButtonUi() {
-        val btn = binding.btnZoomStabilization
-        syncZoomBarRowSymmetry(isLandscapeUi)
-
-        // Su frontale il tasto non serve: GONE e padding simmetrico a 0
-        if (isFrontCamera) {
-            isZoomStabBtnVisibleUi = false
-            btn.animate().cancel()
-            btn.visibility = View.GONE
-            btn.isClickable = false
-            btn.isFocusable = false
-            btn.isEnabled = false
-            btn.alpha = 1f
-            btn.scaleX = 1f
-            btn.scaleY = 1f
-            return
-        }
-
-        // Su posteriore usa sempre INVISIBLE <-> VISIBLE (mai GONE): zero relayout e 0px di salto sul carosello a 14x-15x!
-        val showBtn = isZoomStabilizationActive
-        if (showBtn) {
-            btn.setBackgroundResource(
-                if (isZoomStabilizationLocked) R.drawable.bg_circle_button_active else R.drawable.bg_circle_button
-            )
-            binding.ivZoomStabIcon.setImageResource(
-                if (isZoomStabilizationLocked) R.drawable.ic_zoom_stab_dark else R.drawable.ic_zoom_stab
-            )
-            btn.isClickable = true
-            btn.isFocusable = true
-            btn.isEnabled = true
-            if (!isZoomStabBtnVisibleUi || btn.visibility != View.VISIBLE) {
-                isZoomStabBtnVisibleUi = true
-                btn.animate().cancel()
-                btn.alpha = 0f
-                btn.scaleX = 0.82f
-                btn.scaleY = 0.82f
-                btn.visibility = View.VISIBLE
-                btn.animate()
-                    .alpha(1f)
-                    .scaleX(1f)
-                    .scaleY(1f)
-                    .setDuration(180L)
-                    .setInterpolator(iosInterpolator)
-                    .start()
-            }
-        } else {
-            val wasVisible = isZoomStabBtnVisibleUi || btn.visibility == View.VISIBLE
-            isZoomStabBtnVisibleUi = false
-            btn.isClickable = false
-            btn.isFocusable = false
-            btn.isEnabled = false
-            if (wasVisible) {
-                btn.animate().cancel()
-                btn.animate()
-                    .alpha(0f)
-                    .scaleX(0.84f)
-                    .scaleY(0.84f)
-                    .setDuration(140L)
-                    .setInterpolator(iosExitInterpolator)
-                    .withEndAction {
-                        if (!isZoomStabBtnVisibleUi && !isFrontCamera) {
-                            btn.visibility = View.INVISIBLE
-                            btn.alpha = 1f
-                            btn.scaleX = 1f
-                            btn.scaleY = 1f
-                        }
-                    }
-                    .start()
-            } else if (btn.visibility != View.INVISIBLE) {
-                btn.visibility = View.INVISIBLE
-            }
-        }
+        val button = binding.btnZoomStabilization
+        button.on = isZoomStabilizationLocked
+        fadeTo(button, isZoomStabilizationActive && !isFrontCamera)
     }
 
     private fun updateZoomMinimapUi(zoom: Float) {
-        val addMeStep2 = !isVideoMode && currentPhotoMode == PhotoMode.ADD_ME && addMeStep == 2
         val threshold = if (isZoomMinimapVisible) 14.5f else 15.0f
-        val shouldShow = !isFrontCamera && !addMeStep2 && zoom >= threshold
+        val shouldShow = !isFrontCamera && zoom >= threshold
 
         if (shouldShow) {
             val newlyActivatedStab = !isZoomStabilizationActive
@@ -7609,7 +5566,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         .scaleX(1f)
                         .scaleY(1f)
                         .setDuration(200L)
-                        .setInterpolator(gcamEmphasizedInterpolator)
+                        .setInterpolator(iosInterpolator)
                         .start()
                 }
                 if (!drawn && !isDualStreamZoomActive) {
@@ -7654,7 +5611,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 .scaleX(0.86f)
                 .scaleY(0.86f)
                 .setDuration(165L)
-                .setInterpolator(gcamEmphasizedInterpolator)
+                .setInterpolator(iosInterpolator)
                 .withEndAction {
                     if (!isZoomMinimapVisible) {
                         binding.zoomMinimapView.visibility = View.GONE
@@ -7688,591 +5645,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         if (pw > 0 && ph > 0) {
             triggerTapToFocus(pw * 0.5f, ph * 0.5f, lockAfAe = true)
         }
-        showModeBanner("Mirino ricentrato • Fuoco bloccato", durationMs = 1500L)
-    }
-
-    private fun formatCarouselZoomPill(zoom: Float): String {
-        return when {
-            zoom < 1.0f -> String.format(Locale.ITALY, "%.1f×", zoom)
-            zoom >= 9.95f -> "${zoom.roundToInt()}×"
-            abs(zoom - zoom.roundToInt()) < 0.05f -> "${zoom.roundToInt()}×"
-            else -> String.format(Locale.ITALY, "%.1f×", zoom)
-        }
-    }
-
-    private fun updateZoomCarouselPillText(zoom: Float) {
-        val label = formatCarouselZoomPill(zoom)
-        if (binding.tvZoomCarouselPill.text != label) {
-            binding.tvZoomCarouselPill.text = label
-        }
-    }
-
-    private fun setupZoomWheel() {
-        binding.zoomWheelView.onScrubStarted = {
-            zoomAnimator?.cancel()
-            zoomAnimator = null
-            isPresetTapTransition = false
-            presetTapTargetDisplayZoom = null
-            mainHandler.removeCallbacks(hideZoomWheelRunnable)
-        }
-        binding.zoomWheelView.onZoomScrubbed = { zoom, crossedTick ->
-            setSmoothZoomTarget(zoom, isScrubbing = true)
-            updateZoomCarouselPillText(zoom)
-            if (crossedTick) {
-                val nearMilestone = getActiveZoomMilestones().any {
-                    abs(zoom - it) / it < 0.03f
-                }
-                if (nearMilestone) haptics.click(binding.zoomWheelView) else haptics.tick(binding.zoomWheelView)
-            }
-            mainHandler.removeCallbacks(hideZoomWheelRunnable)
-        }
-        binding.zoomWheelView.onScrubFinished = {
-            finishSmoothZoomScrub()
-            updateZoomCarouselPillText(smoothZoomTarget)
-            mainHandler.removeCallbacks(hideZoomWheelRunnable)
-            mainHandler.postDelayed(hideZoomWheelRunnable, 2000L)
-            if (continuousAutoFocusEnabled && manualFocusDist == null && !isAfAeLocked) {
-                scheduleAutoRefocus(260L)
-            }
-        }
-        setupLensHoldSliderControls()
-    }
-
-    private fun activateLensHoldSlider(view: View) {
-        if (isLensHoldSliderActive) return
-        isLensHoldSliderActive = true
-        cancelActiveZoomTransition(resetPreviewScale = true)
-        dropLensAnticipation()
-
-        if (!isFrontCamera && selectedRearSensor != RearSensorSlot.AUTO && activeRecording == null) {
-            selectedRearSensor = RearSensorSlot.AUTO
-            if (isBoundDirectlyToPhysicalSensor) {
-                bindCameraUseCases(animateTransition = false)
-            } else {
-                camera?.let { inspectCameraCapabilities(it) }
-                updateSettingsPanelUi()
-            }
-        }
-
-        if (isShareDockVisible) setQuickShareDockVisible(false)
-        if (isSettingsPanelVisible) setSettingsPanelVisible(false)
-        if (isStylesPanelVisible) setStylesPanelVisible(false)
-        if (isProPanelVisible) {
-            isProPanelVisible = false
-            binding.proPanel.visibility = View.GONE
-            updatePhotoModeButtonsUi()
-            updateVideoSubModeButtonsUi()
-        }
-
-        syncZoomWheelConfig()
-        updateZoomCarouselPillText(desiredZoomRatio)
-        setZoomWheelVisible(true, autoHide = false)
-        val tickStep = binding.zoomWheelView.effectiveTickStep.toDouble()
-        lensHoldLastTickBucket = (ln(desiredZoomRatio.coerceAtLeast(0.5f).toDouble()) / tickStep).roundToInt()
-        haptics.click(view)
-    }
-
-    @SuppressLint("ClickableViewAccessibility")
-    private fun setupLensHoldSliderControls() {
-        val lensStepViews = listOf(
-            binding.btnLens05x,
-            binding.btnLens1x,
-            binding.btnLens2x,
-            binding.btnLens5x,
-            binding.btnLens10x
-        )
-
-        val holdSliderListener = View.OnTouchListener { view, event ->
-            val density = resources.displayMetrics.density
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    view.parent?.requestDisallowInterceptTouchEvent(true)
-                    lensTouchDownRawX = event.rawX
-                    lensTouchDownRawY = event.rawY
-                    lensTouchLastRawX = event.rawX
-                    lensTouchLastRawY = event.rawY
-                    isLensHoldSliderActive = false
-                    lensHoldSliderMoved = false
-                    activeLensTouchView = view
-                    mainHandler.removeCallbacks(lensHoldActivateRunnable)
-                    mainHandler.postDelayed(lensHoldActivateRunnable, 180L)
-                    anticipateLensTap(view)
-                    true
-                }
-
-                MotionEvent.ACTION_MOVE -> {
-                    val totalDx = abs(event.rawX - lensTouchDownRawX)
-                    val totalDy = abs(event.rawY - lensTouchDownRawY)
-                    val stepDx = event.rawX - lensTouchLastRawX
-                    val stepDy = event.rawY - lensTouchLastRawY
-                    lensTouchLastRawX = event.rawX
-                    lensTouchLastRawY = event.rawY
-
-                    val primaryMove = if (isLandscapeUi) totalDy else totalDx
-                    if (!isLensHoldSliderActive && primaryMove > 7f * density) {
-                        mainHandler.removeCallbacks(lensHoldActivateRunnable)
-                        activateLensHoldSlider(view)
-                    }
-
-                    if (isLensHoldSliderActive) {
-                        if (primaryMove > 5f * density) {
-                            lensHoldSliderMoved = true
-                        }
-                        val minZ = getEffectiveMinDisplayZoom().coerceAtLeast(0.5f)
-                        val maxZ = getEffectiveMaxDisplayZoom().coerceAtLeast(minZ + 0.05f)
-                        val baseZ = if (isSmoothZoomLoopRunning) smoothZoomTarget else desiredZoomRatio
-                        val curLog = ln(baseZ.coerceIn(minZ, maxZ).toDouble()).toFloat()
-                        val minLog = ln(minZ.toDouble()).toFloat()
-                        val maxLog = ln(maxZ.toDouble()).toFloat()
-
-                        // Sincronizzato 1:1 con il carosello zoom (anche sull'intervallo stretto della frontale)
-                        val pixelsPerLogUnit = binding.zoomWheelView.effectivePixelsPerLogUnit
-                        val logDelta = if (isLandscapeUi) {
-                            stepDy / pixelsPerLogUnit
-                        } else {
-                            -stepDx / pixelsPerLogUnit
-                        }
-                        val nextLog = (curLog + logDelta).coerceIn(minLog, maxLog)
-                        val nextZoom = exp(nextLog.toDouble()).toFloat().coerceIn(minZ, maxZ)
-
-                        setSmoothZoomTarget(nextZoom, isScrubbing = true)
-                        binding.zoomWheelView.currentZoom = nextZoom
-                        updateZoomCarouselPillText(nextZoom)
-
-                        val tickStep = binding.zoomWheelView.effectiveTickStep
-                        val bucket = (nextLog / tickStep).roundToInt()
-                        if (bucket != lensHoldLastTickBucket) {
-                            lensHoldLastTickBucket = bucket
-                            val nearMilestone = getActiveZoomMilestones().any { abs(nextZoom - it) / it < 0.03f }
-                            if (nearMilestone) haptics.click(view) else haptics.tick(view)
-                        }
-                    }
-                    true
-                }
-
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    view.parent?.requestDisallowInterceptTouchEvent(false)
-                    mainHandler.removeCallbacks(lensHoldActivateRunnable)
-                    activeLensTouchView = null
-
-                    if (isLensHoldSliderActive) {
-                        isLensHoldSliderActive = false
-                        finishSmoothZoomScrub()
-                        mainHandler.removeCallbacks(hideZoomWheelRunnable)
-                        val hideDelay = if (lensHoldSliderMoved) 1800L else 2200L
-                        mainHandler.postDelayed(hideZoomWheelRunnable, hideDelay)
-                        if (continuousAutoFocusEnabled && manualFocusDist == null && !isAfAeLocked) {
-                            scheduleAutoRefocus(260L)
-                        }
-                    } else if (event.actionMasked == MotionEvent.ACTION_UP && view != binding.lensCapsule) {
-                        val tapSlop = 16f * density
-                        if (abs(event.rawX - lensTouchDownRawX) <= tapSlop &&
-                            abs(event.rawY - lensTouchDownRawY) <= tapSlop
-                        ) {
-                            view.performClick()
-                        }
-                    }
-                    dropLensAnticipation()
-                    true
-                }
-
-                else -> false
-            }
-        }
-
-        lensStepViews.forEach { it.setOnTouchListener(holdSliderListener) }
-        binding.lensCapsule.setOnTouchListener(holdSliderListener)
-    }
-
-    @SuppressLint("ClickableViewAccessibility")
-    private fun setupOneHandZoomControl() {
-        val milestones = listOf(0.5f, 1f, 2f, 5f, 10f, 20f, 30f, 50f, 80f, 120f)
-        binding.btnOneHandZoom.setOnTouchListener { view, event ->
-            val density = resources.displayMetrics.density
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    view.parent?.requestDisallowInterceptTouchEvent(true)
-                    cancelActiveZoomTransition(resetPreviewScale = true)
-                    isOneHandZoomDragging = true
-                    oneHandZoomMoved = false
-                    oneHandZoomStartRawY = event.rawY
-                    oneHandZoomLastRawY = event.rawY
-                    oneHandZoomLastTickBucket = (ln(desiredZoomRatio.coerceAtLeast(0.5f).toDouble()) / 0.085).roundToInt()
-
-                    if (isShareDockVisible) setQuickShareDockVisible(false)
-                    if (isSettingsPanelVisible) setSettingsPanelVisible(false)
-                    if (isStylesPanelVisible) setStylesPanelVisible(false)
-                    if (isZoomWheelVisible) setZoomWheelVisible(false)
-                    if (isProPanelVisible) {
-                        isProPanelVisible = false
-                        binding.proPanel.visibility = View.GONE
-                        updatePhotoModeButtonsUi()
-                        updateVideoSubModeButtonsUi()
-                    }
-
-                    haptics.click(view)
-                    val darkTint = ContextCompat.getColor(this, R.color.ink_dark)
-                    binding.btnOneHandZoom.setBackgroundResource(R.drawable.bg_squircle_inner_active)
-                    binding.ivOneHandZoomIcon.setColorFilter(darkTint)
-                    binding.tvOneHandZoomLabel.setTextColor(darkTint)
-                    binding.tvOneHandZoomLabel.text = formatCompactZoom(desiredZoomRatio)
-                    binding.btnOneHandZoom.animate().cancel()
-                    binding.btnOneHandZoom.animate()
-                        .scaleX(1.07f)
-                        .scaleY(1.07f)
-                        .setDuration(130L)
-                        .setInterpolator(iosInterpolator)
-                        .start()
-
-                    binding.verticalZoomTrack.minZoom = getEffectiveMinDisplayZoom()
-                    binding.verticalZoomTrack.maxZoom = getEffectiveMaxDisplayZoom()
-                    binding.verticalZoomTrack.currentZoom = desiredZoomRatio
-                    binding.verticalZoomTrack.apply {
-                        alpha = 0f
-                        scaleY = 0.86f
-                        visibility = View.VISIBLE
-                        animate().cancel()
-                        animate()
-                            .alpha(1f)
-                            .scaleY(1f)
-                            .setDuration(160L)
-                            .setInterpolator(iosInterpolator)
-                            .start()
-                    }
-                    showZoomBadge(desiredZoomRatio, forceDuringRecording = true)
-                    true
-                }
-
-                MotionEvent.ACTION_MOVE -> {
-                    if (!isOneHandZoomDragging) return@setOnTouchListener false
-                    if (abs(event.rawY - oneHandZoomStartRawY) > 6f * density) {
-                        oneHandZoomMoved = true
-                    }
-
-                    val dy = event.rawY - oneHandZoomLastRawY
-                    oneHandZoomLastRawY = event.rawY
-
-                    val minZ = getEffectiveMinDisplayZoom().coerceAtLeast(0.5f)
-                    val maxZ = getEffectiveMaxDisplayZoom().coerceAtLeast(minZ + 0.1f)
-                    val baseZ = if (isSmoothZoomLoopRunning) smoothZoomTarget else desiredZoomRatio
-                    val curLog = ln(baseZ.coerceIn(minZ, maxZ).toDouble()).toFloat()
-                    val minLog = ln(minZ.toDouble()).toFloat()
-                    val maxLog = ln(maxZ.toDouble()).toFloat()
-
-                    // Trascina verso l'alto per ingrandire fino a 120x, verso il basso per tornare a 0.5x
-                    val pixelsPerLogUnit = (if (isLandscapeUi) 48f else 56f) * density
-                    val nextLog = (curLog - dy / pixelsPerLogUnit).coerceIn(minLog, maxLog)
-                    val nextZoom = exp(nextLog.toDouble()).toFloat().coerceIn(minZ, maxZ)
-
-                    setSmoothZoomTarget(nextZoom, isScrubbing = true)
-                    showZoomBadge(nextZoom, forceDuringRecording = true)
-                    binding.tvOneHandZoomLabel.text = formatCompactZoom(nextZoom)
-                    binding.verticalZoomTrack.currentZoom = nextZoom
-
-                    val bucket = (nextLog / 0.085f).roundToInt()
-                    if (bucket != oneHandZoomLastTickBucket) {
-                        oneHandZoomLastTickBucket = bucket
-                        val nearMilestone = milestones.any { abs(nextZoom - it) / it < 0.03f }
-                        if (nearMilestone) haptics.click(view) else haptics.tick(view)
-                    }
-                    true
-                }
-
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    view.parent?.requestDisallowInterceptTouchEvent(false)
-                    isOneHandZoomDragging = false
-                    finishSmoothZoomScrub()
-
-                    val whiteTint = ContextCompat.getColor(this, R.color.white)
-                    binding.btnOneHandZoom.setBackgroundResource(R.drawable.bg_squircle_inner)
-                    binding.ivOneHandZoomIcon.clearColorFilter()
-                    binding.tvOneHandZoomLabel.setTextColor(whiteTint)
-                    binding.tvOneHandZoomLabel.text = "Zoom+"
-                    binding.btnOneHandZoom.animate().cancel()
-                    binding.btnOneHandZoom.animate()
-                        .scaleX(1f)
-                        .scaleY(1f)
-                        .setDuration(150L)
-                        .setInterpolator(iosInterpolator)
-                        .start()
-
-                    binding.verticalZoomTrack.animate().cancel()
-                    binding.verticalZoomTrack.animate()
-                        .alpha(0f)
-                        .scaleY(0.88f)
-                        .setDuration(155L)
-                        .setInterpolator(iosInterpolator)
-                        .withEndAction {
-                            binding.verticalZoomTrack.visibility = View.GONE
-                        }
-                        .start()
-
-                    if (!oneHandZoomMoved) {
-                        showModeBanner("Tieni premuto Zoom+ e trascina su o giù")
-                    } else {
-                        if (continuousAutoFocusEnabled && manualFocusDist == null && !isAfAeLocked) {
-                            scheduleAutoRefocus(240L)
-                        }
-                    }
-                    true
-                }
-
-                else -> false
-            }
-        }
-    }
-
-    private fun formatCompactZoom(zoom: Float): String {
-        return if (zoom >= 10f) {
-            String.format(Locale.US, "%dx", zoom.roundToInt())
-        } else {
-            String.format(Locale.US, "%.1fx", zoom)
-        }
-    }
-
-    private fun updateOneHandZoomVisibility() {
-        val lockZoomInAddMe = !isVideoMode && currentPhotoMode == PhotoMode.ADD_ME && addMeStep == 2
-        val hideForQuickLock = isQuickVideoRecording
-        val show = oneHandZoomEnabled && !isFrontCamera && !lockZoomInAddMe && !hideForQuickLock
-        binding.btnOneHandZoom.visibility = when {
-            show -> View.VISIBLE
-            hideForQuickLock -> View.INVISIBLE
-            else -> View.GONE
-        }
-        binding.btnOneHandZoom.isClickable = show
-        binding.btnOneHandZoom.isEnabled = show
-        if (!show && !isOneHandZoomDragging) {
-            binding.verticalZoomTrack.visibility = View.GONE
-        }
-    }
-
-    /**
-     * Mostra o nasconde la barra dei pulsanti zoom. È l'unico posto che ne decide la visibilità, con una dissolvenza tutta
-     * sua: prima la usavano anche il rinculo e il ridisegno della barra, e cambiando modalità o fotocamera con la ghiera
-     * aperta l'ultimo arrivato fermava la dissolvenza sul nascere. I pulsanti restavano invisibili, in tutte le modalità,
-     * finché non si riapriva e richiudeva la ghiera. Si può chiamare quante volte si vuole: rimette a posto ciò che trova.
-     */
-    private fun syncLensBar(animate: Boolean = true) {
-        val capsule = binding.lensCapsule
-        val goal = if (isZoomWheelVisible || quickVideoChromeHidden) 0f else 1f
-        val fading = lensBarFade?.isRunning == true
-        if (fading && goal == lensBarGoal && animate) return
-        lensBarGoal = goal
-        val wanted = if (goal > 0f) View.VISIBLE else View.INVISIBLE
-        if (!fading && capsule.alpha == goal && capsule.visibility == wanted) return
-        dropLensBarFade()
-        // Finché era nascosta non la si vedeva, qualunque fosse la sua trasparenza
-        if (capsule.visibility != View.VISIBLE) capsule.alpha = 0f
-        if (goal > 0f) capsule.visibility = View.VISIBLE
-        if (!animate || !capsule.isLaidOut) {
-            settleLensBar()
-            return
-        }
-        val fade = ValueAnimator.ofFloat(capsule.alpha, goal).apply {
-            duration = if (goal > 0f) 230L else 140L
-            interpolator = if (goal > 0f) iosInterpolator else iosExitInterpolator
-            addUpdateListener { va ->
-                val seen = (va.animatedValue as Float).coerceIn(0f, 1f)
-                capsule.alpha = seen
-                val s = if (isLensCapsuleMorphRunning) 1f else 0.92f + 0.08f * seen
-                capsule.scaleX = s
-                capsule.scaleY = s
-            }
-            addListener(object : android.animation.AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: android.animation.Animator) {
-                    if (lensBarFade === animation) settleLensBar()
-                }
-            })
-        }
-        lensBarFade = fade
-        fade.start()
-    }
-
-    /** Ferma la dissolvenza dov'è. */
-    private fun dropLensBarFade() {
-        val fade = lensBarFade
-        lensBarFade = null
-        fade?.cancel()
-    }
-
-    private fun settleLensBar() {
-        lensBarFade = null
-        binding.lensCapsule.apply {
-            alpha = lensBarGoal
-            scaleX = 1f
-            scaleY = 1f
-            visibility = if (lensBarGoal > 0f) View.VISIBLE else View.INVISIBLE
-        }
-    }
-
-    private fun setZoomWheelVisible(visible: Boolean, autoHide: Boolean = true) {
-        mainHandler.removeCallbacks(hideZoomWheelRunnable)
-        val shouldShow = visible
-        if (isZoomWheelVisible == shouldShow) {
-            if (shouldShow) {
-                updateZoomCarouselPillText(desiredZoomRatio)
-                if (autoHide) mainHandler.postDelayed(hideZoomWheelRunnable, 2000L)
-            }
-            return
-        }
-        isZoomWheelVisible = shouldShow
-        if (shouldShow) {
-            if (isShareDockVisible) setQuickShareDockVisible(false)
-            if (isSettingsPanelVisible) setSettingsPanelVisible(false)
-            if (isStylesPanelVisible) setStylesPanelVisible(false)
-            if (isMagicPanelVisible) setMagicPanelVisible(false)
-            mainHandler.removeCallbacks(hideZoomBadgeRunnable)
-            binding.tvZoomBadge.animate().cancel()
-            binding.tvZoomBadge.visibility = View.GONE
-
-            configureZoomWheelOrientation(isLandscapeUi)
-            syncZoomWheelConfig()
-            updateZoomCarouselPillText(desiredZoomRatio)
-
-            binding.zoomWheelView.apply {
-                alpha = 0f
-                scaleX = 0.88f
-                scaleY = 0.94f
-                translationX = 0f
-                translationY = 0f
-                visibility = View.VISIBLE
-                bringToFront()
-                animate().cancel()
-                animate()
-                    .alpha(1f)
-                    .scaleX(1f)
-                    .scaleY(1f)
-                    .setDuration(240L)
-                    .setInterpolator(iosInterpolator)
-                    .start()
-            }
-
-            val pillEnterShift = dp(8).toFloat()
-            binding.tvZoomCarouselPill.apply {
-                alpha = 0f
-                scaleX = 0.86f
-                scaleY = 0.86f
-                translationX = if (isLandscapeUi) pillEnterShift else 0f
-                translationY = if (isLandscapeUi) 0f else pillEnterShift
-                visibility = View.VISIBLE
-                animate().cancel()
-                animate()
-                    .alpha(1f)
-                    .scaleX(1f)
-                    .scaleY(1f)
-                    .translationX(0f)
-                    .translationY(0f)
-                    .setDuration(240L)
-                    .setInterpolator(iosInterpolator)
-                    .start()
-            }
-
-            if (autoHide) {
-                mainHandler.postDelayed(hideZoomWheelRunnable, 2000L)
-            }
-        } else {
-            binding.zoomWheelView.animate().cancel()
-            binding.zoomWheelView.animate()
-                .alpha(0f)
-                .scaleX(0.90f)
-                .scaleY(0.94f)
-                .setDuration(190L)
-                .setInterpolator(iosExitInterpolator)
-                .withEndAction {
-                    if (!isZoomWheelVisible) {
-                        binding.zoomWheelView.visibility = View.GONE
-                        binding.zoomWheelView.scaleX = 1f
-                        binding.zoomWheelView.scaleY = 1f
-                    }
-                }
-                .start()
-
-            binding.tvZoomCarouselPill.animate().cancel()
-            binding.tvZoomCarouselPill.animate()
-                .alpha(0f)
-                .scaleX(0.88f)
-                .scaleY(0.88f)
-                .translationY(if (isLandscapeUi) 0f else dp(6).toFloat())
-                .translationX(if (isLandscapeUi) dp(6).toFloat() else 0f)
-                .setDuration(170L)
-                .setInterpolator(iosExitInterpolator)
-                .withEndAction {
-                    if (!isZoomWheelVisible) {
-                        binding.tvZoomCarouselPill.visibility = View.GONE
-                        binding.tvZoomCarouselPill.translationX = 0f
-                        binding.tvZoomCarouselPill.translationY = 0f
-                        binding.tvZoomCarouselPill.scaleX = 1f
-                        binding.tvZoomCarouselPill.scaleY = 1f
-                    }
-                }
-                .start()
-        }
-        syncLensBar()
-        updateZoomStabilizationButtonUi()
-        updateLensButtonsUi()
-        updateNightVideoControlsUi()
-        updatePortraitBokehControlsUi()
-        updateAddMeUi()
-        updateMagicCaptureUi()
-    }
-
-    private fun showZoomBadge(zoom: Float, forceDuringRecording: Boolean = false) {
-        if (isZoomWheelVisible) {
-            updateZoomCarouselPillText(zoom)
-            return
-        }
-        if (activeRecording != null && !forceDuringRecording) return
-        binding.tvZoomBadge.text = if (zoom >= 10f) {
-            String.format(Locale.US, "%dx", zoom.roundToInt())
-        } else {
-            String.format(Locale.US, "%.1fx", zoom)
-        }
-        if (binding.tvZoomBadge.visibility != View.VISIBLE) {
-            binding.tvZoomBadge.alpha = 0f
-            binding.tvZoomBadge.scaleX = 0.90f
-            binding.tvZoomBadge.scaleY = 0.90f
-            binding.tvZoomBadge.visibility = View.VISIBLE
-            binding.tvZoomBadge.animate().cancel()
-            binding.tvZoomBadge.animate()
-                .alpha(1f)
-                .scaleX(1f)
-                .scaleY(1f)
-                .setDuration(220L)
-                .setInterpolator(iosInterpolator)
-                .start()
-        } else {
-            binding.tvZoomBadge.animate().cancel()
-            binding.tvZoomBadge.alpha = 1f
-            binding.tvZoomBadge.scaleX = 1f
-            binding.tvZoomBadge.scaleY = 1f
-        }
-        mainHandler.removeCallbacks(hideZoomBadgeRunnable)
-        mainHandler.postDelayed(hideZoomBadgeRunnable, 950L)
-    }
-
-    private fun showModeBanner(text: String, durationMs: Long = 2200L) {
-        val wasHidden = binding.tvModeBanner.visibility != View.VISIBLE
-        binding.tvModeBanner.text = text
-        binding.tvModeBanner.animate().cancel()
-        if (wasHidden) {
-            binding.tvModeBanner.alpha = 0f
-            binding.tvModeBanner.translationY = -dp(5).toFloat()
-            binding.tvModeBanner.visibility = View.VISIBLE
-            binding.tvModeBanner.animate()
-                .alpha(1f)
-                .translationY(0f)
-                .setDuration(240L)
-                .setInterpolator(iosInterpolator)
-                .start()
-        } else {
-            binding.tvModeBanner.alpha = 1f
-            binding.tvModeBanner.translationY = 0f
-            binding.tvModeBanner.visibility = View.VISIBLE
-        }
-        mainHandler.removeCallbacks(hideModeBannerRunnable)
-        if (durationMs > 0L) {
-            mainHandler.postDelayed(hideModeBannerRunnable, durationMs)
-        }
     }
 
     /** Molti telefoni economici, e tante frontali, non accettano ISO e tempo scelti a mano: lì l'esposizione resta automatica. */
@@ -8296,7 +5668,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
         val boundCamera = camera ?: return
 
-        if (!isVideoMode && !isMagicCaptureMode && !isQuickVideoRebindSession &&
+        if (!isVideoMode && !isQuickVideoRebindSession &&
             currentPhotoMode == PhotoMode.STANDARD &&
             activeExtensionMode == ExtensionMode.AUTO &&
             hasManualPhotoProOverrides()
@@ -8308,7 +5680,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         val isManualExposure = manualExposureNow() != null
         val isNightVideoMode = isVideoMode && currentVideoSubMode == VideoSubMode.NIGHT
-        val isVideoLikeSession = isVideoMode || isMagicCaptureMode || isQuickVideoRebindSession
+        val isVideoLikeSession = isVideoMode || isQuickVideoRebindSession
         val lowLightTuning = lowLightFluidityEngine.resolveTuning(
             slot = getCurrentActiveLensColorSlot(),
             requestedFps = if (isVideoMode) videoFps else 60,
@@ -8319,7 +5691,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 isNightVideoMode -> nightVideoEvBoostSteps
                 !isVideoMode && currentPhotoMode == PhotoMode.NIGHT && activeExtensionMode == ExtensionMode.NONE -> 4
                 // Micro-protezione ombre -1 EV SOLO in Video / Video Rapido (mai sulle Foto, per non chiudere le ombre!)
-                evCompensation == 0 && !isMagicCaptureMode && (isVideoMode || isQuickVideoRebindSession) ->
+                evCompensation == 0 && (isVideoMode || isQuickVideoRebindSession) ->
                     lowLightTuning.evProtectionBias
                 else -> evCompensation
             }
@@ -8354,7 +5726,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
             val hwEffectMode = CameraChoices.supported(
                 facts?.effects,
-                if (selectedPhotoStyle.isMonochrome) CaptureRequest.CONTROL_EFFECT_MODE_MONO else CaptureRequest.CONTROL_EFFECT_MODE_OFF
+                CaptureRequest.CONTROL_EFFECT_MODE_OFF
             )
 
             if (!hasManualOverride) {
@@ -8538,7 +5910,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     }
                     // Sincronizza la calibrazione colore solo dove serve davvero (Video o non-Pixel o Stile personalizzato)
                     if (lensColorHarmonyMode != LensColorHarmonyMode.OFF && !isFrontCamera &&
-                        (isVideoMode || isMagicCaptureMode || isQuickVideoRebindSession || !isPixelDevice() || isCustomStyleActive())
+                        (isVideoMode || isQuickVideoRebindSession || !isPixelDevice() || isCustomStyleActive())
                     ) {
                         mainHandler.post {
                             val confirmedSlot = getCurrentActiveLensColorSlot(preferConfirmedHardware = true)
@@ -8640,7 +6012,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 activeVideoGlProcessor?.let { syncVideoGlProcessorUniforms(it) }
             }
             val needsLiveColorHarmonyRefresh = lensColorHarmonyMode != LensColorHarmonyMode.OFF &&
-                (isVideoMode || isMagicCaptureMode || isQuickVideoRebindSession || !isPixelDevice())
+                (isVideoMode || isQuickVideoRebindSession || !isPixelDevice())
             if (needsLiveColorHarmonyRefresh && (colorChanged || blendChanged)) {
                 val nowMs = System.currentTimeMillis()
                 // Throttle a 220ms: evita flush continui di RenderEffect su GPU durante i movimenti veloci
@@ -8653,1147 +6025,1202 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
+    // ------------------------------------------------------------------------------------------------------------------
+    // La schermata: tasti sempre allo stesso posto, mirino che in 16:9 e nei video si allunga verso l'alto
+    // ------------------------------------------------------------------------------------------------------------------
+
+    private lateinit var colors: PhoneColors
+    private val dens: Float get() = resources.displayMetrics.density
+    private var stage: StageGeometry? = null
+    private val stageNow = FloatArray(4)
+    /** Bordo alto, bordo basso e impostazioni: tre molle, perché l'immagine salga prima di scendere. */
+    private val stageTall = Spring(0f, 330f, 27f)
+    private val stageLow = Spring(0f, 190f, 28f)
+    private val stageOpen = Spring(0f, 300f, 28f)
+    private val stageMotion = Motion { dt ->
+        val a = stageTall.step(dt)
+        val b = stageLow.step(dt)
+        val c = stageOpen.step(dt)
+        placeViewfinder()
+        a || b || c
+    }
+
+    /** Lo stile scelto. All'apertura è sempre Originale. */
+    private var currentLook: Look = Look.ORIGINAL
+    private val styleGlass by lazy { StyleGlass(binding.viewfinderContent) }
+    private var glassHeld = false
+    private var glassFrom = 0f
+    private val glassMotion = Motion { dt ->
+        val moving = styleGlass.step(dt, glassHeld)
+        drawGlass()
+        moving
+    }
+
+    private enum class Slot { NONE, MODES, STYLES, MANUAL, SOCIAL }
+    private var shownSlot = Slot.NONE
+    private var isManualVisible = false
+    private var isMorePageVisible = false
+    private var manualTool = ManualTool.LIGHT
+    private val toolButtons = ArrayList<Pair<RoundButton, TextView>>()
+
+    private enum class ManualTool(val label: String) {
+        LIGHT("Luce"), SHADOWS("Ombre"), WHITE("Bianco"), FOCUS("Fuoco"), TIME("Tempo"), ISO("ISO");
+
+        val glyph: Glyph get() = when (this) {
+            LIGHT -> Glyphs.light
+            SHADOWS -> Glyphs.shadows
+            WHITE -> Glyphs.white
+            FOCUS -> Glyphs.focus
+            TIME -> Glyphs.clock
+            ISO -> Glyphs.iso
+        }
+    }
+
+    private val turnSpring = Spring(0f, 260f, 27f, 0.05f)
+    private val turnMotion = Motion { dt ->
+        val m = turnSpring.step(dt)
+        applyTurn()
+        m
+    }
+
+    private fun setupScreen() {
+        val b = binding
+        b.btnStylesToggle.apply { glyph = Glyphs.styles; glyphSize = 28f }
+        b.btnCameraSettings.apply { glyph = Glyphs.gear; glyphSize = 27f }
+        b.btnQuickShareToggle.glyph = Glyphs.share
+        b.btnSwitchCamera.apply { glyph = Glyphs.flip; glyphSize = 27f }
+        b.btnOneHandZoom.apply { glyph = Glyphs.zoom; glyphSize = 24f; caption = "Zoom+" }
+        b.btnZoomStabilization.apply { glyph = Glyphs.steady; glyphSize = 24f; clear = true }
+        b.quickVideoLockPill.glyph = Glyphs.lockOpen
+        b.btnShareMore.apply { glyph = Glyphs.more; glyphSize = 22f }
+        b.primaryModeSwitch.apply {
+            tall = 52f
+            setItems(listOf(ConnectedGroup.Item(null, "Foto", Glyphs.photo, 92f, 72f), ConnectedGroup.Item(null, "Video", Glyphs.video, 92f, 72f)), 0)
+            onPick = { if (it == 0) goToPhoto() else goToVideo() }
+        }
+        b.modeGroup.apply { setPadding(dp(6), dp(4), dp(6), dp(4)) }
+        b.styleGroup.apply {
+            setPadding(dp(60), dp(4), dp(60), dp(4))
+            pad = 15f
+            setItems(Look.entries.map { ConnectedGroup.Item(it.label, "Stile ${it.label}") }, 0)
+            onPick = { chooseLook(Look.entries[it]) }
+        }
+        for (view in listOf(b.modeGroup, b.styleGroup)) view.backdrop = b.viewfinderCard
+        b.zoomBar.backdrop = b.viewfinderCard
+        b.manualSlider.backdrop = b.viewfinderCard
+        b.focusView.backdrop = b.viewfinderCard
+        for (tool in ManualTool.entries) {
+            val button = RoundButton(this).apply {
+                glyph = tool.glyph
+                glyphSize = 24f
+                contentDescription = tool.label
+                setOnClickListener { haptics.tick(it); manualTool = tool; syncManual(animate = true) }
+            }
+            val name = TextView(this).apply {
+                text = tool.label
+                textSize = 12f
+                typeface = Fonts.weight(600)
+                gravity = Gravity.CENTER
+                includeFontPadding = false
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            val cell = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                addView(button, LinearLayout.LayoutParams(dp(47), dp(47)))
+                addView(name, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) })
+            }
+            toolButtons.add(button to name)
+            b.manualTools.addView(cell, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
+        }
+        for (text in listOf(b.tvRecTimer, b.tvNotice)) {
+            text.typeface = Fonts.weight(if (text === b.tvRecTimer) 700 else 600)
+            Fonts.round(text.paint)
+        }
+        dressScreen()
+        b.viewfinderContent.addOnLayoutChangeListener { _, l, t, r, bt, ol, ot, or, ob ->
+            if ((r - l != or - ol || bt - t != ob - ot) && styleGlass.open.value > 0f) drawGlass()
+        }
+        b.rootLayout.addOnLayoutChangeListener { _, l, t, r, bt, ol, ot, or, ob ->
+            if (r - l != or - ol || bt - t != ob - ot) b.rootLayout.post { buildStage() }
+        }
+    }
+
+    /** I colori del tema del telefono, su ogni comando. Cambiando sfondo del telefono cambiano anche qui. */
+    private fun dressScreen() {
+        val next = PhoneColors(this)
+        if (::colors.isInitialized && next == colors) return
+        colors = next
+        val b = binding
+        for (v in listOf(b.btnStylesToggle, b.btnCameraSettings, b.btnQuickShareToggle, b.btnSwitchCamera, b.btnOneHandZoom, b.btnZoomStabilization, b.quickVideoLockPill, b.btnShareMore)) v.colors = next
+        for (v in listOf(b.primaryModeSwitch, b.modeGroup, b.styleGroup)) v.colors = next
+        for ((button, name) in toolButtons) { button.colors = next; name.setTextColor(next.faint) }
+        b.zoomBar.colors = next
+        b.manualSlider.colors = next
+        b.focusView.colors = next
+        b.btnShutter.colors = next
+        b.countView.colors = next
+        b.settingsSheet.colors = next
+        b.morePage.colors = next
+        shownBadges = ""
+    }
+
+    private fun applySystemBarInsets() {
+        ViewCompat.setOnApplyWindowInsetsListener(binding.rootLayout) { _, windowInsets ->
+            // Anche con l'ora nascosta il suo posto resta contato: i tasti non si devono muovere quando sparisce
+            val bars = windowInsets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.systemBars())
+            val hole = windowInsets.getInsets(WindowInsetsCompat.Type.displayCutout())
+            val top = max(bars.top, hole.top)
+            val bottom = max(bars.bottom, hole.bottom)
+            if (top != insetTopPx || bottom != insetBottomPx) {
+                insetTopPx = top
+                insetBottomPx = bottom
+                stage = null
+            }
+            if (stage == null) binding.rootLayout.post { buildStage() }
+            windowInsets
+        }
+        ViewCompat.requestApplyInsets(binding.rootLayout)
+    }
+
+    /** Mette i tasti al loro posto: si fa una volta, e di nuovo solo se lo schermo cambia misura. */
+    private fun buildStage() {
+        val b = binding
+        val w = b.rootLayout.width
+        val h = b.rootLayout.height
+        if (w == 0 || h == 0 || isDestroyed) return
+        val d = dens
+        val g = StageGeometry(w / d, h / d, insetTopPx / d, insetBottomPx / d)
+        stage = g
+        fun centre(view: View, x: Float, y: Float) {
+            val lp = view.layoutParams
+            view.translationX = x * d - lp.width / 2f
+            view.translationY = y * d - lp.height / 2f
+        }
+        centre(b.btnGallery, g.sideX[0], g.shutterY)
+        centre(b.btnQuickShareToggle, g.sideX[1], g.shutterY)
+        centre(b.quickVideoLockPill, g.sideX[1], g.shutterY)
+        centre(b.btnShutter, g.middle, g.shutterY)
+        centre(b.btnOneHandZoom, g.sideX[2], g.shutterY)
+        centre(b.btnSwitchCamera, g.sideX[3], g.shutterY)
+        val low = g.lowTop + g.lowRow / 2f
+        centre(b.btnStylesToggle, g.sideX[0], low)
+        centre(b.btnCameraSettings, g.sideX[3], low)
+        b.primaryModeSwitch.translationY = g.lowTop * d
+        for (row in listOf<View>(b.modeGroup, b.styleScroll)) row.translationY = (g.slotY - 24f) * d
+        val slotWide = min(360f, g.width - 24f)
+        resize(b.manualSlider, (slotWide * d).roundToInt(), dp(48))
+        centre(b.manualSlider, g.middle, g.slotY)
+        resize(b.quickShareDock, (slotWide * d).roundToInt(), dp(52))
+        centre(b.quickShareDock, g.middle, g.slotY)
+        val toolsLeft = g.sideX[0] + g.round / 2f + 6f
+        resize(b.manualTools, ((g.width - 6f - toolsLeft) * d).roundToInt(), dp(68))
+        b.manualTools.translationX = toolsLeft * d
+        b.manualTools.translationY = (g.lowTop + 2f) * d
+        b.settingsSheet.translationY = g.sheetTop * d
+        resize(b.settingsSheet, ViewGroup.LayoutParams.MATCH_PARENT, (h - g.sheetTop * d).roundToInt())
+        b.settingsSheet.setFloor(insetBottomPx)
+        b.morePage.setEdges(insetTopPx, insetBottomPx)
+        stageMotion.stop()
+        syncStage(animate = false)
+    }
+
+    private fun resize(view: View, width: Int, height: Int) {
+        val lp = view.layoutParams
+        if (lp.width == width && lp.height == height) return
+        lp.width = width
+        lp.height = height
+        view.layoutParams = lp
+    }
+
+    private fun isWide16x9ViewfinderActive(): Boolean = isVideoMode || isQuickVideoRebindSession || photoAspectRatio == PhotoAspectRatio.RATIO_16_9
+
+    /** Porta il mirino alla forma che serve adesso. [animate]: con la molla, altrimenti di colpo. */
+    private fun syncStage(animate: Boolean = true) {
+        val tall = isWide16x9ViewfinderActive()
+        val goal = if (tall) 1f else 0f
+        stageTall.target = goal
+        stageLow.target = goal
+        stageOpen.target = if (isSettingsPanelVisible) 1f else 0f
+        if (!animate || stage == null || !Motion.wanted || !binding.rootLayout.isLaidOut) {
+            stageTall.jump(goal)
+            stageLow.jump(goal)
+            stageOpen.jump(stageOpen.target)
+            placeViewfinder()
+        } else if (!(stageTall.still && stageLow.still && stageOpen.still)) {
+            stageMotion.start()
+        }
+        // In 16:9 l'immagine arriva in cima: ora e batteria le starebbero sopra
+        val bars = WindowInsetsControllerCompat(window, binding.rootLayout)
+        if (tall && !isMorePageVisible) {
+            bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            bars.hide(WindowInsetsCompat.Type.statusBars())
+        } else {
+            bars.show(WindowInsetsCompat.Type.statusBars())
+        }
+    }
+
+    private fun placeViewfinder() {
+        val g = stage ?: return
+        val b = binding
+        val d = dens
+        g.viewfinder(stageTall.value, stageLow.value, stageOpen.value, stageNow)
+        val left = (stageNow[0] * d).roundToInt()
+        val top = (stageNow[1] * d).roundToInt()
+        val wide = (stageNow[2] * d).roundToInt() - left
+        val tall = (stageNow[3] * d).roundToInt() - top
+        for (view in listOf(b.viewfinderCard, b.focusView)) {
+            val lp = view.layoutParams as FrameLayout.LayoutParams
+            if (lp.leftMargin != left || lp.topMargin != top || lp.width != wide || lp.height != tall) {
+                lp.leftMargin = left; lp.topMargin = top; lp.width = wide; lp.height = tall
+                view.layoutParams = lp
+            }
+        }
+        b.viewfinderCard.corner = 40f * d
+        val lift = g.barLift * stageOpen.value
+        val up = stageTall.value.coerceIn(0f, 1f)
+        b.zoomBar.translationY = (g.barTop - 12f - lift) * d
+        b.btnZoomStabilization.translationX = (stageNow[0] + 9f) * d
+        b.btnZoomStabilization.translationY = (g.barTop + 2f - lift) * d
+        b.focusView.floor = (g.barTop - lift - 10f - stageNow[1]) * d
+        b.badges.translationX = (stageNow[0] + 12f) * d
+        b.badges.translationY = g.badgeTop(up) * d
+        b.tvRecTimer.translationY = (max(stageNow[1] + 16f, g.badgeTop(1f) - 4f)) * d
+        b.tvNotice.translationY = (stageNow[1] + (stageNow[3] - stageNow[1]) * 0.42f) * d
+        b.countView.translationY = (stageNow[1] + (stageNow[3] - stageNow[1]) * 0.46f - 82f) * d
+        b.zoomMinimapView.translationX = -(g.width - stageNow[2] + 12f) * d
+        b.zoomMinimapView.translationY = (stageNow[1] + 14f + (g.badgeTop(1f) - 8f) * up) * d
+        b.styleTitles.translationY = (stageNow[1] + 56f * up) * d
+        b.bottomScrim.alpha = 0.7f * stageLow.value.coerceIn(0f, 1f)
+        val glassy = stageLow.value > 0.6f
+        b.modeGroup.overImage = glassy
+        b.styleGroup.overImage = glassy
+        b.manualSlider.overImage = glassy
+        // Il vetro guarda ciò che ha dietro: se l'immagine si sposta va ridisegnato
+        b.zoomBar.invalidate()
+        if (glassy) { b.modeGroup.invalidate(); b.styleGroup.invalidate(); b.manualSlider.invalidate() }
+    }
+
+    // ---- icone dritte per chi guarda, comunque si tenga il telefono
+
+    private fun turnIcons(rotation: Int) {
+        val wanted = if (isSystemAutoRotateEnabled()) surfaceRotationToDeg(rotation).toFloat() else 0f
+        val delta = normalizeAngleDelta(wanted - turnSpring.target)
+        if (abs(delta) < 1f) return
+        turnSpring.target += delta
+        if (Motion.wanted) turnMotion.start() else { turnSpring.jump(turnSpring.target); applyTurn() }
+    }
+
+    private fun applyTurn() {
+        val v = turnSpring.value
+        val b = binding
+        for (view in listOf(b.btnStylesToggle, b.btnCameraSettings, b.btnQuickShareToggle, b.btnSwitchCamera, b.btnOneHandZoom, b.btnZoomStabilization, b.quickVideoLockPill)) view.turn = v
+        b.primaryModeSwitch.turn = v
+        b.zoomBar.turn = v
+        b.ivLastPhoto.rotation = v
+        b.countView.turn = v
+    }
+
+    // ---- aggiornamento
+
+    private val refreshRunnable = Runnable { refreshNow() }
+
+    /** Riallinea la schermata allo stato dell'app. Si può chiamare quante volte si vuole: lavora una volta sola. */
+    private fun refreshScreen() {
+        mainHandler.removeCallbacks(refreshRunnable)
+        mainHandler.post(refreshRunnable)
+    }
+
+    private fun refreshNow() {
+        if (isDestroyed) return
+        syncModes()
+        syncZoomBar()
+        syncShutter()
+        syncBadges()
+        syncButtons()
+        syncSlot()
+        syncManual(animate = false)
+        if (isSettingsPanelVisible) syncRows()
+        if (isMorePageVisible) syncMorePage()
+    }
+
+    private val photoModes = listOf(PhotoMode.NIGHT, PhotoMode.PORTRAIT, PhotoMode.STANDARD, PhotoMode.MACRO)
+    private val videoModes = listOf(VideoSubMode.STANDARD, VideoSubMode.NIGHT)
+
+    private fun syncModes() {
+        val group = binding.modeGroup
+        if (isVideoMode) {
+            group.setItems(videoModes.map { val t = if (it == VideoSubMode.NIGHT) "Notturno" else "Video"; ConnectedGroup.Item(t, "Modalità $t") }, videoModes.indexOf(currentVideoSubMode))
+        } else {
+            group.setItems(photoModes.map { ConnectedGroup.Item(it.label, "Modalità ${it.label}") }, photoModes.indexOf(currentPhotoMode))
+        }
+        binding.primaryModeSwitch.choose(if (isVideoMode) 1 else 0)
+    }
+
+    /** I numeri della barra per la modalità in uso, e lo zoom di adesso. */
+    private fun syncZoomBar() {
+        val most = getEffectiveMaxDisplayZoom()
+        val stops = getActiveZoomMilestones().filter { it <= 10.05f && it <= most + 0.05f }.ifEmpty { listOf(1f) }
+        binding.zoomBar.scale = ZoomScale(stops.toFloatArray(), max(most, stops.last()))
+        showZoom()
+    }
+
+    /** L'unico posto che scrive lo zoom sullo schermo: lo stesso valore che muove l'immagine. */
+    private fun showZoom() {
+        binding.zoomBar.zoom = desiredZoomRatio
+        if (isOneHandZoomDragging && oneHandZoomMoved) binding.btnOneHandZoom.caption = ZoomScale.label(desiredZoomRatio)
+    }
+
+    private val isRecordingNow: Boolean get() = activeRecording != null || isDualStreamVideoRecording || isQuickVideoRecording
+
+    private fun syncShutter() {
+        val b = binding.btnShutter
+        b.face = when {
+            isQuickVideoRecording && !isQuickVideoLocked -> ShutterView.Face.HOLDING
+            isRecordingNow -> ShutterView.Face.RECORDING
+            isVideoMode -> ShutterView.Face.VIDEO
+            else -> ShutterView.Face.PHOTO
+        }
+        b.working = !isVideoMode && !isQuickVideoRecording && (isCapturing || activeCountdown != null)
+        b.contentDescription = when {
+            isRecordingNow -> "Ferma il video"
+            isVideoMode -> "Registra"
+            activeCountdown != null -> "Annulla il timer"
+            else -> "Scatta"
+        }
+        if (b.face != ShutterView.Face.HOLDING) b.slide = 0f
+    }
+
+    private var shownBadges = ""
+
+    /** In alto solo ciò che è acceso; un tocco lo spegne. */
+    private fun syncBadges() {
+        val on = ArrayList<Pair<String, () -> Unit>>()
+        if (isVideoMode) {
+            if (flashMode == FlashMode.TORCH) on.add("Torcia" to { setFlashModeSetting(FlashMode.OFF) })
+            if (activeVideoHdr.isNotEmpty()) on.add(activeVideoHdr to { setHevcVideoEnabled(false) })
+        } else {
+            if (flashMode != FlashMode.OFF && currentPhotoMode != PhotoMode.NIGHT) {
+                val name = when (flashMode) { FlashMode.AUTO -> "Flash auto"; FlashMode.TORCH -> "Torcia"; else -> "Flash" }
+                on.add(name to { setFlashModeSetting(FlashMode.OFF) })
+            }
+            if (timerSeconds > 0) on.add("Timer $timerSeconds s" to { setTimerSetting(0) })
+            if (currentPhotoMode == PhotoMode.STANDARD && highResWanted()) on.add(highResLabel() to { setHighRes(false) })
+            if (rawDngEnabled && currentSensorSupportsRaw && currentPhotoMode == PhotoMode.STANDARD) on.add("RAW" to { setRawDngEnabled(false) })
+        }
+        if (hasAnyDockManualOverride() || styleShadowsOffset != 0) on.add("Manuale" to { styleShadowsOffset = 0; resetManualControls(); applyLiveStylePreview() })
+        val glassy = isWide16x9ViewfinderActive()
+        val key = on.joinToString("|") { it.first } + glassy
+        if (key == shownBadges) return
+        shownBadges = key
+        val row = binding.badges
+        row.removeAllViews()
+        for ((name, off) in on) {
+            val chip = ConnectedGroup(this).apply {
+                tall = 28f
+                pad = 11f
+                textSize = 13f
+                colors = this@MainActivity.colors
+                overImage = glassy
+                backdrop = binding.viewfinderCard
+                setItems(listOf(ConnectedGroup.Item(name, "$name: tocca per spegnere")), -1)
+                onPick = { haptics.tick(this); if (activeRecording == null) off() }
+            }
+            row.addView(chip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(28)).apply { rightMargin = dp(5) })
+        }
+    }
+
+    /** Mostra o nasconde con una dissolvenza breve. Chiederlo di nuovo non la fa ripartire. */
+    private fun fadeTo(view: View, shown: Boolean, animate: Boolean = true) {
+        val goal = if (shown) 1f else 0f
+        if (view.getTag(R.id.rootLayout) == shown && (animate || view.alpha == goal)) return
+        view.setTag(R.id.rootLayout, shown)
+        view.animate().cancel()
+        if (shown) view.visibility = View.VISIBLE
+        if (!animate || !view.isLaidOut) {
+            view.alpha = goal
+            view.visibility = if (shown) View.VISIBLE else View.INVISIBLE
+            return
+        }
+        view.animate().alpha(goal).setDuration(140L).withEndAction { if (!shown) view.visibility = View.INVISIBLE }.start()
+    }
+
+    /** Quali tasti si vedono: registrando restano solo quelli che servono. */
+    private fun syncButtons() {
+        val b = binding
+        val quiet = isRecordingNow
+        val manual = isManualVisible
+        for (view in listOf(b.btnGallery, b.btnSwitchCamera)) fadeTo(view, !quiet)
+        fadeTo(b.btnQuickShareToggle, !quiet)
+        fadeTo(b.btnStylesToggle, !quiet)
+        fadeTo(b.primaryModeSwitch, !quiet && !manual)
+        fadeTo(b.btnCameraSettings, !quiet && !manual)
+        fadeTo(b.manualTools, !quiet && manual)
+        fadeTo(b.badges, !quiet && !isSettingsPanelVisible)
+        fadeTo(b.btnOneHandZoom, oneHandZoomEnabled && !(isQuickVideoRecording && !isQuickVideoLocked))
+        b.btnQuickShareToggle.on = isShareDockVisible
+        b.btnGallery.isEnabled = !quiet
+        b.btnStylesToggle.apply {
+            glyph = if (manual) Glyphs.close else Glyphs.styles
+            glyphSize = if (manual) 24f else 28f
+            on = isStylesPanelVisible && !manual
+            dot = !manual && currentLook != Look.ORIGINAL
+            contentDescription = when {
+                manual -> "Chiudi i controlli manuali"
+                isStylesPanelVisible -> "Chiudi gli stili"
+                currentLook != Look.ORIGINAL -> "Stili: ${currentLook.label}"
+                else -> "Stili"
+            }
+        }
+        b.zoomBar.isEnabled = true
+    }
+
+    /** La riga che cambia: modalità, nomi degli stili, cursore manuale o social. Una cosa alla volta. */
+    private fun syncSlot(animate: Boolean = true) {
+        val b = binding
+        val next = when {
+            isRecordingNow -> if (isShareDockVisible) Slot.SOCIAL else Slot.NONE
+            isShareDockVisible -> Slot.SOCIAL
+            isManualVisible -> Slot.MANUAL
+            isStylesPanelVisible -> Slot.STYLES
+            else -> Slot.MODES
+        }
+        if (next == shownSlot) return
+        shownSlot = next
+        fun swap(view: View, slot: Slot) {
+            val shown = next == slot
+            if (shown && view.visibility != View.VISIBLE) view.alpha = 0f
+            fadeTo(view, shown, animate)
+        }
+        swap(b.modeGroup, Slot.MODES)
+        swap(b.styleScroll, Slot.STYLES)
+        swap(b.manualSlider, Slot.MANUAL)
+        swap(b.quickShareDock, Slot.SOCIAL)
+        if (next == Slot.SOCIAL && animate && Motion.wanted) {
+            b.quickShareDock.scaleX = 0.86f
+            b.quickShareDock.scaleY = 0.86f
+            b.quickShareDock.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(360L).setInterpolator(iosSpringTactile).start()
+        } else {
+            b.quickShareDock.scaleX = 1f
+            b.quickShareDock.scaleY = 1f
+        }
+    }
+
     private fun setupUiListeners() {
-        binding.zoomMinimapView.onToggleExpand = {
-            haptics.click(binding.zoomMinimapView)
+        val b = binding
+        b.btnGrantPermission.setOnClickListener { haptics.click(it); askCameraPermission() }
+        b.zoomMinimapView.onToggleExpand = {
+            haptics.click(b.zoomMinimapView)
             isZoomMinimapExpanded = !isZoomMinimapExpanded
             savePreferences()
-            binding.zoomMinimapView.isExpanded = isZoomMinimapExpanded
+            b.zoomMinimapView.isExpanded = isZoomMinimapExpanded
             applyZoomMinimapSize(animate = true)
         }
-        binding.zoomMinimapView.onRecenterTap = {
-            haptics.confirm(binding.zoomMinimapView)
-            pulseTapAnimation(binding.zoomMinimapView)
+        b.zoomMinimapView.onRecenterTap = {
+            haptics.confirm(b.zoomMinimapView)
+            pulseTapAnimation(b.zoomMinimapView)
             recenterZoomMinimapAndLockFocus()
         }
-
-        binding.btnGrantPermission.setOnClickListener {
+        b.btnZoomStabilization.setOnClickListener { haptics.confirm(it); toggleZoomStabilizationLock() }
+        b.btnStylesToggle.setOnClickListener {
             haptics.click(it)
-            pulseTapAnimation(it)
-            askCameraPermission()
+            if (isManualVisible) setManualVisible(false) else setStylesPanelVisible(!isStylesPanelVisible)
         }
-
-        binding.settingsPanelInclude.btnRes12Mp.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            setRearHighRes50Mp(false)
-        }
-
-        binding.settingsPanelInclude.btnRes50Mp.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            if (!isFrontCamera) {
-                setRearHighRes50Mp(true)
-            }
-        }
-
-        binding.settingsPanelInclude.btn50MpLowLightAuto.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            if (!smart50MpLowLightHdrPlus) {
-                smart50MpLowLightHdrPlus = true
-                savePreferences()
-                updateSettingsPanelUi()
-                showModeBanner("${activePixelLensProfile.rearHighResLabel} al buio • Auto ${activePixelLensProfile.rearStandardLabel} HDR+ multi-frame", durationMs = 1800L)
-            }
-        }
-
-        binding.settingsPanelInclude.btn50MpLowLightForce.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            if (smart50MpLowLightHdrPlus) {
-                smart50MpLowLightHdrPlus = false
-                savePreferences()
-                updateSettingsPanelUi()
-                showModeBanner("${activePixelLensProfile.rearHighResLabel} al buio • Sempre ${activePixelLensProfile.rearHighResLabel} HI RES", durationMs = 1800L)
-            }
-        }
-
-        binding.btnStylesToggle.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            setStylesPanelVisible(!isStylesPanelVisible)
-        }
-
-        // Controlli Stili stile Pixel Camera (pillola in alto + frecce laterali + sotto-barra compatta sotto l'otturatore)
-        binding.pixelStylesOverlay.tvPixelStyleActivePill.setOnClickListener {
-            haptics.tick(it)
-            pulseTapAnimation(it)
-            toggleStylesPresetStrip(!isStylesPresetStripOpen)
-        }
-        binding.pixelStylesOverlay.btnStylePrevArrow.setOnClickListener {
-            haptics.tick(it)
-            pulseTapAnimation(it)
-            stepPhotoStyleCarousel(delta = -1)
-        }
-        binding.pixelStylesOverlay.btnStyleNextArrow.setOnClickListener {
-            haptics.tick(it)
-            pulseTapAnimation(it)
-            stepPhotoStyleCarousel(delta = +1)
-        }
-
-        binding.pixelStylesOverlay.btnStyleOriginal.setOnClickListener { selectPhotoStyle(PhotoStyle.ORIGINAL, it) }
-        binding.pixelStylesOverlay.btnStyleVivid.setOnClickListener { selectPhotoStyle(PhotoStyle.VIVID, it) }
-        binding.pixelStylesOverlay.btnStyleWarm.setOnClickListener { selectPhotoStyle(PhotoStyle.WARM, it) }
-        binding.pixelStylesOverlay.btnStyleCool.setOnClickListener { selectPhotoStyle(PhotoStyle.COOL, it) }
-        binding.pixelStylesOverlay.btnStyleContrast.setOnClickListener { selectPhotoStyle(PhotoStyle.CONTRAST, it) }
-        binding.pixelStylesOverlay.btnStyleCinema.setOnClickListener { selectPhotoStyle(PhotoStyle.CINEMA, it) }
-        binding.pixelStylesOverlay.btnStyleFilm.setOnClickListener { selectPhotoStyle(PhotoStyle.FILM, it) }
-        binding.pixelStylesOverlay.btnStyleBw.setOnClickListener { selectPhotoStyle(PhotoStyle.BW, it) }
-        binding.pixelStylesOverlay.btnStyleBwDramatic.setOnClickListener { selectPhotoStyle(PhotoStyle.BW_DRAMATIC, it) }
-
-        binding.stylesPanelInclude.dockSubBack.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            switchStylesDockLevel(enterStylesSubDock = false, animate = true)
-        }
-        binding.stylesPanelInclude.dockSubStylePreset.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            if (activeStyleTuneTab != null) {
-                activeStyleTuneTab = null
-                updateStylesPanelUi()
-                syncModalPanelChrome()
-            } else {
-                toggleStylesPresetStrip(!isStylesPresetStripOpen)
-            }
-        }
-        binding.stylesPanelInclude.dockSubBrightness.setOnClickListener { selectStyleSubTab(StyleTab.BRIGHTNESS, it) }
-        binding.stylesPanelInclude.dockSubContrast.setOnClickListener { selectStyleSubTab(StyleTab.CONTRAST, it) }
-        binding.stylesPanelInclude.dockSubSaturation.setOnClickListener { selectStyleSubTab(StyleTab.SATURATION, it) }
-        binding.stylesPanelInclude.dockSubWarmth.setOnClickListener { selectStyleSubTab(StyleTab.WARMTH, it) }
-        binding.stylesPanelInclude.dockSubReset.setOnClickListener {
-            haptics.confirm(it)
-            pulseTapAnimation(it)
-            resetPhotoStyles()
-        }
-
-        // Pulsante Stabilizzazione dello zoom (icona mano >= 15x stile Google Camera)
-        binding.btnZoomStabilization.setOnClickListener {
-            haptics.confirm(it)
-            pulseTapAnimation(it)
-            if (isZoomWheelVisible) {
-                mainHandler.removeCallbacks(hideZoomWheelRunnable)
-                mainHandler.postDelayed(hideZoomWheelRunnable, 2200L)
-            }
-            toggleZoomStabilizationLock()
-        }
-
-        // Pulsante Suite Magic Capture (Pixel 11 / 11 Pro / 11 Pro XL) tra Condividi e Otturatore
-        binding.btnMagicCapture.setOnClickListener {
-            if (activeRecording != null || isCapturing) return@setOnClickListener
-            haptics.confirm(it)
-            pulseTapAnimation(it)
-            toggleMagicCaptureMode()
-        }
-        binding.btnMagicCapture.setOnLongClickListener {
-            if (activeRecording != null) return@setOnLongClickListener true
-            haptics.confirm(it)
-            pulseTapAnimation(it)
-            setMagicPanelVisible(!isMagicPanelVisible)
-            true
-        }
-
-        // Barra rapida Magic Capture nel mirino
-        binding.btnMagicBoostToggle.setOnClickListener {
-            if (activeRecording != null) return@setOnClickListener
-            haptics.click(it)
-            pulseTapAnimation(it)
-            setMagicVideoBoostEnabled(!magicVideoBoostEnabled)
-        }
-        binding.btnMagicStableToggle.setOnClickListener {
-            if (activeRecording != null) return@setOnClickListener
-            haptics.click(it)
-            pulseTapAnimation(it)
-            setMagicProStableEnabled(!magicProStableEnabled)
-        }
-        binding.btnMagicAutoEditToggle.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            magicAutoEditEnabled = !magicAutoEditEnabled
+        b.btnCameraSettings.setOnClickListener { haptics.click(it); setSettingsPanelVisible(true) }
+        b.settingsSheet.onDone = { haptics.click(b.settingsSheet); setSettingsPanelVisible(false) }
+        b.settingsSheet.onManual = { haptics.click(b.settingsSheet); setSettingsPanelVisible(false); setManualVisible(true) }
+        b.settingsSheet.onMore = { haptics.click(b.settingsSheet); setMorePageVisible(true) }
+        b.morePage.onBack = { haptics.click(b.morePage); setMorePageVisible(false) }
+        b.morePage.onVolume = {
+            haptics.tick(b.morePage)
+            volumeKeyAction = VolumeKeyAction.values()[it]
             savePreferences()
-            updateMagicCaptureUi()
-            updateMagicPanelUi()
-            showModeBanner(
-                if (magicAutoEditEnabled) "Magic Capture • Modifica automatica attiva"
-                else "Magic Capture • Scatti originali (Auto Edit disattivo)",
-                durationMs = 1500L
-            )
+            syncMorePage()
         }
-        binding.btnMagicSuiteSheet.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            setMagicPanelVisible(!isMagicPanelVisible)
-        }
+        b.morePage.onReport = { haptics.confirm(b.morePage); shareCameraDiagnostics() }
+        b.manualSlider.onSlide = { haptics.tick(b.manualSlider); applyManualTool(it) }
+        b.manualSlider.onDone = { refreshScreen() }
 
-        // Pannello completo Suite Magic Capture
-        binding.magicPanelInclude.btnCloseMagicPanel.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            setMagicPanelVisible(false)
-        }
-        binding.magicPanelInclude.btnMagicBoostOff.setOnClickListener {
-            if (activeRecording != null) return@setOnClickListener
-            haptics.click(it); pulseTapAnimation(it); setMagicVideoBoostEnabled(false)
-        }
-        binding.magicPanelInclude.btnMagicBoostOn.setOnClickListener {
-            if (activeRecording != null) return@setOnClickListener
-            haptics.click(it); pulseTapAnimation(it); setMagicVideoBoostEnabled(true)
-        }
-        binding.magicPanelInclude.btnMagicStableOff.setOnClickListener {
-            if (activeRecording != null) return@setOnClickListener
-            haptics.click(it); pulseTapAnimation(it); setMagicProStableEnabled(false)
-        }
-        binding.magicPanelInclude.btnMagicStableOn.setOnClickListener {
-            if (activeRecording != null) return@setOnClickListener
-            haptics.click(it); pulseTapAnimation(it); setMagicProStableEnabled(true)
-        }
-        binding.magicPanelInclude.btnMagicAutoManual.setOnClickListener {
-            haptics.click(it); pulseTapAnimation(it)
-            magicAutoShotsLevel = MagicAutoShotsLevel.MANUAL
-            savePreferences(); updateMagicPanelUi()
-        }
-        binding.magicPanelInclude.btnMagicAutoBalanced.setOnClickListener {
-            haptics.click(it); pulseTapAnimation(it)
-            magicAutoShotsLevel = MagicAutoShotsLevel.AUTO
-            savePreferences(); updateMagicPanelUi()
-        }
-        binding.magicPanelInclude.btnMagicAutoMax.setOnClickListener {
-            haptics.click(it); pulseTapAnimation(it)
-            magicAutoShotsLevel = MagicAutoShotsLevel.MAX
-            savePreferences(); updateMagicPanelUi()
-        }
-        binding.magicPanelInclude.btnMagicAutoEditOff.setOnClickListener {
-            haptics.click(it); pulseTapAnimation(it)
-            magicAutoEditEnabled = false
-            savePreferences(); updateMagicCaptureUi(); updateMagicPanelUi()
-        }
-        binding.magicPanelInclude.btnMagicAutoEditOn.setOnClickListener {
-            haptics.click(it); pulseTapAnimation(it)
-            magicAutoEditEnabled = true
-            savePreferences(); updateMagicCaptureUi(); updateMagicPanelUi()
-        }
-        binding.magicPanelInclude.btnMagicLimit2m.setOnClickListener {
-            haptics.click(it); pulseTapAnimation(it)
-            magicLimit2MinEnabled = true
-            savePreferences(); updateMagicPanelUi()
-        }
-        binding.magicPanelInclude.btnMagicLimitUnl.setOnClickListener {
-            haptics.click(it); pulseTapAnimation(it)
-            magicLimit2MinEnabled = false
-            savePreferences(); updateMagicPanelUi()
-        }
-        binding.magicPanelInclude.btnLaunchPhoto.setOnClickListener {
-            haptics.click(it); pulseTapAnimation(it)
-            appLaunchMode = AppLaunchMode.PHOTO
-            savePreferences(); updateMagicPanelUi()
-            showModeBanner("Avvio app: Foto", durationMs = 1400L)
-        }
-        binding.magicPanelInclude.btnLaunchVideo.setOnClickListener {
-            haptics.click(it); pulseTapAnimation(it)
-            appLaunchMode = AppLaunchMode.VIDEO
-            savePreferences(); updateMagicPanelUi()
-            showModeBanner("Avvio app: Video", durationMs = 1400L)
-        }
-        binding.magicPanelInclude.btnLaunchMagic.setOnClickListener {
-            haptics.click(it); pulseTapAnimation(it)
-            appLaunchMode = AppLaunchMode.MAGIC_CAPTURE
-            savePreferences(); updateMagicPanelUi()
-            showModeBanner("Avvio app: Magic Capture", durationMs = 1400L)
-        }
-
-        binding.magicPanelInclude.magicFrameSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                if (!fromUser) return
-                loadMagicFramePreviewAtProgress(progress)
+        b.zoomBar.listener = object : ZoomBarView.Listener {
+            override fun onPress(zoom: Float) = anticipateLensTap(zoomOfStop(zoom))
+            override fun onStop(zoom: Float) {
+                haptics.tick(b.zoomBar)
+                closeSocial()
+                smoothAnimateZoomTo(zoomOfStop(zoom))
             }
-            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-            override fun onStopTrackingTouch(seekBar: SeekBar?) {
-                haptics.tick(seekBar)
-            }
-        })
-        binding.magicPanelInclude.btnMagicSaveFrame.setOnClickListener {
-            haptics.confirm(it)
-            pulseTapAnimation(it)
-            saveSelectedMagicFrameHd()
-        }
-
-        // Dock Google Camera (Stili | Foto Notturna | Ombre | Esposizione | Bilanciamento bianco | Messa a fuoco | Tempo di esposizione | ISO | Reimposta)
-        binding.stylesPanelInclude.btnStylesHandle.setOnClickListener {
-            haptics.tick(it)
-            setStylesPanelVisible(false)
-        }
-        binding.stylesPanelInclude.dockItemStyles.setOnClickListener { selectDockTool(DockTool.STYLES, it) }
-        binding.stylesPanelInclude.dockItemNight.setOnClickListener { selectDockTool(DockTool.NIGHT_SIGHT, it) }
-        binding.stylesPanelInclude.dockItemShadows.setOnClickListener { selectDockTool(DockTool.SHADOWS, it) }
-        binding.stylesPanelInclude.dockItemExposure.setOnClickListener { selectDockTool(DockTool.EXPOSURE, it) }
-        binding.stylesPanelInclude.dockItemWb.setOnClickListener { selectDockTool(DockTool.WB, it) }
-        binding.stylesPanelInclude.dockItemFocus.setOnClickListener { selectDockTool(DockTool.FOCUS, it) }
-        binding.stylesPanelInclude.dockItemShutter.setOnClickListener { selectDockTool(DockTool.SHUTTER, it) }
-        binding.stylesPanelInclude.dockItemIso.setOnClickListener { selectDockTool(DockTool.ISO, it) }
-        binding.stylesPanelInclude.dockItemReset.setOnClickListener {
-            haptics.confirm(it)
-            pulseTapAnimation(it)
-            resetAllStylesAndDockControls()
-        }
-
-        binding.pixelStylesOverlay.btnDockNightOff.setOnClickListener { setDockNightSightMode(NightSightQuickMode.OFF, it) }
-        binding.pixelStylesOverlay.btnDockNightAuto.setOnClickListener { setDockNightSightMode(NightSightQuickMode.AUTO, it) }
-        binding.pixelStylesOverlay.btnDockNightOn.setOnClickListener { setDockNightSightMode(NightSightQuickMode.ON, it) }
-
-        val dockWbButtons = listOf(
-            binding.pixelStylesOverlay.btnDockWb0,
-            binding.pixelStylesOverlay.btnDockWb1,
-            binding.pixelStylesOverlay.btnDockWb2,
-            binding.pixelStylesOverlay.btnDockWb3,
-            binding.pixelStylesOverlay.btnDockWb4,
-            binding.pixelStylesOverlay.btnDockWb5
-        )
-        dockWbButtons.forEachIndexed { idx, btn ->
-            btn.setOnClickListener {
-                haptics.tick(it)
-                pulseTapAnimation(it)
-                wbModeIndex = idx.coerceIn(0, wbModes.lastIndex)
-                updateProTabLabels()
-                syncSeekBarToCurrentTab()
-                applyCamera2ProControls()
-                updateStylesPanelUi()
-            }
-        }
-
-        binding.pixelStylesOverlay.btnPixelFloatValue.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            resetActivePixelFloatingControl()
-        }
-        binding.pixelStylesOverlay.btnPixelSliderMinus.setOnClickListener {
-            haptics.tick(it)
-            nudgePixelFloatingSlider(-1)
-        }
-        binding.pixelStylesOverlay.btnPixelSliderPlus.setOnClickListener {
-            haptics.tick(it)
-            nudgePixelFloatingSlider(+1)
-        }
-
-        binding.pixelStylesOverlay.dockParamSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                if (!fromUser) return
-                var effectiveProgress = progress
-                if (isInStylesSubDock && activeStyleTuneTab != null) {
-                    if (abs(progress - 50) <= 2) {
-                        effectiveProgress = 50
-                        if (seekBar?.progress != 50) seekBar?.progress = 50
-                    }
-                    if (abs(effectiveProgress - lastStyleSeekHapticProgress) >= 4 || effectiveProgress == 50) {
-                        lastStyleSeekHapticProgress = effectiveProgress
-                        if (effectiveProgress == 50) haptics.click(seekBar) else haptics.tick(seekBar)
-                    }
-                    applyStyleSeekBarProgress(effectiveProgress)
-                    return
-                }
-                if (selectedDockTool == DockTool.SHADOWS && abs(progress - 50) <= 2) {
-                    effectiveProgress = 50
-                    if (seekBar?.progress != 50) seekBar?.progress = 50
-                } else if (selectedDockTool == DockTool.EXPOSURE) {
-                    val zeroPos = (0 - evRange.lower).coerceIn(0, max(1, evRange.upper - evRange.lower))
-                    if (abs(progress - zeroPos) <= 1 && progress != zeroPos) {
-                        effectiveProgress = zeroPos
-                        seekBar?.progress = zeroPos
-                    }
-                }
-                val stepThreshold = when (selectedDockTool) {
-                    DockTool.WB, DockTool.EXPOSURE, DockTool.SHUTTER -> 1
-                    else -> 4
-                }
-                if (lastDockSeekHapticProgress < 0 || abs(effectiveProgress - lastDockSeekHapticProgress) >= stepThreshold) {
-                    lastDockSeekHapticProgress = effectiveProgress
-                    val atZero = (selectedDockTool == DockTool.SHADOWS && effectiveProgress == 50) ||
-                        (selectedDockTool == DockTool.EXPOSURE && effectiveProgress == (0 - evRange.lower)) ||
-                        (selectedDockTool != DockTool.SHADOWS && selectedDockTool != DockTool.EXPOSURE && effectiveProgress == 0)
-                    if (atZero) haptics.click(seekBar) else haptics.tick(seekBar)
-                }
-                applyDockSliderProgress(effectiveProgress)
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar?) {
-                lastDockSeekHapticProgress = seekBar?.progress ?: -1
-                lastStyleSeekHapticProgress = seekBar?.progress ?: 50
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar?) {
-                if ((isInStylesSubDock && activeStyleTuneTab != null) || selectedDockTool == DockTool.SHADOWS) {
-                    savePreferences()
-                }
-            }
-        })
-
-        binding.btnCameraSettings.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            setSettingsPanelVisible(!isSettingsPanelVisible)
-        }
-
-        binding.settingsPanelInclude.btnCloseSettings.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            setSettingsPanelVisible(false)
-        }
-        binding.settingsPanelInclude.btnSettingsHandle.setOnClickListener {
-            haptics.tick(it)
-            setSettingsPanelVisible(false)
-        }
-        binding.panelBackdropScrim.setOnClickListener {
-            haptics.tick(it)
-            if (isSettingsPanelVisible) setSettingsPanelVisible(false)
-            if (isStylesPanelVisible) setStylesPanelVisible(false)
-        }
-
-        // Selezione sensore posteriore (Auto / Ultra-wide .5x / Principale 1x / Tele 5x)
-        binding.settingsPanelInclude.btnSensorAuto.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            selectRearSensor(RearSensorSlot.AUTO)
-        }
-        binding.settingsPanelInclude.btnSensorUw.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            selectRearSensor(RearSensorSlot.ULTRAWIDE)
-        }
-        binding.settingsPanelInclude.btnSensorMain.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            selectRearSensor(RearSensorSlot.MAIN)
-        }
-        binding.settingsPanelInclude.btnSensorTele.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            selectRearSensor(RearSensorSlot.TELEPHOTO)
-        }
-        binding.settingsPanelInclude.btnSensorMacro.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            selectRearSensor(RearSensorSlot.MACRO)
-        }
-
-        binding.settingsPanelInclude.btnRatio43.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            setPhotoAspectRatio(PhotoAspectRatio.RATIO_4_3)
-        }
-
-        binding.settingsPanelInclude.btnRatio169.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            setPhotoAspectRatio(PhotoAspectRatio.RATIO_16_9)
-        }
-
-        binding.settingsPanelInclude.btnSettingsOneHandOff.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            oneHandZoomEnabled = false
-            savePreferences()
-            updateOneHandZoomVisibility()
-            updateSettingsPanelUi()
-            showStatus("Pulsante Zoom+ nascosto")
-        }
-
-        binding.settingsPanelInclude.btnSettingsOneHandOn.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            oneHandZoomEnabled = true
-            savePreferences()
-            updateOneHandZoomVisibility()
-            updateSettingsPanelUi()
-            showStatus("Pulsante Zoom+ attivo")
-        }
-
-        binding.settingsPanelInclude.btnSettingsRawOff.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            setRawDngEnabled(false)
-        }
-
-        binding.settingsPanelInclude.btnSettingsRawOn.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            setRawDngEnabled(true)
-        }
-
-        binding.settingsPanelInclude.btnSettingsAfCont.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            setContinuousAutoFocus(true)
-        }
-
-        binding.settingsPanelInclude.btnSettingsAfTouch.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            setContinuousAutoFocus(false)
-        }
-
-        binding.settingsPanelInclude.btnSettingsUhdrOff.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            if (ultraHdrEnabled) {
-                ultraHdrEnabled = false
-                savePreferences()
-                updateQualityButtonUi()
-                updateSettingsPanelUi()
-                if (!isVideoMode) bindCameraUseCases(animateTransition = true)
-            }
-        }
-
-        binding.settingsPanelInclude.btnSettingsUhdrOn.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            if (!supportsUltraHdr && !isVideoMode) {
-                showStatus("Ultra HDR 10-bit non supportato su questa lente")
-                return@setOnClickListener
-            }
-            if (!isVideoMode && currentPhotoMode != PhotoMode.STANDARD && currentPhotoMode != PhotoMode.PORTRAIT) {
-                showStatus("Ultra HDR disponibile in modalità Foto e Ritratto")
-                return@setOnClickListener
-            }
-            if (!ultraHdrEnabled) {
-                ultraHdrEnabled = true
-                savePreferences()
-                updateQualityButtonUi()
-                updateSettingsPanelUi()
-                if (!isVideoMode) bindCameraUseCases(animateTransition = true)
-            }
-        }
-
-        binding.settingsPanelInclude.btnSettingsShadowBoostOff.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            if (pixelShadowBoostEnabled) {
-                pixelShadowBoostEnabled = false
-                savePreferences()
-                updateSettingsPanelUi()
-                showModeBanner("Recupero Ombre HDR+ disattivato • Scatto ISP puro", durationMs = 1700L)
-            }
-        }
-
-        binding.settingsPanelInclude.btnSettingsShadowBoostOn.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            if (!pixelShadowBoostEnabled) {
-                pixelShadowBoostEnabled = true
-                savePreferences()
-                updateSettingsPanelUi()
-                showModeBanner("Recupero Ombre HDR+ attivo • Ombre aperte & micro-contrasto", durationMs = 1900L)
-            }
-        }
-
-        binding.settingsPanelInclude.btnSettingsVidFhd.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            setVideoResolution(VideoResolution.FHD_1080P)
-        }
-
-        binding.settingsPanelInclude.btnSettingsVid4k.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            setVideoResolution(VideoResolution.UHD_4K)
-        }
-
-        binding.settingsPanelInclude.btnSettingsVid8k.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            setVideoResolution(VideoResolution.UHD_8K)
-        }
-
-        binding.settingsPanelInclude.btnSettingsFps24.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            setVideoFps(24)
-        }
-
-        binding.settingsPanelInclude.btnSettingsFps30.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            setVideoFps(30)
-        }
-
-        binding.settingsPanelInclude.btnSettingsFps60.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            setVideoFps(60)
-        }
-
-        binding.settingsPanelInclude.btnSettingsCodecH264.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            setHevcVideoEnabled(false)
-        }
-
-        binding.settingsPanelInclude.btnSettingsCodecHevc.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            setHevcVideoEnabled(true)
-        }
-
-        binding.settingsPanelInclude.btnSettingsQualityStd.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            setMaxMediaQualityEnabled(false)
-        }
-        binding.settingsPanelInclude.btnSettingsQualityMax.setOnClickListener {
-            haptics.confirm(it)
-            pulseTapAnimation(it)
-            setMaxMediaQualityEnabled(true)
-        }
-
-        binding.settingsPanelInclude.btnSettingsColorHarmonyOff.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            setLensColorHarmonyMode(LensColorHarmonyMode.OFF)
-        }
-        binding.settingsPanelInclude.btnSettingsColorHarmonyAuto.setOnClickListener {
-            haptics.confirm(it)
-            pulseTapAnimation(it)
-            setLensColorHarmonyMode(LensColorHarmonyMode.AUTO)
-        }
-        binding.settingsPanelInclude.btnSettingsColorHarmonyLock.setOnClickListener {
-            haptics.confirm(it)
-            pulseTapAnimation(it)
-            setLensColorHarmonyMode(LensColorHarmonyMode.LOCK_VIDEO_WB)
-        }
-
-        binding.settingsPanelInclude.btnSettingsOisOff.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            if (activeRecording != null) return@setOnClickListener
-            opticalStabilizationEnabled = false
-            savePreferences()
-            applyCamera2ProControls()
-            updateSettingsPanelUi()
-            if (isVideoMode) bindCameraUseCases(animateTransition = false)
-            showStatus("Stabilizzazione ottica disattivata")
-        }
-
-        binding.settingsPanelInclude.btnSettingsOisOn.setOnClickListener {
-            haptics.confirm(it)
-            pulseTapAnimation(it)
-            if (activeRecording != null) return@setOnClickListener
-            opticalStabilizationEnabled = true
-            savePreferences()
-            applyCamera2ProControls()
-            updateSettingsPanelUi()
-            if (isVideoMode) bindCameraUseCases(animateTransition = false)
-            showStatus("Stabilizzazione ottica (OIS) attiva")
-        }
-
-        binding.settingsPanelInclude.btnSettingsHapticOff.setOnClickListener {
-            pulseTapAnimation(it)
-            haptics.enabled = false
-            savePreferences()
-            updateSettingsPanelUi()
-            showStatus("Feedback aptico disattivato")
-        }
-
-        binding.settingsPanelInclude.btnSettingsHapticOn.setOnClickListener {
-            haptics.enabled = true
-            savePreferences()
-            haptics.confirm(it)
-            pulseTapAnimation(it)
-            updateSettingsPanelUi()
-            showStatus("Feedback aptico attivato")
-        }
-
-        binding.settingsPanelInclude.btnSettingsZoomSyncOff.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            setZoomSyncEnabled(false)
-        }
-        binding.settingsPanelInclude.btnSettingsZoomSyncOn.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            setZoomSyncEnabled(true)
-        }
-        binding.settingsPanelInclude.btnSettingsMiniatureFluid.setOnClickListener {
-            haptics.tick(it)
-            setSecondCameraMiniature(false)
-        }
-        binding.settingsPanelInclude.btnSettingsMiniatureLive.setOnClickListener {
-            haptics.tick(it)
-            setSecondCameraMiniature(true)
-        }
-        binding.settingsPanelInclude.btnSettingsBurstOff.setOnClickListener {
-            haptics.tick(it)
-            setBurstFusionEnabled(false)
-        }
-        binding.settingsPanelInclude.btnSettingsBurstOn.setOnClickListener {
-            haptics.tick(it)
-            setBurstFusionEnabled(true)
-        }
-        binding.settingsPanelInclude.btnSettingsExportDiag.setOnClickListener {
-            haptics.confirm(it)
-            pulseTapAnimation(it)
-            shareCameraDiagnostics()
-        }
-
-        binding.settingsPanelInclude.btnSettingsVolShutter.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            volumeKeyAction = VolumeKeyAction.SHUTTER
-            savePreferences()
-            updateSettingsPanelUi()
-            showStatus("Tasti volume: Otturatore")
-        }
-
-        binding.settingsPanelInclude.btnSettingsVolZoom.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            volumeKeyAction = VolumeKeyAction.ZOOM
-            savePreferences()
-            updateSettingsPanelUi()
-            showStatus("Tasti volume: Zoom")
-        }
-
-        binding.settingsPanelInclude.btnSettingsVolSystem.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            volumeKeyAction = VolumeKeyAction.VOLUME
-            savePreferences()
-            updateSettingsPanelUi()
-            showStatus("Tasti volume: Volume di sistema")
-        }
-
-        // Controlli Flash, Timer e Griglia spostati nel pannello Impostazioni (ingranaggio)
-        binding.settingsPanelInclude.btnSettingsFlashOff.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            setFlashModeSetting(FlashMode.OFF)
-        }
-        binding.settingsPanelInclude.btnSettingsFlashAuto.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            setFlashModeSetting(FlashMode.AUTO)
-        }
-        binding.settingsPanelInclude.btnSettingsFlashOn.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            setFlashModeSetting(FlashMode.ON)
-        }
-        binding.settingsPanelInclude.btnSettingsFlashTorch.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            setFlashModeSetting(FlashMode.TORCH)
-        }
-
-        binding.settingsPanelInclude.btnSettingsTimer0.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            setTimerSetting(0)
-        }
-        binding.settingsPanelInclude.btnSettingsTimer3.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            setTimerSetting(3)
-        }
-        binding.settingsPanelInclude.btnSettingsTimer10.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            setTimerSetting(10)
-        }
-
-        binding.settingsPanelInclude.btnSettingsGridOff.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            setGridModeSetting(GridMode.OFF)
-        }
-        binding.settingsPanelInclude.btnSettingsGridLevel.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            setGridModeSetting(GridMode.LEVEL_ONLY)
-        }
-        binding.settingsPanelInclude.btnSettingsGridAll.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            setGridModeSetting(GridMode.GRID_AND_LEVEL)
-        }
-
-        // Capsula Lenti Rapide stile Google Camera: tocco = transizione fluida + pillola bianca scorrevole; tieni premuto = carosello
-        binding.btnLens05x.setOnClickListener {
-            haptics.tick(it)
-            pulseTapAnimation(it)
-            if (isFrontCamera) {
-                smoothAnimateZoomTo(frontZoom.wide)
-            } else if (isRearMacroMode()) {
-                smoothAnimateZoomTo(getEffectiveMinDisplayZoom())
-            } else {
-                handleLensPresetTap(getUltrawideOpticalZoom(), RearSensorSlot.ULTRAWIDE)
-            }
-        }
-        binding.btnLens1x.setOnClickListener {
-            haptics.tick(it)
-            pulseTapAnimation(it)
-            if (isFrontCamera) {
-                smoothAnimateZoomTo(frontZoom.close)
-            } else if (isRearMacroMode()) {
-                smoothAnimateZoomTo(1.0f)
-            } else {
-                handleLensPresetTap(1.0f, RearSensorSlot.MAIN)
-            }
-        }
-        binding.btnLens2x.setOnClickListener {
-            haptics.tick(it)
-            pulseTapAnimation(it)
-            if (isRearMacroMode()) {
-                smoothAnimateZoomTo(2.0f)
-                return@setOnClickListener
-            }
-            val teleZoom = getTelephotoOpticalZoom()
-            if (hasPhysicalTelephoto() && teleZoom <= 2.4f) {
-                handleLensPresetTap(teleZoom, RearSensorSlot.TELEPHOTO)
-            } else {
-                handleLensPresetTap(2.0f, RearSensorSlot.MAIN)
-            }
-        }
-        binding.btnLens5x.setOnClickListener {
-            haptics.tick(it)
-            pulseTapAnimation(it)
-            handleLensPresetTap(getMidTelePresetZoom(), RearSensorSlot.TELEPHOTO)
-        }
-        binding.btnLens10x.setOnClickListener {
-            haptics.tick(it)
-            pulseTapAnimation(it)
-            handleLensPresetTap(10.0f, RearSensorSlot.TELEPHOTO)
-        }
-
-        // Selettore Principale Foto | Video con transizione fluida stile Google Camera
-        binding.btnPrimaryPhoto.setOnClickListener {
-            if ((!isVideoMode && !isMagicCaptureMode) || activeRecording != null) return@setOnClickListener
-            haptics.click(it)
-            isMagicCaptureMode = false
-            isVideoMode = false
-            syncNightQuickMode()
-            setQuickShareDockVisible(false)
-            setZoomWheelVisible(false)
-            setSettingsPanelVisible(false)
-            setStylesPanelVisible(false)
-            setMagicPanelVisible(false)
-            startCameraTransition()
-            // Davanti Foto e Video hanno numeri diversi: si riparte da 1x, come aprendo la frontale
-            if (isFrontCamera) desiredZoomRatio = FrontZoom.START
-            updateViewfinderDimensions(animate = true)
-            syncZoomWheelConfig()
-            updateLensButtonsUi()
-            updatePrimaryModeUi(animate = true)
-            scheduleCameraRebind()
-        }
-
-        binding.btnPrimaryVideo.setOnClickListener {
-            if ((isVideoMode && !isMagicCaptureMode) || isCapturing || activeRecording != null) return@setOnClickListener
-            haptics.click(it)
-            if (addMeStep == 2) resetAddMeSession(showFeedback = false)
-            isMagicCaptureMode = false
-            isVideoMode = true
-            syncNightQuickMode()
-            setMagicPanelVisible(false)
-            if (isProPanelVisible) {
-                isProPanelVisible = false
-                binding.proPanel.animate().cancel()
-                binding.proPanel.animate()
-                    .alpha(0f)
-                    .translationY(16f)
-                    .setDuration(140L)
-                    .setInterpolator(gcamEmphasizedInterpolator)
-                    .withEndAction {
-                        binding.proPanel.visibility = View.GONE
-                        binding.proPanel.alpha = 1f
-                        binding.proPanel.translationY = 0f
-                    }
-                    .start()
-            }
-            setQuickShareDockVisible(false)
-            setZoomWheelVisible(false)
-            setSettingsPanelVisible(false)
-            setStylesPanelVisible(false)
-            if (flashMode != FlashMode.TORCH) {
-                flashMode = FlashMode.OFF
-            }
-            startCameraTransition()
-            if (isFrontCamera) desiredZoomRatio = FrontZoom.START
-            else if (desiredZoomRatio > 20.0f) desiredZoomRatio = 20.0f
-            updateViewfinderDimensions(animate = true)
-            syncZoomWheelConfig()
-            updateLensButtonsUi()
-            updatePrimaryModeUi(animate = true)
-            scheduleCameraRebind()
-        }
-
-        // Controlli dedicati Sfocato Ritratto (Auto adattivo + Manuale f/2.8 • f/2.0 • f/1.4)
-        binding.btnPortraitBlurAuto.setOnClickListener {
-            haptics.tick(it)
-            pulseTapAnimation(it)
-            setPortraitBlurLevel(PortraitBokehEngine.BlurLevel.AUTO)
-        }
-        binding.btnPortraitBlurLight.setOnClickListener {
-            haptics.tick(it)
-            pulseTapAnimation(it)
-            setPortraitBlurLevel(PortraitBokehEngine.BlurLevel.LIGHT)
-        }
-        binding.btnPortraitBlurMedium.setOnClickListener {
-            haptics.tick(it)
-            pulseTapAnimation(it)
-            setPortraitBlurLevel(PortraitBokehEngine.BlurLevel.MEDIUM)
-        }
-        binding.btnPortraitBlurStrong.setOnClickListener {
-            haptics.tick(it)
-            pulseTapAnimation(it)
-            setPortraitBlurLevel(PortraitBokehEngine.BlurLevel.STRONG)
-        }
-
-        // Carosello Modalità Foto GCam essenziale (Notturna | Ritratto | Foto | Macro)
-        binding.btnModeNight.setOnClickListener { selectPhotoMode(PhotoMode.NIGHT, it) }
-        binding.btnModePortrait.setOnClickListener { selectPhotoMode(PhotoMode.PORTRAIT, it) }
-        binding.btnModePhotoStd.setOnClickListener { selectPhotoMode(PhotoMode.STANDARD, it) }
-        binding.btnModeMacro.setOnClickListener { selectPhotoMode(PhotoMode.MACRO, it) }
-        binding.tvModeBanner.setOnClickListener {
-            if (SystemClock.elapsedRealtime() < macroHintUntilMs) {
-                macroHintUntilMs = 0L
-                selectPhotoMode(PhotoMode.MACRO, binding.btnModeMacro)
-            }
-        }
-        binding.addMeOverlay.visibility = View.GONE
-        binding.addMeControls.visibility = View.GONE
-
-        // Carosello Modalità Video essenziale (Video | Video Notturno)
-        binding.btnVideoStd.setOnClickListener { selectVideoSubMode(VideoSubMode.STANDARD, it) }
-        binding.btnVideoNight.setOnClickListener { selectVideoSubMode(VideoSubMode.NIGHT, it) }
-
-        // Controlli dedicati Video Notturno (Luminosità + Cattura luce adattiva)
-        binding.btnNightVidEvAuto.setOnClickListener {
-            haptics.tick(it)
-            pulseTapAnimation(it)
-            setNightVideoEvBoost(0)
-        }
-        binding.btnNightVidEv1.setOnClickListener {
-            haptics.tick(it)
-            pulseTapAnimation(it)
-            setNightVideoEvBoost(3)
-        }
-        binding.btnNightVidEv2.setOnClickListener {
-            haptics.tick(it)
-            pulseTapAnimation(it)
-            setNightVideoEvBoost(6)
-        }
-        binding.btnNightVidLowFps.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            if (activeRecording != null) return@setOnClickListener
-            nightVideoAdaptiveLightFps = !nightVideoAdaptiveLightFps
-            savePreferences()
-            updateNightVideoControlsUi()
-            showModeBanner(
-                if (nightVideoAdaptiveLightFps) "Video Notturno • Esposizione adattiva (più luce)"
-                else "Video Notturno • Frame rate bloccato"
-            )
-            if (isVideoMode && currentVideoSubMode == VideoSubMode.NIGHT) {
-                bindCameraUseCases(animateTransition = true)
-            }
-        }
-
-
-        // Schede Pannello Pro
-        binding.tabIso.setOnClickListener { haptics.tick(it); pulseTapAnimation(it); selectProTab(ProTab.ISO) }
-        binding.tabShutter.setOnClickListener { haptics.tick(it); pulseTapAnimation(it); selectProTab(ProTab.SHUTTER) }
-        binding.tabFocus.setOnClickListener { haptics.tick(it); pulseTapAnimation(it); selectProTab(ProTab.FOCUS) }
-        binding.tabEv.setOnClickListener { haptics.tick(it); pulseTapAnimation(it); selectProTab(ProTab.EV) }
-        binding.tabWb.setOnClickListener { haptics.tick(it); pulseTapAnimation(it); selectProTab(ProTab.WB) }
-
-        binding.btnProReset.setOnClickListener {
-            haptics.confirm(it)
-            pulseTapAnimation(it)
-            resetManualControls()
-            showStatus("Controlli Pro ripristinati su Auto")
-        }
-
-        binding.proSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                if (!fromUser) return
-                val stepInterval = if ((seekBar?.max ?: 100) > 25) 4 else 1
-                if (abs(progress - lastSeekBarHapticProgress) >= stepInterval || progress == 0) {
-                    lastSeekBarHapticProgress = progress
-                    haptics.tick(seekBar)
-                }
-                applySeekBarProgress(progress)
-            }
-            override fun onStartTrackingTouch(seekBar: SeekBar?) {
-                lastSeekBarHapticProgress = seekBar?.progress ?: -1
-            }
-            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
-        })
-
-        // Otturatore Principale (tap = scatto/stop; tieni premuto in Foto = Video Rapido + Zoom + Lucchetto)
+            override fun onDragStart() = beginZoomDrag()
+            override fun onDrag(zoom: Float) = dragZoomTo(zoom, b.zoomBar)
+            override fun onDragEnd() = endZoomDrag()
+            override fun onLetGo() = dropLensAnticipation()
+        }
+        setupOneHandZoomControl()
         setupShutterTouchControl()
 
-        // Cambio Fotocamera Fronte/Retro con animazione Flip 3D e morph UI stile Google Camera
-        binding.btnSwitchCamera.setOnClickListener {
-            if (isMagicCaptureMode && activeRecording != null) {
-                haptics.shutter(it)
-                pulseTapAnimation(it)
-                captureMagicStillPhoto(isManual = true)
-                return@setOnClickListener
-            }
-            if (activeRecording != null || isCapturing) return@setOnClickListener
-            if (isMagicCaptureMode) {
-                showModeBanner("Magic Capture utilizza le fotocamere posteriori", durationMs = 1800L)
-                return@setOnClickListener
-            }
+        b.btnSwitchCamera.setOnClickListener { switchCamera(it) }
+        b.btnGallery.setOnClickListener { haptics.click(it); openGallery() }
+        b.btnQuickShareToggle.setOnClickListener {
             haptics.click(it)
+            if (lastSavedUri == null) notice("Scatta una foto o un video, poi condividilo da qui")
+            else setQuickShareDockVisible(!isShareDockVisible)
+        }
+        val targets = listOf(
+            b.btnShareWhatsapp to SocialTarget.WHATSAPP, b.btnShareInstagram to SocialTarget.INSTAGRAM,
+            b.btnShareFacebook to SocialTarget.FACEBOOK, b.btnShareTiktok to SocialTarget.TIKTOK,
+            b.btnShareTelegram to SocialTarget.TELEGRAM, b.btnShareMore to SocialTarget.ANY
+        )
+        for ((view, target) in targets) view.setOnClickListener {
+            haptics.confirm(it)
             pulseTapAnimation(it)
+            shareLastMediaTo(target)
+        }
+    }
+
+    /** Il primo numero della barra è scritto tondo (0,5): la fotocamera può arrivare un filo più in là. */
+    private fun zoomOfStop(stop: Float): Float =
+        if (abs(stop - binding.zoomBar.scale.first) < 0.001f) getEffectiveMinDisplayZoom() else stop
+
+    // ---- zoom col dito: la barra, Zoom+, due dita e lo scatto tenuto premuto fanno tutti la stessa cosa
+
+    private fun beginZoomDrag() {
+        closeSocial()
+        cancelActiveZoomTransition(resetPreviewScale = true)
+        syncZoomBar()
+        binding.zoomBar.dragging = true
+    }
+
+    private fun dragZoomTo(zoom: Float, view: View) {
+        val before = if (isSmoothZoomLoopRunning) smoothZoomTarget else desiredZoomRatio
+        val next = zoom.coerceIn(getEffectiveMinDisplayZoom(), getEffectiveMaxDisplayZoom())
+        setSmoothZoomTarget(next, isScrubbing = true)
+        if (binding.zoomBar.scale.crosses(before, next)) haptics.tick(view)
+    }
+
+    private fun endZoomDrag() {
+        finishSmoothZoomScrub()
+        binding.zoomBar.dragging = false
+        if (continuousAutoFocusEnabled && manualFocusDist == null && !isAfAeLocked) scheduleAutoRefocus(240L)
+    }
+
+    /** Zoom+: un tocco va al numero dopo; premuto e trascinato in su o in giù fa lo zoom continuo. Muove la stessa pillola. */
+    @SuppressLint("ClickableViewAccessibility")
+    private fun setupOneHandZoomControl() {
+        val button = binding.btnOneHandZoom
+        var travelled = 0f
+        var lastTime = 0L
+        button.setOnClickListener { smoothAnimateZoomTo(zoomOfStop(binding.zoomBar.scale.after(zoomGoal()))) }
+        button.setOnTouchListener { view, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    view.parent?.requestDisallowInterceptTouchEvent(true)
+                    view.isPressed = true
+                    isOneHandZoomDragging = true
+                    oneHandZoomMoved = false
+                    oneHandZoomLastRawY = event.rawY
+                    travelled = 0f
+                    lastTime = event.eventTime
+                    haptics.tick(view)
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!isOneHandZoomDragging) return@setOnTouchListener false
+                    val dy = (event.rawY - oneHandZoomLastRawY) / dens
+                    travelled += abs(dy)
+                    if (!oneHandZoomMoved) {
+                        if (travelled < 6f) { oneHandZoomLastRawY = event.rawY; return@setOnTouchListener true }
+                        oneHandZoomMoved = true
+                        button.on = true
+                        beginZoomDrag()
+                    }
+                    // Dito lento, zoom fine; dito veloce, zoom svelto
+                    val speed = abs(dy) / max(4L, event.eventTime - lastTime)
+                    val gain = min(1.7f, 0.8f + speed * 0.9f)
+                    oneHandZoomLastRawY = event.rawY
+                    lastTime = event.eventTime
+                    val scale = binding.zoomBar.scale
+                    val from = if (isSmoothZoomLoopRunning) smoothZoomTarget else desiredZoomRatio
+                    dragZoomTo(scale.zoomAt(scale.positionOf(from) - dy / 56f * gain), view)
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    view.parent?.requestDisallowInterceptTouchEvent(false)
+                    view.isPressed = false
+                    isOneHandZoomDragging = false
+                    button.on = false
+                    button.caption = "Zoom+"
+                    if (oneHandZoomMoved) endZoomDrag()
+                    else if (event.actionMasked == MotionEvent.ACTION_UP) { closeSocial(); view.performClick() }
+                    oneHandZoomMoved = false
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    // ---- modalità
+
+    private fun closePanels() {
+        setQuickShareDockVisible(false)
+        setSettingsPanelVisible(false)
+        setStylesPanelVisible(false)
+        setManualVisible(false)
+        hideFocus()
+    }
+
+    private fun goToPhoto() {
+        if (!isVideoMode || activeRecording != null) return
+        haptics.click(binding.primaryModeSwitch)
+        closePanels()
+        isVideoMode = false
+        syncNightQuickMode()
+        startCameraTransition()
+        // Davanti Foto e Video hanno numeri diversi: si riparte da 1x, come aprendo la frontale
+        if (isFrontCamera) desiredZoomRatio = FrontZoom.START
+        syncStage()
+        refreshNow()
+        scheduleCameraRebind()
+    }
+
+    private fun goToVideo() {
+        if (isVideoMode || isCapturing || activeRecording != null) return
+        haptics.click(binding.primaryModeSwitch)
+        closePanels()
+        isVideoMode = true
+        syncNightQuickMode()
+        if (flashMode != FlashMode.TORCH) flashMode = FlashMode.OFF
+        startCameraTransition()
+        if (isFrontCamera) desiredZoomRatio = FrontZoom.START
+        else if (desiredZoomRatio > 20.0f) desiredZoomRatio = 20.0f
+        syncStage()
+        refreshNow()
+        scheduleCameraRebind()
+    }
+
+    /** Dito strisciato sull'immagine: la modalità accanto. */
+    private fun stepMode(delta: Int) {
+        if (isRecordingNow || isCapturing) return
+        if (isVideoMode) videoModes.getOrNull(videoModes.indexOf(currentVideoSubMode) + delta)?.let { selectVideoSubMode(it, binding.modeGroup) }
+        else photoModes.getOrNull(photoModes.indexOf(currentPhotoMode) + delta)?.let { selectPhotoMode(it, binding.modeGroup) }
+    }
+
+    private fun switchCamera(view: View) {
+        if (activeRecording != null || isCapturing || openRecordings > 0) return
+        haptics.click(view)
+        closePanels()
+        clearZoomMapReference()
+        clearZoomSeamOverlayImmediate()
+        lastConfirmedPhysicalId = null
+        lastConfirmedHwZoom = 1.0f
+        lensColorHarmonizer.reset()
+        lowLightFluidityEngine.reset()
+        lastAppliedColorSlot = null
+        isTransientAwbLockActive = false
+        mainHandler.removeCallbacks(releaseTransientAwbLockRunnable)
+        isZoomStabilizationActive = false
+        resetZoomStabilizationLock(animate = false)
+        val goingToFront = !isFrontCamera
+        binding.btnSwitchCamera.spinBy(if (goingToFront) 180f else -180f)
+        startCameraTransition()
+        cancelActiveZoomTransition(resetPreviewScale = false)
+        currentFrontHwZoom = -1f
+        lastSentRearHwZoom = -1f
+        isFrontCamera = goingToFront
+        if (isFrontCamera) {
+            desiredZoomRatio = FrontZoom.START
+            if (videoFps !in listOf(30, 60)) videoFps = 30
+        } else {
+            desiredZoomRatio = if (isVideoMode) 1.0f else zoomForPhotoMode(currentPhotoMode, 1.0f)
+        }
+        currentDigitalExtraScale = 1.0f
+        resetManualControls(applyNow = false)
+        updateZoomMinimapUi(desiredZoomRatio)
+        updateZoomStabilizationButtonUi()
+        refreshNow()
+        scheduleCameraRebind(delayMs = 180L)
+    }
+
+    private fun openGallery() {
+        val uri = lastSavedUri
+        val valid = uri != null && isMediaUriValidAndNotTrashed(uri)
+        if (uri != null && !valid) verifyOrRefreshLastSavedMedia()
+        val intent = if (valid) Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, lastSavedMimeType)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } else Intent(Intent.ACTION_VIEW, MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
+        try {
+            startActivity(intent)
+        } catch (_: Exception) {
+            notice(if (valid) "Apri Google Foto per vedere i file" else "Scatta prima una foto o un video")
+        }
+    }
+
+    // ---- stili
+
+    private fun setStylesPanelVisible(visible: Boolean) {
+        if (isStylesPanelVisible == visible) return
+        isStylesPanelVisible = visible
+        syncBackGesture()
+        if (visible) {
             setQuickShareDockVisible(false)
-            setZoomWheelVisible(false)
             setSettingsPanelVisible(false)
+            hideFocus()
+            styleGlass.place.jump(currentLook.ordinal.toFloat())
+            binding.styleScroll.post { centreStyle(animate = false) }
+        }
+        glassHeld = false
+        styleGlass.open.target = if (visible) 1f else 0f
+        if (Motion.wanted) glassMotion.start() else { styleGlass.open.jump(styleGlass.open.target); drawGlass() }
+        syncButtons()
+        syncSlot()
+        applyVideoLook()
+    }
+
+    private fun drawGlass() {
+        styleGlass.apply(dens)
+        binding.styleTitles.show(if (styleGlass.slides) styleGlass.open.value else 0f, styleGlass.place.value, styleGlass.pitch)
+        binding.zoomBar.invalidate()
+    }
+
+    private fun centreStyle(animate: Boolean) {
+        val scroll = binding.styleScroll
+        val x = (binding.styleGroup.centreOf(currentLook.ordinal) - scroll.width / 2f).roundToInt()
+        if (animate) scroll.smoothScrollTo(x, 0) else scroll.scrollTo(x, 0)
+    }
+
+    private fun chooseLook(next: Look) {
+        if (next == currentLook) return
+        haptics.tick(binding.styleGroup)
+        currentLook = next
+        binding.styleGroup.choose(next.ordinal)
+        centreStyle(animate = true)
+        styleGlass.choose(next, animate = Motion.wanted)
+        if (Motion.wanted) glassMotion.start() else drawGlass()
+        applyVideoLook()
+        applyLiveStylePreview()
+        syncButtons()
+    }
+
+    /** Lo stile dentro il filmato: nel mirino ci pensa già il vetro, dove il telefono lo permette. */
+    private fun applyVideoLook() {
+        activeVideoGlProcessor?.setLook(currentLook, alsoViewfinder = false)
+    }
+
+    // ---- controlli manuali
+
+    private fun setManualVisible(visible: Boolean) {
+        if (isManualVisible == visible) return
+        isManualVisible = visible
+        syncBackGesture()
+        if (visible) {
             setStylesPanelVisible(false)
-
-            if (addMeStep == 2) resetAddMeSession(showFeedback = false)
-            clearZoomMapReference()
-            clearZoomSeamOverlayImmediate()
-            lastConfirmedPhysicalId = null
-            lastConfirmedHwZoom = 1.0f
-            lensColorHarmonizer.reset()
-            lowLightFluidityEngine.reset()
-            lastAppliedColorSlot = null
-            isTransientAwbLockActive = false
-            mainHandler.removeCallbacks(releaseTransientAwbLockRunnable)
-            isZoomStabilizationActive = false
-            resetZoomStabilizationLock(animate = false)
-            val goingToFront = !isFrontCamera
-            binding.ivSwitchIcon.animate().cancel()
-            binding.ivSwitchIcon.animate()
-                .rotationBy(if (goingToFront) 180f else -180f)
-                .setDuration(480L)
-                .setInterpolator(iosSpringTactile)
-                .start()
-
-            startCameraTransition(
-                if (goingToFront) CameraTransitionStyle.FLIP_TO_FRONT else CameraTransitionStyle.FLIP_TO_REAR
-            )
-
-            cancelActiveZoomTransition(resetPreviewScale = false)
-            mainHandler.removeCallbacks(lensHoldActivateRunnable)
-            isLensHoldSliderActive = false
-            activeLensTouchView = null
-            currentFrontHwZoom = -1f
-            lastSentRearHwZoom = -1f
-            lastFrontWidePillState = null
-            suppressNextLensPillAnim = true
-            isFrontCamera = goingToFront
-            carryModesAcross(toFront = goingToFront)
-            if (isFrontCamera) {
-                desiredZoomRatio = FrontZoom.START
-                if (videoFps !in listOf(30, 60)) {
-                    videoFps = 30
-                }
-            } else {
-                desiredZoomRatio = when {
-                    selectedRearSensor != RearSensorSlot.AUTO -> selectedRearSensor.defaultZoom
-                    isVideoMode -> 1.0f
-                    else -> zoomForPhotoMode(currentPhotoMode, 1.0f)
-                }
-            }
-            currentDigitalExtraScale = 1.0f
-            resetManualControls(applyNow = false)
-
-            syncModesForCamera(animate = true)
-            updatePhotoModeButtonsUi()
-            updateVideoSubModeButtonsUi()
-            updateNightVideoControlsUi()
-            updateZoomStabilizationButtonUi()
-            updateLensButtonsUi()
-            updateResolutionUi()
-            updateQualityButtonUi()
-            updateZoomMinimapUi(desiredZoomRatio)
-            scheduleCameraRebind(delayMs = 180L)
+            setQuickShareDockVisible(false)
+            hideFocus()
         }
-
-        // Galleria Miniatura
-        binding.btnGallery.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            val uri = lastSavedUri
-            if (uri != null && !isMediaUriValidAndNotTrashed(uri)) {
-                verifyOrRefreshLastSavedMedia()
-                val fallbackIntent = Intent(Intent.ACTION_VIEW, MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
-                try {
-                    startActivity(fallbackIntent)
-                } catch (_: Exception) {
-                    Toast.makeText(this, "Scatta prima una foto o un video", Toast.LENGTH_SHORT).show()
-                }
-                return@setOnClickListener
-            }
-            if (uri != null) {
-                val intent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(uri, lastSavedMimeType)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                try {
-                    startActivity(intent)
-                } catch (_: Exception) {
-                    Toast.makeText(this, "Apri Google Foto per vedere i file", Toast.LENGTH_SHORT).show()
-                }
-            } else {
-                val intent = Intent(Intent.ACTION_VIEW, MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
-                try {
-                    startActivity(intent)
-                } catch (_: Exception) {
-                    Toast.makeText(this, "Scatta prima una foto o un video", Toast.LENGTH_SHORT).show()
-                }
+        syncManual(animate = false)
+        syncButtons()
+        syncSlot()
+        if (visible && Motion.wanted) {
+            for (v in listOf<View>(binding.manualTools, binding.manualSlider)) {
+                val rest = v.translationY
+                v.translationY = rest + dp(26)
+                v.animate().translationY(rest).alpha(1f).setDuration(320L).setInterpolator(iosSpringTactile).start()
             }
         }
+    }
 
-        // Condivisione Rapida Social Verticale (Non Invasiva)
-        binding.btnQuickShareToggle.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            if (lastSavedUri == null) {
-                showStatus("Scatta una foto o un video per condividere subito")
-                return@setOnClickListener
-            }
-            if (isProPanelVisible) {
-                isProPanelVisible = false
-                animateLayoutChange(200L)
-                binding.proPanel.visibility = View.GONE
-                updatePhotoModeButtonsUi()
-                updateVideoSubModeButtonsUi()
-            }
-            setQuickShareDockVisible(!isShareDockVisible, autoHide = false)
-        }
+    private fun toolChanged(tool: ManualTool): Boolean = when (tool) {
+        ManualTool.LIGHT -> evCompensation != 0
+        ManualTool.SHADOWS -> styleShadowsOffset != 0
+        ManualTool.WHITE -> wbModeIndex != 0
+        ManualTool.FOCUS -> manualFocusDist != null
+        ManualTool.TIME -> manualShutterNs != null
+        ManualTool.ISO -> manualIso != null
+    }
 
-        binding.btnShareWhatsapp.setOnClickListener {
-            haptics.confirm(it)
-            pulseTapAnimation(it)
-            shareLastMediaTo(SocialTarget.WHATSAPP)
+    private fun syncManual(animate: Boolean) {
+        if (!isManualVisible) return
+        ManualTool.entries.forEachIndexed { i, tool ->
+            val (button, name) = toolButtons[i]
+            button.on = tool == manualTool
+            button.dot = toolChanged(tool) && tool != manualTool
+            name.setTextColor(if (tool == manualTool || toolChanged(tool)) colors.text else colors.faint)
         }
-        binding.btnShareInstagram.setOnClickListener {
-            haptics.confirm(it)
-            pulseTapAnimation(it)
-            shareLastMediaTo(SocialTarget.INSTAGRAM)
+        val s = binding.manualSlider
+        s.glyph = manualTool.glyph
+        val (steps, at, text) = when (manualTool) {
+            ManualTool.LIGHT -> {
+                val span = (evRange.upper - evRange.lower).coerceAtLeast(1)
+                Triple(span, (evCompensation - evRange.lower).coerceIn(0, span), if (evCompensation == 0) "Auto" else String.format(Locale.ITALY, "%+.1f EV", evCompensation * evStep))
+            }
+            ManualTool.SHADOWS -> Triple(20, (styleShadowsOffset + 50) / 5, if (styleShadowsOffset == 0) "Auto" else String.format(Locale.ITALY, "%+d", styleShadowsOffset))
+            ManualTool.WHITE -> Triple(wbModes.lastIndex, wbModeIndex, wbModes[wbModeIndex].first)
+            ManualTool.FOCUS -> {
+                val dist = manualFocusDist
+                Triple(100, if (dist == null || minFocusDistance <= 0f) 0 else 1 + ((dist / minFocusDistance).coerceIn(0f, 1f) * 99f).roundToInt(), focusLabel(dist))
+            }
+            ManualTool.TIME -> {
+                val valid = getValidShutterValues()
+                val ns = manualShutterNs
+                Triple(valid.size.coerceAtLeast(1), if (ns == null) 0 else valid.indices.minByOrNull { abs(valid[it] - ns) }!! + 1, if (manualExposureMissing()) "Solo automatico" else ns?.let { formatShutter(it) } ?: "Auto")
+            }
+            ManualTool.ISO -> {
+                val iso = manualIso
+                val norm = if (iso == null) 0f else ((iso - isoRange.lower).toFloat() / (isoRange.upper - isoRange.lower).coerceAtLeast(1)).coerceIn(0f, 1f)
+                Triple(100, if (iso == null) 0 else 1 + (sqrt(norm) * 99f).roundToInt(), if (manualExposureMissing()) "Solo automatico" else iso?.let { "ISO $it" } ?: "Auto")
+            }
         }
-        binding.btnShareFacebook.setOnClickListener {
-            haptics.confirm(it)
-            pulseTapAnimation(it)
-            shareLastMediaTo(SocialTarget.FACEBOOK)
+        s.label = text
+        s.isEnabled = when (manualTool) {
+            ManualTool.TIME, ManualTool.ISO -> !manualExposureMissing()
+            ManualTool.FOCUS -> minFocusDistance > 0f
+            else -> true
         }
-        binding.btnShareTiktok.setOnClickListener {
-            haptics.confirm(it)
-            pulseTapAnimation(it)
-            shareLastMediaTo(SocialTarget.TIKTOK)
+        s.show(steps, at, animate)
+    }
+
+    private fun focusLabel(diopters: Float?): String = when {
+        minFocusDistance <= 0f -> "Fuoco fisso"
+        diopters == null -> "Auto"
+        diopters <= 0.05f -> "Infinito"
+        diopters < 1f -> String.format(Locale.ITALY, "%.1f m", 1f / diopters)
+        else -> "${(100f / diopters).roundToInt()} cm"
+    }
+
+    private fun applyManualTool(progress: Int) {
+        when (manualTool) {
+            ManualTool.LIGHT -> {
+                val zero = -evRange.lower
+                evCompensation = (evRange.lower + progress).coerceIn(evRange.lower, evRange.upper)
+                if (progress == zero) haptics.click(binding.manualSlider)
+            }
+            ManualTool.SHADOWS -> { styleShadowsOffset = (progress * 5 - 50).coerceIn(-50, 50); applyLiveStylePreview() }
+            ManualTool.WHITE -> wbModeIndex = progress.coerceIn(0, wbModes.lastIndex)
+            ManualTool.FOCUS -> manualFocusDist = if (progress == 0 || minFocusDistance <= 0f) null else (progress - 1) / 99f * minFocusDistance
+            ManualTool.TIME -> {
+                val valid = getValidShutterValues()
+                manualShutterNs = if (progress == 0 || valid.isEmpty() || manualExposureMissing()) null else valid[(progress - 1).coerceIn(0, valid.lastIndex)]
+            }
+            ManualTool.ISO -> manualIso = if (progress == 0 || manualExposureMissing()) null else {
+                val ratio = (progress - 1) / 99f
+                val raw = isoRange.lower + ((isoRange.upper - isoRange.lower) * ratio * ratio).roundToInt()
+                ((raw + 25) / 50 * 50).coerceIn(isoRange.lower, isoRange.upper)
+            }
         }
-        binding.btnShareTelegram.setOnClickListener {
-            haptics.confirm(it)
-            pulseTapAnimation(it)
-            shareLastMediaTo(SocialTarget.TELEGRAM)
+        if (manualTool != ManualTool.SHADOWS) applyCamera2ProControls()
+        syncManual(animate = true)
+    }
+
+    // ---- impostazioni: solo quelle che servono nella modalità in uso
+
+    private fun setSettingsPanelVisible(visible: Boolean) {
+        if (isSettingsPanelVisible == visible) return
+        isSettingsPanelVisible = visible
+        syncBackGesture()
+        val sheet = binding.settingsSheet
+        sheet.animate().cancel()
+        if (visible) {
+            setQuickShareDockVisible(false)
+            setStylesPanelVisible(false)
+            setManualVisible(false)
+            hideFocus()
+            activeFacts?.readVideo()
+            syncRows()
+            sheet.visibility = View.VISIBLE
+            val rest = (stage?.sheetTop ?: 0f) * dens
+            sheet.alpha = 0f
+            sheet.translationY = rest + dp(44)
+            sheet.animate().alpha(1f).translationY(rest).setDuration(320L).setInterpolator(iosInterpolator).withEndAction(null).start()
+        } else {
+            sheet.animate().alpha(0f).setDuration(150L).setInterpolator(iosExitInterpolator).withEndAction { if (!isSettingsPanelVisible) sheet.visibility = View.GONE }.start()
         }
-        binding.btnShareMore.setOnClickListener {
-            haptics.click(it)
-            pulseTapAnimation(it)
-            shareLastMediaTo(SocialTarget.ANY)
+        binding.btnCameraSettings.on = visible
+        syncStage()
+        syncButtons()
+        refreshScreen()
+    }
+
+    private fun setMorePageVisible(visible: Boolean) {
+        if (isMorePageVisible == visible) return
+        isMorePageVisible = visible
+        syncBackGesture()
+        val page = binding.morePage
+        page.animate().cancel()
+        if (visible) {
+            syncMorePage()
+            page.visibility = View.VISIBLE
+            page.alpha = 0f
+            page.translationX = dp(40).toFloat()
+            page.animate().alpha(1f).translationX(0f).setDuration(280L).setInterpolator(iosInterpolator).withEndAction(null).start()
+        } else {
+            page.animate().alpha(0f).translationX(dp(40).toFloat()).setDuration(180L).setInterpolator(iosExitInterpolator)
+                .withEndAction { if (!isMorePageVisible) page.visibility = View.GONE }.start()
         }
+        syncStage()
+    }
+
+    /** Foto alla massima misura del sensore: dietro 50 MP, davanti tutto quello che il telefono concede. */
+    private fun highResWanted(): Boolean = shouldUseHighResPhotoCapture()
+
+    private fun highResLabel(): String = if (isFrontCamera) "${frontFullMp()} MP" else activePixelLensProfile.rearHighResLabel
+
+    private fun setHighRes(on: Boolean) {
+        if (isFrontCamera) {
+            if (frontHighRes == on || activeRecording != null) return
+            frontHighRes = on
+            savePreferences()
+            refreshScreen()
+        } else {
+            setRearHighRes50Mp(on)
+        }
+    }
+
+    private fun syncRows() {
+        val rows = ArrayList<SettingRow>()
+        val hasFlash = camera?.cameraInfo?.hasFlashUnit() == true
+        fun flash() {
+            if (!hasFlash) return
+            val all = listOf(FlashMode.OFF, FlashMode.AUTO, FlashMode.ON, FlashMode.TORCH)
+            rows.add(SettingRow("Flash", listOf("No", "Auto", "Sì", "Torcia"), all.indexOf(flashMode)) { tapped(); setFlashModeSetting(all[it]) })
+        }
+        fun timer() = rows.add(SettingRow("Timer", listOf("No", "3", "5", "10"), TIMERS.indexOf(timerSeconds)) { tapped(); setTimerSetting(TIMERS[it]) })
+        fun ratio() = rows.add(SettingRow("Formato", listOf("4:3", "16:9"), if (photoAspectRatio == PhotoAspectRatio.RATIO_16_9) 1 else 0) {
+            tapped(); setPhotoAspectRatio(if (it == 1) PhotoAspectRatio.RATIO_16_9 else PhotoAspectRatio.RATIO_4_3)
+        })
+        if (isVideoMode) {
+            val sizes = if (activeCameraRecords4k()) listOf("1080p", "4K") else listOf("1080p")
+            rows.add(SettingRow("Qualità", sizes, if (videoResolution == VideoResolution.UHD_4K && sizes.size > 1) 1 else 0) {
+                tapped(); setVideoResolution(if (it == 1) VideoResolution.UHD_4K else VideoResolution.FHD_1080P)
+            })
+            val rates = getEffectiveSupportedFpsForCurrentCamera()
+            rows.add(SettingRow("Fluidità", rates.map { it.toString() }, rates.indexOf(videoFps)) { tapped(); setVideoFps(rates[it]) })
+            if (supportsHevc10Bit) rows.add(SettingRow("HDR", listOf("No", "Sì"), if (hevcVideoEnabled) 1 else 0) { tapped(); setHevcVideoEnabled(it == 1) })
+            if (currentVideoSubMode == VideoSubMode.NIGHT) {
+                val steps = listOf(0, 3, 6)
+                rows.add(SettingRow("Luce", listOf("Auto", "+1", "+2"), steps.indexOf(nightVideoEvBoostSteps)) { tapped(); setNightVideoEvBoost(steps[it]) })
+            }
+            if (hasFlash) rows.add(SettingRow("Torcia", listOf("No", "Sì"), if (flashMode == FlashMode.TORCH) 1 else 0) { tapped(); setFlashModeSetting(if (it == 1) FlashMode.TORCH else FlashMode.OFF) })
+        } else when (currentPhotoMode) {
+            PhotoMode.PORTRAIT -> {
+                val levels = listOf(PortraitBokehEngine.BlurLevel.AUTO, PortraitBokehEngine.BlurLevel.LIGHT, PortraitBokehEngine.BlurLevel.MEDIUM, PortraitBokehEngine.BlurLevel.STRONG)
+                rows.add(SettingRow("Sfocato", listOf("Auto", "Poco", "Medio", "Molto"), levels.indexOf(portraitBlurLevel)) { tapped(); setPortraitBlurLevel(levels[it]) })
+                flash(); timer(); ratio()
+            }
+            PhotoMode.NIGHT -> { timer(); ratio() }
+            PhotoMode.MACRO -> { flash(); timer(); ratio() }
+            else -> {
+                flash(); timer(); ratio()
+                if (highResAvailable()) {
+                    val low = if (isFrontCamera) frontUsualLabel() else activePixelLensProfile.rearStandardLabel
+                    rows.add(SettingRow("Dettaglio", listOf(low, highResLabel()), if (highResWanted()) 1 else 0) { tapped(); setHighRes(it == 1) })
+                }
+                if (currentSensorSupportsRaw) rows.add(SettingRow("RAW", listOf("No", "Sì"), if (rawDngEnabled) 1 else 0) { tapped(); setRawDngEnabled(it == 1) })
+            }
+        }
+        binding.settingsSheet.show(rows)
+    }
+
+    private fun tapped() = haptics.tick(binding.settingsSheet)
+
+    private fun syncMorePage() {
+        fun flip(action: () -> Unit) { haptics.tick(binding.morePage); action(); savePreferences(); syncMorePage(); refreshScreen() }
+        val switches = listOf(
+            SettingSwitch("Griglia", "Linee per inquadrare dritto", Glyphs.grid, gridMode.showGrid) { flip { setGridModeSetting(GridMode.of(it, gridMode.showLevel)) } },
+            SettingSwitch("Livella", "Compare quando sei quasi dritto", Glyphs.level, gridMode.showLevel) { flip { setGridModeSetting(GridMode.of(gridMode.showGrid, it)) } },
+            SettingSwitch("Tasto Zoom+", "Lo zoom con un dito solo", Glyphs.plus, oneHandZoomEnabled) { flip { oneHandZoomEnabled = it } },
+            SettingSwitch("Ultra HDR", "Luci più vive sugli schermi HDR", Glyphs.hdr, ultraHdrEnabled) { on ->
+                flip { ultraHdrEnabled = on; if (!isVideoMode) bindCameraUseCases(animateTransition = true) }
+            },
+            SettingSwitch("Ombre aperte", "Schiarisce le zone scure della foto", Glyphs.shadows, pixelShadowBoostEnabled) { flip { pixelShadowBoostEnabled = it } },
+            SettingSwitch("Selfie come li vedi", "Salvati a specchio", Glyphs.mirror, mirrorSelfies) { flip { mirrorSelfies = it } },
+            SettingSwitch("Suono dello scatto", "Un clic a ogni foto", Glyphs.sound, shutterSound) { flip { shutterSound = it } },
+            SettingSwitch("Vibrazione", "Leggera, su zoom e scatto", Glyphs.buzz, haptics.enabled) { flip { haptics.enabled = it } }
+        )
+        val about = "GcamPro ${packageVersion()} • ${activePixelLensProfile.modelDisplayName}"
+        binding.morePage.show(switches, listOf("Scatto", "Zoom", "Volume"), volumeKeyAction.ordinal, about)
+    }
+
+    private fun packageVersion(): String = try { packageManager.getPackageInfo(packageName, 0).versionName.orEmpty() } catch (_: Exception) { "" }
+
+    /** Gesto Indietro: con qualcosa di aperto lo chiude, non esce dall'app. */
+    private val closePanelOnBack = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            when {
+                isMorePageVisible -> setMorePageVisible(false)
+                isSettingsPanelVisible -> setSettingsPanelVisible(false)
+                isManualVisible -> setManualVisible(false)
+                isStylesPanelVisible -> setStylesPanelVisible(false)
+            }
+        }
+    }
+
+    private fun syncBackGesture() {
+        closePanelOnBack.isEnabled = isSettingsPanelVisible || isStylesPanelVisible || isManualVisible || isMorePageVisible
+    }
+
+    // ---- social
+
+    private fun setQuickShareDockVisible(visible: Boolean, autoHide: Boolean = false) {
+        mainHandler.removeCallbacks(autoHideShareDockRunnable)
+        val next = visible && lastSavedUri != null && externalCaptureAction == null
+        if (next && (isSettingsPanelVisible || isStylesPanelVisible || isManualVisible)) {
+            // Chi sta scegliendo uno stile o regolando a mano vuole continuare: i social restano nel loro tasto
+            if (autoHide) return
+            setStylesPanelVisible(false)
+            setManualVisible(false)
+        }
+        if (next && autoHide) mainHandler.postDelayed(autoHideShareDockRunnable, 6000L)
+        if (isShareDockVisible == next) return
+        isShareDockVisible = next
+        binding.btnQuickShareToggle.on = next
+        syncSlot()
+    }
+
+    private fun closeSocial() { if (isShareDockVisible) setQuickShareDockVisible(false) }
+
+    // ---- messaggi: solo quando qualcosa non va o serve aspettare, e per poco
+
+    private val hideNoticeRunnable = Runnable { fadeTo(binding.tvNotice, false) }
+
+    private fun notice(text: String, durationMs: Long = 2600L) {
+        val view = binding.tvNotice
+        view.text = text
+        view.setTag(R.id.rootLayout, null)
+        fadeTo(view, true)
+        mainHandler.removeCallbacks(hideNoticeRunnable)
+        mainHandler.postDelayed(hideNoticeRunnable, durationMs)
+    }
+
+    /** Ultima cosa successa: finisce nella diagnostica e nella descrizione letta da TalkBack, non sullo schermo. */
+    private var lastStatus = ""
+
+    private fun showStatus(msg: String) {
+        lastStatus = msg
+        runOnUiThread { if (!isDestroyed) binding.btnGallery.setTag(R.id.btnGallery, msg) }
+    }
+
+    // ---- dito sull'immagine: fuoco subito al tocco, luce in su e in giù, modalità o stili di lato, zoom con due dita
+
+    private fun hideFocus() {
+        if (binding.focusView.shown || binding.focusView.locked) binding.focusView.hide()
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun setupTouchGestures() {
+        scaleGestureDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+                beginZoomDrag()
+                return true
+            }
+
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                val from = if (isSmoothZoomLoopRunning) smoothZoomTarget else desiredZoomRatio
+                dragZoomTo(from * detector.scaleFactor, binding.previewView)
+                return true
+            }
+
+            override fun onScaleEnd(detector: ScaleGestureDetector) = endZoomDrag()
+        })
+        scaleGestureDetector.isQuickScaleEnabled = false
+
+        var downX = 0f
+        var downY = 0f
+        var downTime = 0L
+        var way = 0            // 0 non si sa, 1 di lato, 2 in su o in giù, -1 gesto finito
+        var evAtDown = 0
+        val slop = 8f * dens
+        val longPress = Runnable {
+            if (way != 0 || isRecordingNow && !continuousAutoFocusEnabled) return@Runnable
+            way = -1
+            haptics.confirm(binding.previewView)
+            triggerTapToFocus(downX, downY, lockAfAe = true)
+        }
+        binding.previewView.setOnTouchListener { view, event ->
+            scaleGestureDetector.onTouchEvent(event)
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.x; downY = event.y; downTime = event.eventTime
+                    evAtDown = evCompensation
+                    way = 0
+                    val hadPanel = isSettingsPanelVisible
+                    closeSocial()
+                    if (hadPanel) { setSettingsPanelVisible(false); way = -1 }
+                    mainHandler.removeCallbacks(longPress)
+                    if (way == 0 && !isStylesPanelVisible) mainHandler.postDelayed(longPress, 480L)
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    mainHandler.removeCallbacks(longPress)
+                    if (way == 1 && isStylesPanelVisible) dropGlass(0f, 0f)
+                    way = -1
+                }
+                MotionEvent.ACTION_MOVE -> if (way >= 0) {
+                    val dx = event.x - downX
+                    val dy = event.y - downY
+                    if (way == 0 && dx * dx + dy * dy > slop * slop) {
+                        mainHandler.removeCallbacks(longPress)
+                        way = if (abs(dx) > abs(dy)) 1 else 2
+                        if (way == 1 && isStylesPanelVisible) { glassFrom = styleGlass.place.value; glassHeld = true; glassMotion.start() }
+                    }
+                    if (way == 1 && isStylesPanelVisible) slideGlass(dx)
+                    if (way == 2 && binding.focusView.shown && manualExposureNow() == null) {
+                        val steps = (-dy / dens / 60f / evStep.coerceAtLeast(0.05f)).roundToInt()
+                        setLight(evAtDown + steps)
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    mainHandler.removeCallbacks(longPress)
+                    val dx = event.x - downX
+                    val quick = abs(dx) / dens / max(1L, event.eventTime - downTime)
+                    when {
+                        way == 1 && isStylesPanelVisible -> dropGlass(dx, quick)
+                        way == 1 && abs(dx) > 40f * dens && !isManualVisible -> stepMode(if (dx < 0f) 1 else -1)
+                        way == 0 && isStylesPanelVisible && (downX < 30f * dens || downX > view.width - 30f * dens) ->
+                            Look.entries.getOrNull(currentLook.ordinal + if (downX < 30f * dens) -1 else 1)?.let { chooseLook(it) }
+                        way == 0 -> triggerTapToFocus(event.x, event.y, lockAfAe = false)
+                    }
+                    way = -1
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    mainHandler.removeCallbacks(longPress)
+                    if (way == 1 && isStylesPanelVisible) dropGlass(0f, 0f)
+                    way = -1
+                }
+            }
+            true
+        }
+    }
+
+    /** Il vetro segue il dito; dopo il primo e l'ultimo stile fa resistenza. */
+    private fun slideGlass(dx: Float) {
+        val last = Look.entries.lastIndex.toFloat()
+        var at = glassFrom - dx / dens / styleGlass.pitch
+        if (at < 0f) at *= 0.3f
+        if (at > last) at = last + (at - last) * 0.3f
+        val near = at.roundToInt().coerceIn(0, last.toInt())
+        if (near != styleGlass.place.value.roundToInt().coerceIn(0, last.toInt())) haptics.tick(binding.previewView)
+        styleGlass.place.value = at
+        styleGlass.place.speed = 0f
+        glassMotion.start()
+    }
+
+    private fun dropGlass(dx: Float, quick: Float) {
+        glassHeld = false
+        val far = abs(dx) > 110f * dens || quick > 0.45f
+        val next = if (far) currentLook.ordinal + (if (dx < 0f) 1 else -1) else currentLook.ordinal
+        styleGlass.place.speed = -sign(dx) * min(6f, quick * 3f)
+        val look = Look.entries[next.coerceIn(0, Look.entries.lastIndex)]
+        if (look != currentLook) chooseLook(look) else { styleGlass.choose(look, animate = true); glassMotion.start() }
+    }
+
+    /** Luce scelta col dito accanto al fuoco, in passi della fotocamera. */
+    private fun setLight(index: Int) {
+        val next = index.coerceIn(max(evRange.lower, (-2f / evStep).roundToInt()), min(evRange.upper, (2f / evStep).roundToInt()))
+        val view = binding.focusView
+        view.light = (next * evStep / 2f).coerceIn(-1f, 1f)
+        view.stayAwake()
+        if (next == evCompensation) return
+        evCompensation = next
+        applyCamera2ProControls()
+        refreshScreen()
     }
 
     /** Zoom con cui si apre una modalità venendo da [current]: di solito lo stesso, se quella modalità lo permette. */
@@ -9810,10 +7237,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun selectPhotoMode(mode: PhotoMode, view: View) {
+        if (currentPhotoMode == mode) return
         haptics.click(view)
-        pulseTapAnimation(view)
-        if (currentPhotoMode == mode && !isProPanelVisible) return
-        if (isFrontCamera && isRearOnly(mode)) return
 
         val prevMode = currentPhotoMode
         val prevWasUwMacro = isRearUwMacroMode()
@@ -9826,63 +7251,24 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         if (isCapturing && reopensCamera()) {
             // Riaprire la fotocamera adesso farebbe perdere lo scatto in corso
             currentPhotoMode = prevMode
-            showModeBanner("Un attimo, finisco lo scatto", durationMs = 1200L)
+            notice("Un attimo, finisco lo scatto", 1200L)
             return
         }
 
-        if (prevMode == PhotoMode.ADD_ME) {
-            resetAddMeSession(showFeedback = false)
-        }
-        closeProPanel()
         setQuickShareDockVisible(false)
-        setZoomWheelVisible(false)
+        setManualVisible(false)
+        hideFocus()
         resetManualControls(applyNow = false)
 
         // Impostazioni dedicate per ogni modalità GCam (rispettando il sensore se bloccato)
         val targetZoom = zoomForPhotoMode(mode, zoomNow)
         nightSightQuickMode = if (mode == PhotoMode.NIGHT) NightSightQuickMode.ON else NightSightQuickMode.AUTO
         val reopens = reopensCamera()
-        when (mode) {
-            PhotoMode.NIGHT -> {
-                showModeBanner("Foto Notturna • Tieni fermo durante lo scatto")
-            }
-            PhotoMode.PORTRAIT -> {
-                lastPortraitFocusNormX = 0.5f
-                lastPortraitFocusNormY = 0.46f
-                lastPortraitFocusTimeMs = 0L
-                runPhotoJob { portraitBokehEngine.warmupNeuralModels() }
-                val blurSummary = if (portraitBlurLevel == PortraitBokehEngine.BlurLevel.AUTO) {
-                    "Sfocato Auto (adattivo sul soggetto)"
-                } else {
-                    "Sfocato ${portraitBlurLevel.label} (${portraitBlurLevel.apertureLabel})"
-                }
-                showModeBanner("Ritratto • $blurSummary")
-            }
-            PhotoMode.MACRO -> {
-                val macroWide = isMacroOnWideLens()
-                val uwMp = discoveredRearSensors[RearSensorSlot.ULTRAWIDE]?.maxMegapixels ?: activePixelLensProfile.ultrawide.maxMegapixels
-                val macroLensDesc = if (macroWide) {
-                    "Grandangolo 1×"
-                } else {
-                    "Ultrawide ${uwMp} MP bloccata • 1×"
-                }
-                val macroExtra = if (selectedRearSensor == RearSensorSlot.AUTO && discoveredRearSensors[RearSensorSlot.MACRO]?.openableCameraId != null) {
-                    " • Sensore Macro 2 MP in Impostazioni"
-                } else {
-                    ""
-                }
-                showModeBanner("Macro Focus ($macroLensDesc)$macroExtra • Avvicinati al soggetto")
-            }
-            PhotoMode.LONG_EXPOSURE -> {
-                showModeBanner("Esposizione Lunga (0.5s) • Tieni fermo lo smartphone")
-            }
-            PhotoMode.HDR -> {
-                showModeBanner("HDR+ • Gamma dinamica estesa")
-            }
-            PhotoMode.ADD_ME -> {
-                showModeBanner("Aggiungimi • 1/2: Scatta il gruppo lasciando spazio per te", durationMs = 2800L)
-            }
-            PhotoMode.STANDARD, PhotoMode.PRO -> {}
+        if (mode == PhotoMode.PORTRAIT) {
+            lastPortraitFocusNormX = 0.5f
+            lastPortraitFocusNormY = 0.46f
+            lastPortraitFocusTimeMs = 0L
+            runPhotoJob { portraitBokehEngine.warmupNeuralModels() }
         }
 
         if (reopens) {
@@ -9897,122 +7283,26 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             mainHandler.postDelayed(retuneZoomRunnable, 900L)
             if (prevWasUwMacro != nextIsUwMacro && !viewfinderMagnifies()) {
                 // Handoff istantaneo tra Ultrawide Macro (<=0.95x) e Principale 1x anche a parità di displayZoom 1.0x!
-                syncZoomWheelConfig()
+                syncZoomBar()
                 applyHybridZoom(targetZoom, allowMicroCrossfade = false)
             } else {
                 smoothAnimateZoomTo(targetZoom)
-                syncZoomWheelConfig()
+                syncZoomBar()
             }
         }
-        updateLensButtonsUi()
-        updatePhotoModeButtonsUi()
-        updateQualityButtonUi()
-        if (!reopens) showStatus(buildDefaultStatusText())
-    }
-
-    private fun closeProPanel() {
-        if (!isProPanelVisible) return
-        isProPanelVisible = false
-        animateLayoutChange(230L)
-        binding.proPanel.visibility = View.GONE
+        refreshScreen()
+        if (!reopens) showStatus(sessionSummary())
     }
 
     private fun selectVideoSubMode(subMode: VideoSubMode, view: View) {
-        if (activeRecording != null || (isFrontCamera && isRearOnly(subMode))) return
+        if (activeRecording != null || subMode == currentVideoSubMode) return
         haptics.click(view)
-        pulseTapAnimation(view)
-        val wasNight = currentVideoSubMode == VideoSubMode.NIGHT
         currentVideoSubMode = subMode
         nightSightQuickMode = if (subMode == VideoSubMode.NIGHT) NightSightQuickMode.ON else NightSightQuickMode.AUTO
-        closeProPanel()
-        setZoomWheelVisible(false)
-
-        val sensorAuto = selectedRearSensor == RearSensorSlot.AUTO
-        when (subMode) {
-            VideoSubMode.STANDARD -> showModeBanner("Video Stabilizzato")
-            VideoSubMode.NIGHT -> showModeBanner("Video Notturno • Riduzione rumore e luce potenziata")
-            VideoSubMode.MACRO -> {
-                val macroWide = isMacroOnWideLens()
-                if (!isFrontCamera && sensorAuto) smoothAnimateZoomTo(getMacroTargetZoom())
-                val macroLensDesc = if (macroWide) "Grandangolo 1x" else "Ultra-grandangolare ${Pixel11LensCatalog.formatZoomPillLabel(getUltrawideOpticalZoom(), true)}"
-                showModeBanner("Video Macro ($macroLensDesc) • Messa a fuoco ravvicinata")
-            }
-            VideoSubMode.PAN -> {
-                if (!isFrontCamera && sensorAuto) smoothAnimateZoomTo(2.0f)
-                showModeBanner("Panoramica fluida • Movimento lento")
-            }
-            VideoSubMode.PRO -> {}
-        }
-        updateVideoSubModeButtonsUi()
-        updateNightVideoControlsUi()
-
-        val isNowNight = subMode == VideoSubMode.NIGHT
-        if (wasNight != isNowNight) {
-            bindCameraUseCases(animateTransition = true)
-        } else {
-            applyCamera2ProControls()
-            showStatus("GcamPro • ${subMode.label} ${videoResolution.shortLabel} ${videoFps}fps")
-        }
-    }
-
-    private fun setQuickShareDockVisible(visible: Boolean, autoHide: Boolean = false) {
-        mainHandler.removeCallbacks(autoHideShareDockRunnable)
-        isShareDockVisible = visible && lastSavedUri != null
-
-        binding.btnQuickShareToggle.setBackgroundResource(
-            if (isShareDockVisible) R.drawable.bg_squircle_inner_active else R.drawable.bg_squircle_inner
-        )
-        binding.ivQuickShareIcon.setImageResource(
-            if (isShareDockVisible) R.drawable.ic_share_quick_dark else R.drawable.ic_share_quick
-        )
-
-        if (isShareDockVisible) {
-            if (isZoomWheelVisible) setZoomWheelVisible(false)
-            if (isSettingsPanelVisible) setSettingsPanelVisible(false)
-            if (isStylesPanelVisible) setStylesPanelVisible(false)
-            binding.quickShareDock.apply {
-                if (visibility != View.VISIBLE) {
-                    alpha = 0f
-                    translationY = 26f
-                    scaleX = 0.92f
-                    scaleY = 0.92f
-                    visibility = View.VISIBLE
-                }
-                animate().cancel()
-                animate()
-                    .alpha(1f)
-                    .translationY(0f)
-                    .scaleX(1f)
-                    .scaleY(1f)
-                    .setDuration(330L)
-                    .setInterpolator(iosInterpolator)
-                    .start()
-            }
-            if (autoHide) {
-                mainHandler.postDelayed(autoHideShareDockRunnable, 5000L)
-            }
-        } else {
-            if (binding.quickShareDock.visibility == View.VISIBLE) {
-                binding.quickShareDock.animate().cancel()
-                binding.quickShareDock.animate()
-                    .alpha(0f)
-                    .translationY(18f)
-                    .scaleX(0.95f)
-                    .scaleY(0.95f)
-                    .setDuration(200L)
-                    .setInterpolator(iosExitInterpolator)
-                    .withEndAction {
-                        binding.quickShareDock.visibility = View.GONE
-                    }
-                    .start()
-            }
-        }
-    }
-
-    private fun updateQuickShareButtonState() {
-        val hasMedia = lastSavedUri != null
-        binding.btnQuickShareToggle.alpha = if (hasMedia) 1.0f else 0.35f
-        binding.tvShareLabel.text = "Social"
+        setManualVisible(false)
+        hideFocus()
+        refreshNow()
+        bindCameraUseCases(animateTransition = true)
     }
 
     private fun queryActivitiesCompat(intent: Intent): List<ResolveInfo> {
@@ -10093,7 +7383,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun shareLastMediaTo(target: SocialTarget) {
         val uri = lastSavedUri ?: run {
-            showStatus("Nessuna foto o video recente da condividere")
+            notice("Nessuna foto o video recente da condividere")
             return
         }
         setQuickShareDockVisible(false)
@@ -10109,7 +7399,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             try {
                 startActivity(Intent.createChooser(baseIntent, "Condividi con..."))
             } catch (_: Exception) {
-                showStatus("Nessuna app disponibile per la condivisione")
+                notice("Nessuna app disponibile per la condivisione")
             }
             return
         }
@@ -10135,7 +7425,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         try {
             startActivity(Intent.createChooser(baseIntent, "Condividi su ${target.label}"))
         } catch (_: Exception) {
-            showStatus("Impossibile aprire la condivisione")
+            notice("Impossibile aprire la condivisione")
         }
     }
 
@@ -10146,179 +7436,22 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         evCompensation = 0
         wbModeIndex = 0
         isAfAeLocked = false
-        updateProTabLabels()
-        syncSeekBarToCurrentTab()
+        refreshScreen()
         if (isStylesPanelVisible) {
-            updateStylesPanelUi()
+            refreshScreen()
         } else {
-            updateStylesToggleButtonUi()
+            refreshScreen()
         }
         if (applyNow) {
             camera?.cameraControl?.cancelFocusAndMetering()
             val nextExt = resolveExtensionForCurrentPhotoMode()
-            if (!isVideoMode && !isMagicCaptureMode && nextExt != activeExtensionMode) {
+            if (!isVideoMode && nextExt != activeExtensionMode) {
                 bindCameraUseCases(animateTransition = false)
             } else {
                 applyCamera2ProControls()
-                updateSettingsPanelUi()
+                refreshScreen()
                 if (continuousAutoFocusEnabled) scheduleAutoRefocus(180L)
             }
-        }
-    }
-
-    @SuppressLint("ClickableViewAccessibility")
-    private fun setupTouchGestures() {
-        scaleGestureDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
-            override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
-                cancelActiveZoomTransition(resetPreviewScale = true)
-                syncZoomWheelConfig()
-                setZoomWheelVisible(true, autoHide = false)
-                return true
-            }
-
-            override fun onScale(detector: ScaleGestureDetector): Boolean {
-                val baseZ = if (isSmoothZoomLoopRunning) smoothZoomTarget else desiredZoomRatio
-                val nextZoom = baseZ * detector.scaleFactor
-                setSmoothZoomTarget(nextZoom, isScrubbing = true)
-                updateZoomCarouselPillText(nextZoom.coerceIn(getEffectiveMinDisplayZoom(), getEffectiveMaxDisplayZoom()))
-
-                val bucket = zoomToLensBucket(nextZoom)
-                if (bucket != lastHapticLensBucket) {
-                    lastHapticLensBucket = bucket
-                    haptics.tick(binding.previewView)
-                }
-                return true
-            }
-
-            override fun onScaleEnd(detector: ScaleGestureDetector) {
-                finishSmoothZoomScrub()
-                if (isZoomWheelVisible) {
-                    mainHandler.removeCallbacks(hideZoomWheelRunnable)
-                    mainHandler.postDelayed(hideZoomWheelRunnable, 1800L)
-                }
-                if (continuousAutoFocusEnabled && manualFocusDist == null && !isAfAeLocked) {
-                    scheduleAutoRefocus(260L)
-                }
-            }
-        })
-
-        tapGestureDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
-            override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-                if (isShareDockVisible) setQuickShareDockVisible(false)
-                if (isSettingsPanelVisible) {
-                    setSettingsPanelVisible(false)
-                    return true
-                }
-                if (isStylesPanelVisible) {
-                    if (isStylesPresetStripOpen) {
-                        toggleStylesPresetStrip(false)
-                    } else {
-                        setStylesPanelVisible(false)
-                    }
-                    return true
-                }
-                if (isMagicPanelVisible) {
-                    setMagicPanelVisible(false)
-                    return true
-                }
-                triggerTapToFocus(e.x, e.y, lockAfAe = false)
-                return true
-            }
-
-            override fun onFling(
-                e1: MotionEvent?,
-                e2: MotionEvent,
-                velocityX: Float,
-                velocityY: Float
-            ): Boolean {
-                if (isStylesPanelVisible && isInStylesSubDock && e1 != null) {
-                    val dx = e2.x - e1.x
-                    val dy = e2.y - e1.y
-                    if (abs(dx) > dp(42) && abs(dx) > abs(dy) * 1.25f) {
-                        haptics.tick(binding.previewView)
-                        stepPhotoStyleCarousel(delta = if (dx < 0f) +1 else -1)
-                        return true
-                    }
-                }
-                return super.onFling(e1, e2, velocityX, velocityY)
-            }
-
-            override fun onLongPress(e: MotionEvent) {
-                haptics.confirm(binding.previewView)
-                triggerTapToFocus(e.x, e.y, lockAfAe = true)
-            }
-        })
-
-        binding.previewView.setOnTouchListener { view, event ->
-            val inAddMeStep2 = !isVideoMode && currentPhotoMode == PhotoMode.ADD_ME && addMeStep == 2
-            if (inAddMeStep2) {
-                when (event.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> {
-                        if (binding.addMeOverlay.isNearSplitHandle(event.x)) {
-                            isDraggingAddMeSplit = true
-                            haptics.tick(view)
-                            return@setOnTouchListener true
-                        }
-                    }
-                    MotionEvent.ACTION_MOVE -> {
-                        if (isDraggingAddMeSplit && view.width > 0) {
-                            addMeSplitFraction = (event.x / view.width.toFloat()).coerceIn(0.22f, 0.78f)
-                            binding.addMeOverlay.splitFraction = addMeSplitFraction
-                            return@setOnTouchListener true
-                        }
-                    }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        if (isDraggingAddMeSplit) {
-                            isDraggingAddMeSplit = false
-                            haptics.tick(view)
-                            return@setOnTouchListener true
-                        }
-                    }
-                }
-                // In Passo 2 manteniamo la stessa focale del 1° scatto (solo tap-to-focus)
-                tapGestureDetector.onTouchEvent(event)
-                return@setOnTouchListener true
-            }
-            scaleGestureDetector.onTouchEvent(event)
-            if (!scaleGestureDetector.isInProgress) {
-                tapGestureDetector.onTouchEvent(event)
-            }
-            true
-        }
-    }
-
-    private fun zoomToLensBucket(z: Float): Int = when {
-        z < 0.85f -> 0
-        z < 1.65f -> 1
-        z < 4.2f -> 2
-        z < 8.5f -> 3
-        z < 25f -> 4
-        z < 55f -> 5
-        z < 95f -> 6
-        else -> 7
-    }
-
-    private fun setContinuousAutoFocus(enabled: Boolean) {
-        continuousAutoFocusEnabled = enabled
-        savePreferences()
-        isAfAeLocked = false
-        if (enabled && manualFocusDist != null) {
-            manualFocusDist = null
-            updateProTabLabels()
-            if (selectedProTab == ProTab.FOCUS) syncSeekBarToCurrentTab()
-        }
-        applyCamera2ProControls()
-        updateSettingsPanelUi()
-
-        if (enabled) {
-            camera?.cameraControl?.cancelFocusAndMetering()
-            scheduleAutoRefocus(150L)
-            showModeBanner("Messa a fuoco automatica continua attiva")
-            showStatus("Messa a fuoco automatica continua attiva")
-        } else {
-            mainHandler.removeCallbacks(autoRefocusRunnable)
-            showModeBanner("Messa a fuoco al tocco • Tocca il soggetto")
-            showStatus("Messa a fuoco al tocco attiva")
         }
     }
 
@@ -10368,7 +7501,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         mainHandler.removeCallbacks(autoRefocusRunnable)
         mainHandler.removeCallbacks(teleAutoRefocusRunnable)
 
-        val wasLocked = isAfAeLocked
         if (!lockAfAe) haptics.tick(binding.previewView)
         isAfAeLocked = lockAfAe
 
@@ -10379,41 +7511,19 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         lastPortraitFocusNormY = (y / vfH).coerceIn(0.08f, 0.92f)
         lastPortraitFocusTimeMs = SystemClock.elapsedRealtime()
 
-        val ringSizePx = if (binding.focusRing.width > 0) {
-            binding.focusRing.width.toFloat()
-        } else {
-            68f * resources.displayMetrics.density
-        }
-
-        binding.focusRing.apply {
-            this.x = x - ringSizePx / 2f
-            this.y = y - ringSizePx / 2f
-            visibility = View.VISIBLE
-            scaleX = 1.38f
-            scaleY = 1.38f
-            alpha = 1f
-            animate().cancel()
-            if (lockAfAe) {
-                animate().scaleX(0.92f).scaleY(0.92f).setDuration(260L).setInterpolator(iosSpringTactile).start()
-                showModeBanner("Blocco Fuoco/Luce attivo • Tocca per sbloccare", durationMs = 2600L)
-            } else {
-                if (wasLocked) {
-                    showModeBanner("Messa a fuoco automatica ripristinata", durationMs = 1800L)
-                }
-                animate().scaleX(1f).scaleY(1f).setDuration(250L).setInterpolator(iosInterpolator).withEndAction {
-                    animate().alpha(0f).setStartDelay(780L).setDuration(300L).setInterpolator(iosPressInInterpolator).withEndAction {
-                        visibility = View.GONE
-                    }.start()
-                }.start()
-            }
+        binding.focusView.aim(x, y, lockAfAe)
+        // Un punto nuovo riparte dalla luce che la fotocamera misura lì
+        if (evCompensation != 0 && !isManualVisible && !lockAfAe) {
+            evCompensation = 0
+            applyCamera2ProControls()
+            refreshScreen()
         }
 
         if (manualFocusDist != null) {
             manualFocusDist = null
-            updateProTabLabels()
-            if (selectedProTab == ProTab.FOCUS) syncSeekBarToCurrentTab()
+            refreshScreen()
             applyCamera2ProControls()
-            updateSettingsPanelUi()
+            refreshScreen()
         }
 
         if (isDualStreamZoomActive) {
@@ -10453,23 +7563,25 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun startTimerAndCapture() {
         isCapturing = true
-        binding.tvCountdown.visibility = View.VISIBLE
+        val view = binding.countView
         activeCountdown?.cancel()
         activeCountdown = object : CountDownTimer(timerSeconds * 1000L, 1000L) {
             // Finito o annullato, activeCountdown torna null: finché resta valorizzato il video rapido non parte
             override fun onTick(millisUntilFinished: Long) {
-                val sec = ((millisUntilFinished / 1000L) + 1).toInt()
-                binding.tvCountdown.text = sec.toString()
+                view.visibility = View.VISIBLE
+                view.count = ((millisUntilFinished / 1000L) + 1).toInt()
                 haptics.tick()
             }
 
             override fun onFinish() {
                 activeCountdown = null
-                binding.tvCountdown.visibility = View.GONE
+                view.count = 0
+                view.visibility = View.GONE
                 haptics.shutter()
                 capturePhoto()
             }
         }.start()
+        refreshScreen()
     }
 
     /** Annulla il conto alla rovescia e libera l'otturatore, che altrimenti resterebbe bloccato. */
@@ -10477,8 +7589,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val countdown = activeCountdown ?: return
         countdown.cancel()
         activeCountdown = null
-        binding.tvCountdown.visibility = View.GONE
+        binding.countView.count = 0
+        binding.countView.visibility = View.GONE
         isCapturing = false
+        refreshScreen()
     }
 
     private fun getPreferredHighResRearSlot(): RearSensorSlot {
@@ -10588,10 +7702,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             return
         }
         settleCameraZoom(urgent = true)
-        if (currentPhotoMode == PhotoMode.ADD_ME && !isVideoMode) {
-            captureAddMeShot()
-            return
-        }
         if (rawDngEnabled && externalCaptureAction == null) {
             val rawCamId = resolveRawCameraIdForCapture()
             if (rawCamId != null) {
@@ -10604,10 +7714,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         // Sblocca i veri 50 MP / 48 MP HI RES sulle focali ottiche native (0,5x UW / 1x Main / 5x Tele):
         // su zoom intermedi/digitali (2x, 10x, 30x) lascia sempre il multi-frame HDR+/Super-Res Zoom!
         if (externalCaptureAction == null &&
-            !isFrontCamera &&
             currentPhotoMode == PhotoMode.STANDARD &&
             shouldUseHighResPhotoCapture() &&
-            isAtNativeOpticalHighResZoom() &&
+            (isFrontCamera || isAtNativeOpticalHighResZoom()) &&
             currentDigitalExtraScale <= 1.03f &&
             !isDualStreamZoomActive
         ) {
@@ -10644,7 +7753,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
      * Serve perché l'estensione AUTO non è garantita sui Pixel, e senza di essa al buio resterebbe uno scatto normale.
      */
     private fun shouldUseAutoNightSight(): Boolean {
-        if (isVideoMode || isMagicCaptureMode || isDualStreamZoomActive || isQuickVideoRecording) return false
+        if (isVideoMode || isDualStreamZoomActive || isQuickVideoRecording) return false
         if (currentPhotoMode != PhotoMode.STANDARD || nightSightQuickMode != NightSightQuickMode.AUTO) return false
         if (externalCaptureAction != null || rawDngEnabled || hasManualPhotoProOverrides() || evCompensation != 0) return false
         if (flashMode != FlashMode.OFF) return false
@@ -10673,7 +7782,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         autoNightShotActive = true
         autoNightStartedMs = SystemClock.elapsedRealtime()
         showCrispHandoffSnapshot(captureFastPreviewSnapshot())
-        showModeBanner("Notturna automatica • Tieni fermo", durationMs = 2400L)
+        notice("Tieni fermo", 2400L)
         bindCameraUseCases(animateTransition = false, alreadyCapturedTransition = true)
         if (activeExtensionMode != ExtensionMode.NIGHT) {
             // Night Sight non si è agganciata su questa lente: la sessione normale è già pronta, scatta con quella
@@ -10682,7 +7791,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             captureStandardJpegPhoto()
             return
         }
-        showStatus("Poca luce • Notturna automatica, tieni fermo...")
         mainHandler.postDelayed(autoNightCaptureRunnable, 120L)
     }
 
@@ -10727,7 +7835,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             1.0f
         }
         val effectiveZoom = when {
-            isFrontCamera -> frontDisplayToHardwareZoom(desiredZoomRatio)
+            // Davanti si prende tutto il sensore e si ritaglia dopo: lo zoom a piena misura molti telefoni lo ignorano
+            isFrontCamera -> FrontZoom.widest(minZoomRatio).coerceIn(minZoomRatio, maxHardwareZoomRatio)
             isDirectSlot -> (desiredZoomRatio / directFactor).coerceAtLeast(1.0f)
             else -> desiredZoomRatio.coerceIn(minZoomRatio, maxHardwareZoomRatio)
         }
@@ -10762,18 +7871,25 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             null
         }
         val doShadowBoost = pixelShadowBoostEnabled
+        val look = currentLook
+        val front = isFrontCamera
+        val mirrored = front && mirrorSelfies
+        val crop = if (front) (frontDisplayToHardwareZoom(desiredZoomRatio) / effectiveZoom).coerceAtLeast(1f) else 1f
+        playSound(MediaActionSound.SHUTTER_CLICK)
 
         directCaptureRunning = true
         runPhotoJob {
             val outcome = rawCaptureHelper.captureUltraHighResJpegSync(config)
-            if (outcome.success && outcome.jpegUri != null && (activeStyleMatrix != null || doShadowBoost)) {
+            if (outcome.success && outcome.jpegUri != null && (activeStyleMatrix != null || doShadowBoost || look != Look.ORIGINAL || crop > 1.03f)) {
                 applyPostCaptureProcessing(
                     uri = outcome.jpegUri,
-                    scaleFactor = 1.0f,
+                    scaleFactor = crop,
                     styleMatrix = activeStyleMatrix,
+                    look = look,
                     applyShadowBoost = doShadowBoost
                 )
             }
+            if (mirrored) outcome.jpegUri?.let { mirrorSavedPhoto(it) }
             runOnUiThread {
                 directCaptureRunning = false
                 if (isDestroyed) return@runOnUiThread
@@ -10785,10 +7901,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     lastSavedUri = outcome.jpegUri
                     lastSavedMimeType = "image/jpeg"
                     loadPhotoThumbnail(outcome.jpegUri)
-                    updateQuickShareButtonState()
-                    if (!isProPanelVisible) {
-                        setQuickShareDockVisible(true, autoHide = true)
-                    }
+                    refreshScreen()
+                    setQuickShareDockVisible(true, autoHide = true)
                     val actualMp = if (outcome.actualWidth > 0 && outcome.actualHeight > 0) {
                         ((outcome.actualWidth.toLong() * outcome.actualHeight.toLong()) / 1_000_000.0).roundToInt()
                     } else {
@@ -10796,7 +7910,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     }
                     val hiTag = if (actualMp >= 24) " HI RES" else ""
                     val uhdrTag = if (outcome.usedUltraHdr) " Ultra HDR" else ""
-                    showStatus("Foto ${actualMp} MP$hiTag$uhdrTag salvata • Tocca un logo per condividere")
+                    showStatus("Foto ${actualMp} MP$hiTag$uhdrTag salvata")
                 } else {
                     isCapturing = false
                     val reason = outcome.errorMessage?.take(48) ?: "HAL 50 MP non disponibile"
@@ -10811,271 +7925,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
-    private fun resetAddMeSession(showFeedback: Boolean) {
-        addMeStep = 1
-        wasAddMeRollAligned = false
-        isDraggingAddMeSplit = false
-        try {
-            addMeFirstShotFile?.delete()
-        } catch (_: Exception) {
-        }
-        addMeFirstShotFile = null
-        val oldGhost = binding.addMeOverlay.ghostBitmap
-        binding.addMeOverlay.ghostBitmap = null
-        if (oldGhost != null && !oldGhost.isRecycled) {
-            oldGhost.recycle()
-        }
-        binding.addMeOverlay.isStep2 = false
-        binding.addMeOverlay.isAlignedWithFirstShot = false
-        updateAddMeUi()
-        if (showFeedback) {
-            showModeBanner("Aggiungimi • Pronto per il 1° scatto", durationMs = 1800L)
-            showStatus("Aggiungimi • Passo 1/2: scatta il gruppo")
-        }
-    }
-
     private fun setPortraitBlurLevel(level: PortraitBokehEngine.BlurLevel) {
         if (portraitBlurLevel == level) return
         portraitBlurLevel = level
         savePreferences()
-        updatePortraitBokehControlsUi()
-        val msg = if (level == PortraitBokehEngine.BlurLevel.AUTO) {
-            "Ritratto • Sfocato Auto (adattivo al soggetto)"
-        } else {
-            "Ritratto • Sfocato manuale ${level.label} (${level.apertureLabel})"
-        }
-        showModeBanner(msg, durationMs = 1600L)
-        showStatus(buildDefaultStatusText())
-    }
-
-    private val controlsShown = java.util.WeakHashMap<View, Boolean>()
-
-    /** Fa comparire o sparire un gruppo di comandi sopra la barra zoom, sempre con la stessa dissolvenza. */
-    private fun fadeControls(view: View, show: Boolean) {
-        val before = controlsShown.put(view, show)
-        if (before == show && (!show || view.visibility == View.VISIBLE)) return
-        view.animate().cancel()
-        if (before == null) {
-            view.alpha = 1f
-            view.visibility = if (show) View.VISIBLE else View.GONE
-            return
-        }
-        if (show) {
-            if (view.visibility != View.VISIBLE) view.alpha = 0f
-            view.visibility = View.VISIBLE
-            view.animate()
-                .alpha(1f)
-                .setDuration(CONTROLS_FADE_MS)
-                .setInterpolator(iosInterpolator)
-                .start()
-        } else {
-            view.animate()
-                .alpha(0f)
-                .setDuration(CONTROLS_FADE_MS * 2 / 3)
-                .setInterpolator(iosExitInterpolator)
-                .withEndAction {
-                    if (controlsShown[view] == false) {
-                        view.visibility = View.GONE
-                        view.alpha = 1f
-                    }
-                }
-                .start()
-        }
-    }
-
-    private fun updatePortraitBokehControlsUi() {
-        val show = !isVideoMode && !isMagicCaptureMode && currentPhotoMode == PhotoMode.PORTRAIT && !isZoomWheelVisible
-        if (show && zoomHiddenByPanel) {
-            // Ricompaiono insieme alla barra zoom, chiudendo il pannello
-            controlsShown[binding.portraitBokehControls] = true
-            binding.portraitBokehControls.animate().cancel()
-            binding.portraitBokehControls.alpha = 0f
-            binding.portraitBokehControls.visibility = View.INVISIBLE
-        } else {
-            fadeControls(binding.portraitBokehControls, show)
-        }
-        if (!show) return
-        setPillStyle(binding.btnPortraitBlurAuto, portraitBlurLevel == PortraitBokehEngine.BlurLevel.AUTO)
-        setPillStyle(binding.btnPortraitBlurLight, portraitBlurLevel == PortraitBokehEngine.BlurLevel.LIGHT)
-        setPillStyle(binding.btnPortraitBlurMedium, portraitBlurLevel == PortraitBokehEngine.BlurLevel.MEDIUM)
-        setPillStyle(binding.btnPortraitBlurStrong, portraitBlurLevel == PortraitBokehEngine.BlurLevel.STRONG)
-    }
-
-    private fun updateAddMeUi() {
-        val active = !isVideoMode && currentPhotoMode == PhotoMode.ADD_ME
-        binding.addMeOverlay.visibility = if (active) View.VISIBLE else View.GONE
-        binding.addMeControls.visibility = if (active && !isZoomWheelVisible) View.VISIBLE else View.GONE
-
-        // In Passo 2 nasconde il gruppo zoom integrato per mantenere identica la focale tra i due scatti
-        val lockLensInStep2 = active && addMeStep == 2
-        binding.zoomIntegratedGroup.visibility = zoomGroupVisibility(lensLocked = lockLensInStep2)
-        syncLensBar()
-        if (lockLensInStep2 && isZoomMinimapVisible) {
-            updateZoomMinimapUi(1.0f)
-        }
-
-        if (!active) return
-
-        binding.addMeOverlay.isStep2 = (addMeStep == 2)
-        binding.addMeOverlay.targetSide = addMeTargetSide
-        binding.addMeOverlay.splitFraction = addMeSplitFraction
-        binding.addMeOverlay.ghostAlpha = when (addMeGhostAlphaLevel) {
-            1 -> 0.68f
-            2 -> 0.0f
-            else -> 0.44f
-        }
-
-        binding.tvAddMeStep.text = if (addMeStep == 1) "1/2" else "2/2"
-        setPillStyle(binding.btnAddMeAuto, addMeTargetSide == AddMeOverlayView.TargetSide.AUTO)
-        setPillStyle(binding.btnAddMeLeft, addMeTargetSide == AddMeOverlayView.TargetSide.LEFT)
-        setPillStyle(binding.btnAddMeRight, addMeTargetSide == AddMeOverlayView.TargetSide.RIGHT)
-
-        binding.btnAddMeGhost.visibility = if (addMeStep == 2) View.VISIBLE else View.GONE
-        binding.btnAddMeReset.visibility = if (addMeStep == 2) View.VISIBLE else View.GONE
-        if (addMeStep == 2) {
-            binding.btnAddMeGhost.text = when (addMeGhostAlphaLevel) {
-                1 -> "Ghost+"
-                2 -> "Ghost 0"
-                else -> "Ghost"
-            }
-            setPillStyle(binding.btnAddMeGhost, addMeGhostAlphaLevel != 2)
-        }
-    }
-
-    private fun captureAddMeShot() {
-        val capture = imageCapture ?: return shutterNotReady()
-        isCapturing = true
-        animateShutterFlash()
-
-        if (addMeStep == 1) {
-            // PASSO 1: salva il primo scatto (gruppo) in cache e attiva la guida fantasma per il 2° fotografo
-            val previewGhost = binding.previewView.bitmap?.let { raw ->
-                val targetW = 720
-                val targetH = (targetW.toFloat() * raw.height / raw.width.coerceAtLeast(1)).roundToInt().coerceAtLeast(64)
-                val scaled = Bitmap.createScaledBitmap(raw, targetW, targetH, true)
-                if (scaled !== raw) raw.recycle()
-                scaled
-            }
-            val firstRoll = smoothedRollDeg
-            val firstCrop = currentDigitalExtraScale
-
-            try { addMeFirstShotFile?.delete() } catch (_: Exception) {}
-            val shot1File = File(cacheDir, "addme_shot1_${System.currentTimeMillis()}.jpg")
-            showStatus("Aggiungimi • Acquisizione 1° scatto...")
-
-            val outOpts = ImageCapture.OutputFileOptions.Builder(shot1File).build()
-            capture.takePicture(
-                outOpts,
-                ioExecutor,
-                object : ImageCapture.OnImageSavedCallback {
-                    override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                        runOnUiThread {
-                            isCapturing = false
-                            addMeFirstShotFile = shot1File
-                            addMeFirstShotRollDeg = firstRoll
-                            addMeFirstShotDigitalCrop = firstCrop
-                            addMeStep = 2
-                            wasAddMeRollAligned = false
-                            val prevGhost = binding.addMeOverlay.ghostBitmap
-                            binding.addMeOverlay.ghostBitmap = previewGhost
-                            if (prevGhost != null && !prevGhost.isRecycled && prevGhost !== previewGhost) {
-                                prevGhost.recycle()
-                            }
-                            updateAddMeUi()
-                            haptics.confirm(binding.btnShutter)
-                            showModeBanner("Passo 2/2 • Scambia telefono, allinea lo sfondo e scatta", durationMs = 3400L)
-                            showStatus("Aggiungimi • 2/2: Allinea sullo sfondo fantasma e scatta")
-                        }
-                    }
-
-                    override fun onError(exception: ImageCaptureException) {
-                        try { shot1File.delete() } catch (_: Exception) {}
-                        if (previewGhost != null && !previewGhost.isRecycled) previewGhost.recycle()
-                        runOnUiThread {
-                            isCapturing = false
-                            showStatus("Errore 1° scatto Aggiungimi: ${exception.message}")
-                        }
-                    }
-                }
-            )
-        } else {
-            // PASSO 2: acquisisce il 2° scatto e fonde automaticamente le due persone nella stessa scena
-            val shot1File = addMeFirstShotFile
-            if (shot1File == null || !shot1File.exists()) {
-                isCapturing = false
-                resetAddMeSession(showFeedback = true)
-                return
-            }
-            val shot2File = File(cacheDir, "addme_shot2_${System.currentTimeMillis()}.jpg")
-            val activeStyleMatrix = if (shouldApplyColorPipeline()) buildEffectiveColorMatrix() else null
-            val chosenSide = when (addMeTargetSide) {
-                AddMeOverlayView.TargetSide.LEFT -> AddMeMerger.MergeSide.SECOND_ON_LEFT
-                AddMeOverlayView.TargetSide.RIGHT -> AddMeMerger.MergeSide.SECOND_ON_RIGHT
-                AddMeOverlayView.TargetSide.AUTO -> AddMeMerger.MergeSide.AUTO
-            }
-            val chosenSplit = addMeSplitFraction
-            val chosenCrop = addMeFirstShotDigitalCrop
-
-            showModeBanner("Fusione Aggiungimi in corso...", durationMs = 0L)
-            showStatus("Aggiungimi • Allineamento e fusione intelligente...")
-
-            val outOpts = ImageCapture.OutputFileOptions.Builder(shot2File).build()
-            capture.takePicture(
-                outOpts,
-                ioExecutor,
-                object : ImageCapture.OnImageSavedCallback {
-                    override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                        val result = AddMeMerger.mergeAndSave(
-                            context = this@MainActivity,
-                            shot1File = shot1File,
-                            shot2File = shot2File,
-                            side = chosenSide,
-                            splitFraction = chosenSplit,
-                            extraDigitalCrop = chosenCrop,
-                            styleMatrix = activeStyleMatrix
-                        )
-                        try { shot1File.delete() } catch (_: Exception) {}
-                        try { shot2File.delete() } catch (_: Exception) {}
-
-                        runOnUiThread {
-                            isCapturing = false
-                            addMeFirstShotFile = null
-                            resetAddMeSession(showFeedback = false)
-
-                            if (result.success && result.savedUri != null) {
-                                val savedUri = result.savedUri
-                                if (externalCaptureAction == MediaStore.ACTION_IMAGE_CAPTURE) {
-                                    deliverExternalCaptureResult(savedUri)
-                                    return@runOnUiThread
-                                }
-                                lastSavedUri = savedUri
-                                lastSavedMimeType = "image/jpeg"
-                                loadPhotoThumbnail(savedUri)
-                                updateQuickShareButtonState()
-                                if (!isProPanelVisible) {
-                                    setQuickShareDockVisible(true, autoHide = true)
-                                }
-                                haptics.confirm(binding.btnShutter)
-                                showModeBanner("Foto Aggiungimi salvata!", durationMs = 2200L)
-                                showStatus("Foto Aggiungimi salvata • Tocca un logo per condividere")
-                            } else {
-                                showModeBanner("Fusione non riuscita", durationMs = 2200L)
-                                showStatus("Errore Aggiungimi: ${result.errorMessage ?: "riprova"}")
-                            }
-                        }
-                    }
-
-                    override fun onError(exception: ImageCaptureException) {
-                        try { shot2File.delete() } catch (_: Exception) {}
-                        runOnUiThread {
-                            isCapturing = false
-                            showModeBanner("Errore 2° scatto • Riprova", durationMs = 2000L)
-                            showStatus("Errore 2° scatto Aggiungimi: ${exception.message}")
-                        }
-                    }
-                }
-            )
-        }
+        refreshScreen()
     }
 
     private fun captureRawAndJpegPhoto(rawCameraId: String) {
@@ -11144,10 +7998,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                             loadPhotoThumbnail(outcome.jpegUri)
                         }
                     }
-                    updateQuickShareButtonState()
-                    if (!isProPanelVisible) {
-                        setQuickShareDockVisible(true, autoHide = true)
-                    }
+                    refreshScreen()
+                    setQuickShareDockVisible(true, autoHide = true)
                     val savedMsg = when {
                         outcome.dngUri != null && outcome.jpegUri != null -> "RAW (.DNG) + JPEG salvati in DCIM/GcamPro"
                         outcome.dngUri != null -> "Foto RAW (.DNG) salvata in DCIM/GcamPro"
@@ -11168,7 +8020,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun shutterNotReady() {
         isCapturing = false
-        showStatus("La fotocamera non è ancora pronta • riprova")
+        notice("Un attimo, la fotocamera si sta preparando", 1500L)
     }
 
     private fun captureStandardJpegPhoto() {
@@ -11186,7 +8038,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         isCapturing = true
         val extraDigitalCrop = currentDigitalExtraScale
         val activeStyleMatrix = if (shouldApplyColorPipeline(forStillPhoto = true)) buildEffectiveColorMatrix(forStillPhoto = true) else null
-        val doShadowBoost = pixelShadowBoostEnabled && currentPhotoMode != PhotoMode.LONG_EXPOSURE
+        val look = currentLook
+        val mirrored = isFrontCamera && mirrorSelfies
+        val doShadowBoost = pixelShadowBoostEnabled
         val doPortraitBokeh = !isVideoMode && currentPhotoMode == PhotoMode.PORTRAIT
         val capturedFront = isFrontCamera
         val capturedExtMode = activeExtensionMode
@@ -11236,7 +8090,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val executeTakePicture = {
             if (captureDispatched.compareAndSet(false, true)) {
                 animateShutterFlash()
+                playSound(MediaActionSound.SHUTTER_CLICK)
                 shot.sent()
+                if (burst != null || currentPhotoMode == PhotoMode.NIGHT) notice("Tieni fermo", 1800L)
                 showStatus(
                     if (burst != null) "Tieni fermo • 1/${burst.plan.extraFrames + 1}" else when (currentPhotoMode) {
                         PhotoMode.NIGHT -> "Elaborazione Foto Notturna..."
@@ -11245,7 +8101,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         } else {
                             "Elaborazione Ritratto (${activeBlurLevel.apertureLabel})..."
                         }
-                        PhotoMode.LONG_EXPOSURE -> "Esposizione Lunga in corso..."
                         else -> "Scatto in corso..."
                     }
                 )
@@ -11280,13 +8135,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     var portraitResult: PortraitBokehEngine.BokehResult? = null
                     if (savedUri != null) {
                         // Applica ritaglio super-zoom, sfocato Ritratto 3D, miglioramento notturno OIS, dettaglio adattivo tele, stile colore e/o Ombre+
-                        if (extraDigitalCrop > 1.03f || activeStyleMatrix != null || doShadowBoost ||
+                        if (extraDigitalCrop > 1.03f || activeStyleMatrix != null || look != Look.ORIGINAL || doShadowBoost ||
                             doPortraitBokeh || doNightFallbackEnhance || doAdaptiveStillDetail || extraShots.isNotEmpty()
                         ) {
                             portraitResult = applyPostCaptureProcessing(
                                 uri = savedUri,
                                 scaleFactor = extraDigitalCrop,
                                 styleMatrix = activeStyleMatrix,
+                                look = look,
                                 applyShadowBoost = doShadowBoost,
                                 applyPortraitBokeh = doPortraitBokeh,
                                 portraitBlur = activeBlurLevel,
@@ -11306,6 +8162,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         if (wantSyntheticUhdrFallback) {
                             UltraHdrGainmapSynthesizer.ensureUltraHdrOnUri(this@MainActivity, savedUri)
                         }
+                        if (mirrored) mirrorSavedPhoto(savedUri)
                         if (externalCaptureAction == MediaStore.ACTION_IMAGE_CAPTURE) {
                             deliverExternalCaptureResult(savedUri)
                             return@runPhotoJob
@@ -11317,10 +8174,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     shot.ready()
                     if (!shutterFreed) isCapturing = false
                     runOnUiThread {
-                        updateQuickShareButtonState()
-                        if (!isProPanelVisible) {
-                            setQuickShareDockVisible(true, autoHide = true)
-                        }
+                        refreshScreen()
+                        setQuickShareDockVisible(true, autoHide = true)
                     }
                     val savedMsg = if (doPortraitBokeh) {
                         val res = portraitResult
@@ -11340,10 +8195,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                             res != null && res.applied -> {
                                 "Ritratto ($subjTag • ${activeBlurLevel.apertureLabel}) salvato"
                             }
-                            else -> "Ritratto (${activeBlurLevel.apertureLabel}) salvato • Tocca un logo per condividere"
+                            else -> "Ritratto (${activeBlurLevel.apertureLabel}) salvato"
                         }
                     } else {
-                        "Foto salvata • Tocca un logo per condividere"
+                        "Foto salvata"
                     }
                     showStatus(savedMsg)
                     } finally {
@@ -11359,7 +8214,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     activeBurst = null
                     endAutoNightShot()
                     isCapturing = false
-                    showStatus("Errore scatto: ${exception.message}")
+                    notice("Scatto non riuscito, riprova")
+                    shotLog.event("errore scatto: ${exception.message.orEmpty().take(80)}")
                 }
             }
         )
@@ -11427,7 +8283,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
      */
     private fun planBurst(zoom: Float): BurstPlan? {
         if (!burstFusionEnabled || activeExtensionMode != ExtensionMode.NONE) return null
-        if (isVideoMode || isMagicCaptureMode || isDualStreamZoomActive || externalCaptureAction != null) return null
+        if (isVideoMode || isDualStreamZoomActive || externalCaptureAction != null) return null
         if (rawDngEnabled || flashMode != FlashMode.OFF) return null
         if ((manualShutterNs ?: 0L) > 250_000_000L) return null
         // Oltre 15x in modalità Foto resta lo scatto singolo, come nelle versioni prima
@@ -11641,11 +8497,36 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         )
     }
 
+    /** Lo stile scelto, sui pixel della foto: la stessa ricetta di colore del vetro nel mirino. */
+    private fun applyLookInPlace(bitmap: Bitmap, look: Look) {
+        val w = bitmap.width
+        val painter = look.Painter()
+        // La grana si vede uguale su una foto piccola e su una da 50 MP
+        val cell = (min(w, bitmap.height) / 1100f).coerceAtLeast(1f)
+        PhotoWorkers.rows(bitmap.height, 64) { top, rows ->
+            val px = IntArray(w * rows)
+            bitmap.getPixels(px, 0, w, 0, top, w, rows)
+            for (y in 0 until rows) painter.paintRow(px, y * w, w, top + y, cell)
+            bitmap.setPixels(px, 0, w, 0, top, w, rows)
+        }
+    }
+
+    /** "Selfie come li vedi": si gira solo l'indicazione di come mostrarla, i pixel restano quelli dello scatto. */
+    private fun mirrorSavedPhoto(uri: Uri) {
+        try {
+            val jpeg = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return
+            if (!JpegMetadataTools.mirror(jpeg)) return
+            contentResolver.openOutputStream(uri, "wt")?.use { it.write(jpeg) }
+        } catch (_: Exception) {
+        }
+    }
+
     // Post-elaborazione ad alta precisione: super-zoom digitale, Sfocato Ritratto 3D, Notturna OIS, Dettaglio tele, Stili colore e Ombre+ con Gainmap & EXIF sicuri
     private fun applyPostCaptureProcessing(
         uri: Uri,
         scaleFactor: Float,
         styleMatrix: ColorMatrix?,
+        look: Look = Look.ORIGINAL,
         applyShadowBoost: Boolean = false,
         applyPortraitBokeh: Boolean = false,
         portraitBlur: PortraitBokehEngine.BlurLevel = PortraitBokehEngine.BlurLevel.AUTO,
@@ -11867,7 +8748,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 )
                 // Se in Ritratto Auto non c'era nessun soggetto e non ci sono altri effetti/ritagli da scrivere,
                 // lascia intatto il JPEG ISP/Ultra HDR originale senza ricompressione!
-                if (portraitResult?.applied == false && scaleFactor <= 1.03f && !applyShadowBoost && styleMatrix == null && !fused) {
+                if (portraitResult?.applied == false && scaleFactor <= 1.03f && !applyShadowBoost && styleMatrix == null && look == Look.ORIGINAL && !fused) {
                     working.recycle()
                     if (deferredRecycle != null && !deferredRecycle.isRecycled) deferredRecycle.recycle()
                     if (rotatedGainmapContents != null && !rotatedGainmapContents.isRecycled) rotatedGainmapContents.recycle()
@@ -11935,6 +8816,15 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     working.recycle()
                 }
                 working = styled
+            }
+
+            if (look != Look.ORIGINAL) {
+                if (!working.isMutable) {
+                    val mut = working.copy(Bitmap.Config.ARGB_8888, true)
+                    if (finalGainmap != null && working === decoded) deferredRecycle = working else working.recycle()
+                    working = mut
+                }
+                applyLookInPlace(working, look)
             }
 
             var wroteUltraHdrGainmap = false
@@ -12018,7 +8908,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
 
         if (openRecordings > 0) {
-            showStatus("Salvo il video precedente • un attimo")
+            notice("Un attimo, salvo il video di prima", 1500L)
             return
         }
         if (!audioPermissionAsked &&
@@ -12028,7 +8918,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             requestAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
             return
         }
-        if (isDualStreamZoomActive && isVideoMode && !isMagicCaptureMode) {
+        if (isDualStreamZoomActive && isVideoMode) {
             val hasAudio = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
             dualStreamController?.startVideoRecording(
                 withAudio = hasAudio,
@@ -12039,463 +8929,154 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         startVideoRecordingInternal()
     }
 
+    /**
+     * Lo scatto. Un tocco scatta o registra; tenuto premuto in Foto registra subito un video finché non si lascia. Con il
+     * dito ancora giù: in su ingrandisce e in giù allarga, a sinistra c'è il lucchetto che lascia registrare senza mani.
+     */
     @SuppressLint("ClickableViewAccessibility")
     private fun setupShutterTouchControl() {
-        val milestones = listOf(0.5f, 1f, 2f, 5f, 10f, 20f)
-
-        // Il lucchetto risponde ISTANTANEAMENTE anche al tocco diretto con un secondo dito (ACTION_DOWN)
-        binding.quickVideoLockPill.setOnTouchListener { lockView, ev ->
-            if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
-                if (isQuickVideoRecording && !isQuickVideoLocked) {
-                    lockView.parent?.requestDisallowInterceptTouchEvent(true)
-                    lockQuickVideoRecording()
-                    return@setOnTouchListener true
-                }
-            }
-            false
+        val shutter = binding.btnShutter
+        // Il lucchetto risponde subito anche al tocco di un secondo dito
+        binding.quickVideoLockPill.setOnTouchListener { _, ev ->
+            if (ev.actionMasked == MotionEvent.ACTION_DOWN) lockQuickVideoRecording()
+            true
         }
-        binding.quickVideoLockPill.setOnClickListener {
-            if (isQuickVideoRecording && !isQuickVideoLocked) {
-                lockQuickVideoRecording()
-            }
-        }
+        binding.quickVideoLockPill.setOnClickListener { lockQuickVideoRecording() }
+        // Anche per TalkBack e per la tastiera
+        shutter.setOnClickListener { triggerPrimaryShutter() }
 
-        binding.btnShutter.setOnTouchListener { view, event ->
-            val density = resources.displayMetrics.density
+        shutter.setOnTouchListener { view, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     view.parent?.requestDisallowInterceptTouchEvent(true)
-                    binding.btnShutter.animate().cancel()
-                    binding.btnShutter.animate()
-                        .scaleX(0.92f)
-                        .scaleY(0.92f)
-                        .setDuration(90L)
-                        .setInterpolator(iosPressInInterpolator)
-                        .start()
-
-                    // Se siamo già in Video Rapido bloccato: un tap sull'otturatore lo ferma subito al rilascio
-                    if (isQuickVideoRecording && isQuickVideoLocked) {
-                        quickHoldFingerDown = false
-                        quickHoldTriggered = false
-                        return@setOnTouchListener true
-                    }
-
-                    val inPhotoMode = !isVideoMode && !isMagicCaptureMode
-                    val addMeStep2 = inPhotoMode && currentPhotoMode == PhotoMode.ADD_ME && addMeStep == 2
-                    val externalStillOnly = externalCaptureAction == MediaStore.ACTION_IMAGE_CAPTURE
-                    val eligibleForQuickHold = inPhotoMode &&
-                        !addMeStep2 &&
-                        !externalStillOnly &&
-                        !isCapturing &&
-                        activeCountdown == null &&
-                        activeRecording == null &&
-                        !isDualStreamVideoRecording &&
-                        !isQuickVideoRecording
-
-                    quickHoldFingerDown = true
+                    view.isPressed = true
                     quickHoldTriggered = false
                     quickHoldZoomEngaged = false
+                    if (isQuickVideoRecording && isQuickVideoLocked) {
+                        // Un tocco ferma il video bloccato, appena si alza il dito
+                        quickHoldFingerDown = false
+                        return@setOnTouchListener true
+                    }
+                    quickHoldFingerDown = true
                     quickHoldStartRawX = event.rawX
                     quickHoldStartRawY = event.rawY
                     quickHoldCurrentRawX = event.rawX
                     quickHoldCurrentRawY = event.rawY
-                    quickHoldLastZoomAxis = if (isLandscapeUi) event.rawX else event.rawY
-                    quickHoldLastLateralAxis = if (isLandscapeUi) event.rawY else event.rawX
-
                     mainHandler.removeCallbacks(quickVideoLongPressRunnable)
-                    if (eligibleForQuickHold) {
-                        mainHandler.postDelayed(quickVideoLongPressRunnable, 250L)
-                    }
+                    val canRecord = !isVideoMode && externalCaptureAction == null && !isCapturing && activeCountdown == null &&
+                        activeRecording == null && openRecordings == 0 && !isDualStreamVideoRecording && !isQuickVideoRecording
+                    if (canRecord) mainHandler.postDelayed(quickVideoLongPressRunnable, 260L)
                     true
                 }
 
                 MotionEvent.ACTION_MOVE -> {
+                    val dy = event.rawY - quickHoldCurrentRawY
+                    val dx = event.rawX - quickHoldCurrentRawX
                     quickHoldCurrentRawX = event.rawX
                     quickHoldCurrentRawY = event.rawY
-                    if (!quickHoldFingerDown || !quickHoldTriggered || isQuickVideoLocked) {
-                        return@setOnTouchListener true
-                    }
+                    if (!quickHoldFingerDown || !quickHoldTriggered || isQuickVideoLocked) return@setOnTouchListener true
 
-                    // Stile Fotocamera Pixel:
-                    // - Asse "in avanti" verso il mirino (zoom): ALTO in verticale (Y decresce), SINISTRA in orizzontale (X decresce).
-                    // - Asse laterale verso il lucchetto: SINISTRA in verticale (X decresce), BASSO in orizzontale (Y cresce).
-                    val forwardDeltaPx = if (isLandscapeUi) {
-                        quickHoldStartRawX - event.rawX
-                    } else {
-                        quickHoldStartRawY - event.rawY
-                    }
-                    val lockSlidePx = if (isLandscapeUi) {
-                        event.rawY - quickHoldStartRawY
-                    } else {
-                        quickHoldStartRawX - event.rawX
-                    }
-
-                    val curZoomAxis = if (isLandscapeUi) event.rawX else event.rawY
-                    val curLateralAxis = if (isLandscapeUi) event.rawY else event.rawX
-                    val stepZoomAxis = curZoomAxis - quickHoldLastZoomAxis
-                    val stepLateralAxis = curLateralAxis - quickHoldLastLateralAxis
-                    quickHoldLastZoomAxis = curZoomAxis
-                    quickHoldLastLateralAxis = curLateralAxis
-
-                    // 1. Priorità assoluta al Lucchetto: raggiungibile SEMPRE scorrendo sul lucchetto
-                    //    (anche se prima hai zoomato e poi riporti il dito verso l'otturatore/lucchetto)
-                    var hitLockPill = false
-                    if (binding.quickVideoLockPill.visibility == View.VISIBLE) {
-                        binding.quickVideoLockPill.getGlobalVisibleRect(quickLockHitRect)
-                        val margin = (16f * density).roundToInt()
-                        quickLockHitRect.inset(-margin, -margin)
-                        hitLockPill = quickLockHitRect.contains(event.rawX.roundToInt(), event.rawY.roundToInt())
-                    }
-
-                    if (hitLockPill) {
-                        quickHoldZoomEngaged = false
-                        lockQuickVideoRecording()
-                        return@setOnTouchListener true
-                    }
-
-                    // Se il dito rientra nella zona bassa dell'otturatore, sgancia lo zoom per lasciare libero il lucchetto
-                    if (quickHoldZoomEngaged && forwardDeltaPx <= 12f * density) {
-                        quickHoldZoomEngaged = false
-                    }
-
-                    val lockThresholdPx = 54f * density
-                    val isSlidingToLock = !quickHoldZoomEngaged &&
-                        lockSlidePx > 12f * density &&
-                        forwardDeltaPx < 36f * density &&
-                        lockSlidePx >= abs(forwardDeltaPx) * 0.9f
-
-                    if (isSlidingToLock) {
-                        val progress = (lockSlidePx / lockThresholdPx).coerceIn(0f, 1f)
-                        val maxShift = 22f * density * progress
-                        if (isLandscapeUi) {
-                            binding.btnShutter.translationY = maxShift
-                            binding.btnShutter.translationX = 0f
-                        } else {
-                            binding.btnShutter.translationX = -maxShift
-                            binding.btnShutter.translationY = 0f
-                        }
-                        val lockScale = 1.0f + 0.18f * progress
-                        binding.quickVideoLockPill.scaleX = lockScale
-                        binding.quickVideoLockPill.scaleY = lockScale
-
-                        if (lockSlidePx >= lockThresholdPx) {
+                    val up = (quickHoldStartRawY - event.rawY) / dens
+                    val side = (quickHoldStartRawX - event.rawX) / dens
+                    // Il lucchetto vince sempre: si raggiunge anche dopo aver ingrandito, riportando il dito verso il basso
+                    val lock = binding.quickVideoLockPill
+                    if (lock.visibility == View.VISIBLE) {
+                        lock.getGlobalVisibleRect(quickLockHitRect)
+                        quickLockHitRect.inset(-dp(10), -dp(16))
+                        if (quickLockHitRect.contains(event.rawX.roundToInt(), event.rawY.roundToInt())) {
                             lockQuickVideoRecording()
                             return@setOnTouchListener true
                         }
+                    }
+                    if (quickHoldZoomEngaged && up <= 12f) {
+                        quickHoldZoomEngaged = false
+                        endZoomDrag()
+                    }
+                    val sliding = !quickHoldZoomEngaged && side > 12f && up < 36f && side >= abs(up) * 0.9f
+                    val progress = if (sliding) (side / 54f).coerceIn(0f, 1f) else 0f
+                    shutter.slide = progress
+                    lock.animate().cancel()
+                    lock.alpha = 1f
+                    lock.scaleX = 1f + 0.2f * progress
+                    lock.scaleY = lock.scaleX
+                    if (progress >= 1f) {
+                        lockQuickVideoRecording()
                         return@setOnTouchListener true
-                    } else {
-                        if (abs(binding.btnShutter.translationX) > 0.5f || abs(binding.btnShutter.translationY) > 0.5f) {
-                            binding.btnShutter.translationX = 0f
-                            binding.btnShutter.translationY = 0f
-                            binding.quickVideoLockPill.scaleX = 1f
-                            binding.quickVideoLockPill.scaleY = 1f
-                        }
                     }
-
-                    // 2. Zoom SOLO nel cono strettamente "in avanti" (verso il mirino):
-                    //    mai a destra/sinistra, mai all'indietro, così il lucchetto resta sempre libero e cliccabile.
-                    val inForwardCone = forwardDeltaPx >= 22f * density &&
-                        forwardDeltaPx > abs(lockSlidePx) * 1.35f
-
-                    if (!quickHoldZoomEngaged && inForwardCone) {
+                    if (!quickHoldZoomEngaged && up >= 22f && up > abs(side) * 1.35f) {
                         quickHoldZoomEngaged = true
-                        cancelActiveZoomTransition(resetPreviewScale = false)
+                        beginZoomDrag()
                     }
-
-                    if (quickHoldZoomEngaged &&
-                        forwardDeltaPx > 12f * density &&
-                        abs(stepZoomAxis) > 0.25f &&
-                        abs(stepZoomAxis) >= abs(stepLateralAxis) * 0.85f
-                    ) {
-                        val minZ = getEffectiveMinDisplayZoom().coerceAtLeast(0.5f)
-                        // In Video Rapido resta entro lo zoom hardware del sensore (max 20x) così anteprima e MP4 coincidono al 100%
-                        val maxQuickZ = if (isFrontCamera) {
-                            frontZoom.close
-                        } else {
-                            maxHardwareZoomRatio.coerceAtMost(20.0f).coerceAtLeast(minZ + 0.5f)
-                        }
-                        val baseZ = if (isSmoothZoomLoopRunning) smoothZoomTarget else desiredZoomRatio
-                        val curLog = ln(baseZ.coerceIn(minZ, maxQuickZ).toDouble()).toFloat()
-                        val minLog = ln(minZ.toDouble()).toFloat()
-                        val maxLog = ln(maxQuickZ.toDouble()).toFloat()
-
-                        val pixelsPerLogUnit = (if (isLandscapeUi) 58f else 64f) * density
-                        // Delta negativo = dito verso l'alto (portrait) o verso sinistra (landscape) -> aumenta lo zoom
-                        val nextLog = (curLog - stepZoomAxis / pixelsPerLogUnit).coerceIn(minLog, maxLog)
-                        val nextZoom = exp(nextLog.toDouble()).toFloat().coerceIn(minZ, maxQuickZ)
-
-                        setSmoothZoomTarget(nextZoom, isScrubbing = true)
-                        showZoomBadge(nextZoom, forceDuringRecording = true)
-
-                        val bucket = (nextLog / 0.085f).roundToInt()
-                        if (bucket != quickHoldLastTickBucket) {
-                            quickHoldLastTickBucket = bucket
-                            val nearMilestone = milestones.any { abs(nextZoom - it) / it < 0.03f }
-                            if (nearMilestone) haptics.click(view) else haptics.tick(view)
-                        }
+                    if (quickHoldZoomEngaged && abs(dy) >= abs(dx) * 0.85f) {
+                        val from = if (isSmoothZoomLoopRunning) smoothZoomTarget else desiredZoomRatio
+                        // Entro lo zoom della fotocamera: così il filmato mostra esattamente ciò che si vede
+                        val most = if (isFrontCamera) frontZoom.close else min(maxHardwareZoomRatio, 20f)
+                        dragZoomTo(min(from * exp(-dy / dens / 64f), most), view)
                     }
                     true
                 }
 
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     view.parent?.requestDisallowInterceptTouchEvent(false)
+                    view.isPressed = false
                     mainHandler.removeCallbacks(quickVideoLongPressRunnable)
-
-                    val wasTriggered = quickHoldTriggered
-                    val wasLockedAtRelease = isQuickVideoLocked
+                    val held = quickHoldTriggered
                     quickHoldFingerDown = false
                     quickHoldTriggered = false
-                    quickHoldZoomEngaged = false
-
-                    binding.btnShutter.animate().cancel()
-                    binding.btnShutter.animate()
-                        .translationX(0f)
-                        .translationY(0f)
-                        .scaleX(1f)
-                        .scaleY(1f)
-                        .setDuration(150L)
-                        .setInterpolator(iosInterpolator)
-                        .start()
-
-                    if (wasTriggered) {
-                        finishSmoothZoomScrub()
-                        if (!wasLockedAtRelease) {
-                            // Dito lasciato senza bloccare sul lucchetto -> ferma subito il Video Rapido
-                            stopQuickVideoRecording()
-                        }
-                        return@setOnTouchListener true
+                    shutter.slide = 0f
+                    if (quickHoldZoomEngaged) {
+                        quickHoldZoomEngaged = false
+                        endZoomDrag()
                     }
-
-                    // Tap rapido (non hold): ferma Video Rapido bloccato oppure esegue lo scatto/registrazione normale
-                    if (event.actionMasked == MotionEvent.ACTION_UP) {
-                        if (isQuickVideoRecording && isQuickVideoLocked) {
-                            haptics.confirm(binding.btnShutter)
-                            stopQuickVideoRecording()
-                        } else {
-                            triggerPrimaryShutter()
-                        }
+                    if (held) {
+                        // Dito lasciato senza passare dal lucchetto: il video finisce qui
+                        if (!isQuickVideoLocked) stopQuickVideoRecording()
+                    } else if (event.actionMasked == MotionEvent.ACTION_UP) {
+                        view.performClick()
                     }
                     true
                 }
 
-                else -> false
+                else -> true
             }
-        }
-    }
-
-    private fun showQuickVideoLockPill() {
-        mainHandler.removeCallbacks(hideQuickLockAfterLockRunnable)
-        binding.quickVideoLockPill.apply {
-            setBackgroundResource(R.drawable.bg_quick_lock_pill)
-            binding.ivQuickVideoLockIcon.setImageResource(R.drawable.ic_quick_lock_pixel)
-            alpha = 0f
-            scaleX = 0.72f
-            scaleY = 0.72f
-            visibility = View.VISIBLE
-            bringToFront()
-            animate().cancel()
-            animate()
-                .alpha(1f)
-                .scaleX(1f)
-                .scaleY(1f)
-                .setDuration(200L)
-                .setInterpolator(iosSpringTactile)
-                .start()
-        }
-    }
-
-    private fun hideQuickVideoLockPill(animate: Boolean) {
-        mainHandler.removeCallbacks(hideQuickLockAfterLockRunnable)
-        val pill = binding.quickVideoLockPill
-        pill.animate().cancel()
-        if (!animate || pill.visibility != View.VISIBLE) {
-            pill.visibility = View.GONE
-            pill.alpha = 1f
-            pill.scaleX = 1f
-            pill.scaleY = 1f
-            return
-        }
-        pill.animate()
-            .alpha(0f)
-            .scaleX(0.76f)
-            .scaleY(0.76f)
-            .setDuration(150L)
-            .setInterpolator(iosExitInterpolator)
-            .withEndAction {
-                pill.visibility = View.GONE
-                pill.alpha = 1f
-                pill.scaleX = 1f
-                pill.scaleY = 1f
-            }
-            .start()
-    }
-
-    private fun showQuickVideoTimerPill() {
-        mainHandler.removeCallbacks(quickTimerBlinkRunnable)
-        binding.tvRecTimer.visibility = View.GONE
-        binding.tvQuickTimerText.text = "00:00"
-        quickTimerBlinkVisible = true
-        binding.ivQuickTimerRecIcon.animate().cancel()
-        binding.ivQuickTimerRecIcon.alpha = 1f
-        binding.quickVideoTimerPill.apply {
-            alpha = 0f
-            scaleX = 0.88f
-            scaleY = 0.88f
-            visibility = View.VISIBLE
-            bringToFront()
-            animate().cancel()
-            animate()
-                .alpha(1f)
-                .scaleX(1f)
-                .scaleY(1f)
-                .setDuration(180L)
-                .setInterpolator(iosInterpolator)
-                .start()
-        }
-        mainHandler.postDelayed(quickTimerBlinkRunnable, 560L)
-    }
-
-    private fun hideQuickVideoTimerPill(animate: Boolean) {
-        mainHandler.removeCallbacks(quickTimerBlinkRunnable)
-        binding.ivQuickTimerRecIcon.animate().cancel()
-        binding.ivQuickTimerRecIcon.alpha = 1f
-        val pill = binding.quickVideoTimerPill
-        pill.animate().cancel()
-        if (!animate || pill.visibility != View.VISIBLE) {
-            pill.visibility = View.GONE
-            pill.alpha = 1f
-            pill.scaleX = 1f
-            pill.scaleY = 1f
-            return
-        }
-        pill.animate()
-            .alpha(0f)
-            .scaleX(0.90f)
-            .scaleY(0.90f)
-            .setDuration(140L)
-            .setInterpolator(iosExitInterpolator)
-            .withEndAction {
-                pill.visibility = View.GONE
-                pill.alpha = 1f
-                pill.scaleX = 1f
-                pill.scaleY = 1f
-            }
-            .start()
-    }
-
-    private fun fadeQuickChromeView(view: View, targetAlpha: Float, durationMs: Long) {
-        view.animate().cancel()
-        view.animate()
-            .alpha(targetAlpha)
-            .setDuration(durationMs)
-            .setInterpolator(iosInterpolator)
-            .start()
-    }
-
-    private fun applyQuickVideoRecordingUiChrome(locked: Boolean) {
-        // Interfaccia pulita su nero puro identica alla Fotocamera Pixel:
-        // restano visibili SOLO lucchetto a sinistra, grande otturatore rosso al centro e pillola timer rossa in basso!
-        fadeQuickChromeView(binding.topBar, 0f, 140L)
-        quickVideoChromeHidden = true
-        syncLensBar()
-        fadeQuickChromeView(binding.portraitBokehControls, 0f, 140L)
-        fadeQuickChromeView(binding.modeBarHost, 0f, 140L)
-        fadeQuickChromeView(binding.primaryModeSwitch, 0f, 140L)
-        fadeQuickChromeView(binding.tvStatus, 0f, 140L)
-        fadeQuickChromeView(binding.btnGallery, 0f, 140L)
-        fadeQuickChromeView(binding.btnQuickShareToggle, 0f, 140L)
-        fadeQuickChromeView(binding.btnMagicCapture, 0f, 140L)
-        fadeQuickChromeView(binding.btnSwitchCamera, 0f, 140L)
-        binding.tvRecTimer.visibility = View.GONE
-        updateOneHandZoomVisibility()
-
-        binding.btnShutter.setBackgroundResource(
-            if (locked) R.drawable.bg_shutter_quick_locked else R.drawable.bg_shutter_quick_hold
-        )
-        binding.btnShutter.animate().cancel()
-        binding.btnShutter.animate()
-            .translationX(0f)
-            .translationY(0f)
-            .scaleX(if (locked) 1.0f else 1.06f)
-            .scaleY(if (locked) 1.0f else 1.06f)
-            .setDuration(170L)
-            .setInterpolator(iosInterpolator)
-            .start()
-    }
-
-    private fun restoreQuickVideoUiChrome() {
-        hideQuickVideoTimerPill(animate = true)
-        fadeQuickChromeView(binding.topBar, 1f, 170L)
-        quickVideoChromeHidden = false
-        syncLensBar()
-        fadeQuickChromeView(binding.portraitBokehControls, 1f, 170L)
-        fadeQuickChromeView(binding.modeBarHost, 1f, 170L)
-        fadeQuickChromeView(binding.primaryModeSwitch, 1f, 170L)
-        fadeQuickChromeView(binding.tvStatus, 1f, 170L)
-        fadeQuickChromeView(binding.btnGallery, 1f, 170L)
-        fadeQuickChromeView(binding.btnQuickShareToggle, if (lastSavedUri != null) 1f else 0.35f, 170L)
-        fadeQuickChromeView(binding.btnMagicCapture, 1f, 170L)
-        fadeQuickChromeView(binding.btnSwitchCamera, 1f, 170L)
-        binding.btnOneHandZoom.alpha = 1.0f
-        updateOneHandZoomVisibility()
-        binding.btnShutter.animate().cancel()
-        binding.btnShutter.translationX = 0f
-        binding.btnShutter.translationY = 0f
-        binding.btnShutter.scaleX = 1f
-        binding.btnShutter.scaleY = 1f
-        if (!isVideoMode && !isMagicCaptureMode) {
-            binding.btnShutter.setBackgroundResource(R.drawable.bg_shutter_photo)
         }
     }
 
     private fun lockQuickVideoRecording() {
         if (!isQuickVideoRecording || isQuickVideoLocked) return
         isQuickVideoLocked = true
-        quickHoldZoomEngaged = false
-        finishSmoothZoomScrub()
-        haptics.confirm(binding.quickVideoLockPill)
-
-        binding.quickVideoLockPill.setBackgroundResource(R.drawable.bg_quick_lock_pill_active)
-        binding.ivQuickVideoLockIcon.setImageResource(R.drawable.ic_quick_lock_closed)
-        binding.quickVideoLockPill.animate().cancel()
-        binding.quickVideoLockPill.animate()
-            .scaleX(1.16f)
-            .scaleY(1.16f)
-            .setDuration(145L)
-            .setInterpolator(iosSpringTactile)
-            .withEndAction {
-                mainHandler.removeCallbacks(hideQuickLockAfterLockRunnable)
-                mainHandler.postDelayed(hideQuickLockAfterLockRunnable, 420L)
-            }
-            .start()
-
-        applyQuickVideoRecordingUiChrome(locked = true)
+        if (quickHoldZoomEngaged) {
+            quickHoldZoomEngaged = false
+            endZoomDrag()
+        }
+        val pill = binding.quickVideoLockPill
+        haptics.confirm(pill)
+        pill.glyph = Glyphs.lockShut
+        pill.on = true
+        pill.contentDescription = "Registrazione bloccata"
+        pill.animate().cancel()
+        pill.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(160L).setInterpolator(iosSpringTactile).withEndAction(null).start()
+        mainHandler.removeCallbacks(hideQuickLockAfterLockRunnable)
+        mainHandler.postDelayed(hideQuickLockAfterLockRunnable, 650L)
+        refreshNow()
     }
 
     private fun startQuickVideoFromHold() {
-        setQuickShareDockVisible(false)
-        setZoomWheelVisible(false)
-        setSettingsPanelVisible(false)
-        setStylesPanelVisible(false)
-        setMagicPanelVisible(false)
-        binding.tvModeBanner.animate().cancel()
-        binding.tvModeBanner.visibility = View.GONE
-
+        closePanels()
         isQuickVideoRecording = true
         isQuickVideoLocked = false
         quickVideoPendingStopOnStart = false
-
         haptics.confirm(binding.btnShutter)
+        // La torcia del telefono resta com'è; un flash a scatto in un video non serve
         showQuickVideoLockPill()
-        showQuickVideoTimerPill()
-        applyQuickVideoRecordingUiChrome(locked = false)
-
-        // Cattura snapshot 1:1 del mirino per mascherare il passaggio pulito alla sessione 2-stream Video (zero flash nero, zero fasce verdi)
+        // Copia identica del mirino per coprire il passaggio alla sessione video: né nero né fasce verdi
         showCrispHandoffSnapshot(captureFastPreviewSnapshot())
         if (isDualStreamZoomActive || dualStreamController?.isOpening == true) {
             exitDualStreamZoomImmediate(rebindCameraX = false)
         }
         isQuickVideoRebindSession = true
+        syncStage()
+        refreshNow()
         pendingStartQuickVideoAfterBind = true
         bindCameraUseCases(animateTransition = false, alreadyCapturedTransition = true)
         hideCrispWhenLive()
@@ -12516,19 +9097,19 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         isQuickVideoRebindSession = false
         quickVideoPendingStopOnStart = false
         binding.tvRecTimer.visibility = View.GONE
-        hideQuickVideoLockPill(animate = true)
-        restoreQuickVideoUiChrome()
-        showStatus(message)
+        hideQuickVideoLockPill()
+        notice(message)
         // La sessione del video rapido non ha lo scatto: senza riaggancio l'otturatore resterebbe muto
-        if (wasRebound && !isVideoMode && !isMagicCaptureMode) {
+        if (wasRebound && !isVideoMode) {
+            syncStage()
             bindCameraUseCases(animateTransition = false, alreadyCapturedTransition = true)
         }
         hideCrispHandoffSnapshot()
+        refreshNow()
     }
 
     private fun stopQuickVideoRecording() {
-        hideQuickVideoLockPill(animate = true)
-        hideQuickVideoTimerPill(animate = true)
+        hideQuickVideoLockPill()
         if (pendingStartQuickVideoAfterBind && activeRecording == null) {
             pendingStartQuickVideoAfterBind = false
             isQuickVideoRecording = false
@@ -12536,10 +9117,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             val needsRestore = isQuickVideoRebindSession
             isQuickVideoRebindSession = false
             binding.tvRecTimer.visibility = View.GONE
-            restoreQuickVideoUiChrome()
             if (needsRestore) {
+                syncStage()
                 bindCameraUseCases(animateTransition = false)
             }
+            refreshNow()
             return
         }
         val currentRec = activeRecording
@@ -12551,17 +9133,51 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
+    private fun showRecordedTime(seconds: Long) {
+        val view = binding.tvRecTimer
+        view.text = if (seconds >= 3600L) String.format(Locale.US, "%d:%02d:%02d", seconds / 3600L, seconds / 60L % 60L, seconds % 60L)
+        else String.format(Locale.US, "%d:%02d", seconds / 60L, seconds % 60L)
+        view.visibility = View.VISIBLE
+    }
+
+    private val cameraSounds by lazy { MediaActionSound() }
+
+    /** Suono dello scatto, solo se scelto in Altre impostazioni. */
+    private fun playSound(which: Int) {
+        if (!shutterSound) return
+        try { cameraSounds.play(which) } catch (_: Exception) { }
+    }
+
+    private fun showQuickVideoLockPill() {
+        mainHandler.removeCallbacks(hideQuickLockAfterLockRunnable)
+        binding.quickVideoLockPill.apply {
+            glyph = Glyphs.lockOpen
+            on = false
+            contentDescription = "Blocca la registrazione"
+            animate().cancel()
+            alpha = 0f
+            scaleX = 0.72f
+            scaleY = 0.72f
+            visibility = View.VISIBLE
+            animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(260L).setInterpolator(iosSpringTactile).withEndAction(null).start()
+        }
+    }
+
+    private fun hideQuickVideoLockPill() {
+        mainHandler.removeCallbacks(hideQuickLockAfterLockRunnable)
+        val pill = binding.quickVideoLockPill
+        pill.animate().cancel()
+        if (pill.visibility != View.VISIBLE) return
+        pill.animate().alpha(0f).scaleX(0.76f).scaleY(0.76f).setDuration(150L).setInterpolator(iosExitInterpolator)
+            .withEndAction { pill.visibility = View.GONE }.start()
+    }
+
     @SuppressLint("MissingPermission")
     private fun startVideoRecordingInternal(isQuickVideo: Boolean = false) {
         val vCapture = videoCapture ?: return
+        playSound(MediaActionSound.START_VIDEO_RECORDING)
         endWideLook()
-        val sessionMagic = isMagicCaptureMode && !isQuickVideo
-        val sessionQuick = isQuickVideo
-        val prefix = when {
-            sessionMagic -> "GCAMPRO_MAGIC_"
-            sessionQuick -> "GCAMPRO_QUICK_"
-            else -> "GCAMPRO_VID_"
-        }
+        val prefix = if (isQuickVideo) "GCAMPRO_QUICK_" else "GCAMPRO_VID_"
         val fileName = "${prefix}${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.mp4"
         val contentValues = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
@@ -12580,113 +9196,35 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val onEvent = Consumer<VideoRecordEvent> { event ->
             when (event) {
                 is VideoRecordEvent.Start -> {
-                    if (!sessionQuick) {
-                        binding.tvZoomBadge.visibility = View.GONE
-                    }
                     if (lensColorHarmonyMode == LensColorHarmonyMode.LOCK_VIDEO_WB ||
                         lowLightFluidityEngine.getCurrentTier() == LowLightFluidityEngine.LightTier.LOW_LIGHT
                     ) {
                         applyCamera2ProControls()
                     }
-                    if (sessionQuick) {
+                    showRecordedTime(0L)
+                    if (isQuickVideo) {
                         hideCrispHandoffSnapshot()
-                        applyQuickVideoRecordingUiChrome(locked = isQuickVideoLocked)
-                        if (binding.quickVideoTimerPill.visibility != View.VISIBLE) {
-                            showQuickVideoTimerPill()
-                        }
-                        binding.tvRecTimer.visibility = View.GONE
                         if (quickVideoPendingStopOnStart || (!quickHoldFingerDown && !isQuickVideoLocked)) {
                             quickVideoPendingStopOnStart = false
                             activeRecording?.stop()
                         }
-                    } else if (sessionMagic) {
-                        binding.primaryModeSwitch.alpha = 0.35f
-                        magicCaptureEngine.resetSession()
-                        magicAutoShotCount = 0
-                        magicManualShotCount = 0
-                        magicCountdownWarned = false
-                        isMagicStillCapturing = false
-                        binding.btnShutter.setBackgroundResource(R.drawable.bg_shutter_magic_rec)
-                        binding.magicShutterRing.visibility = View.VISIBLE
-                        binding.magicShutterRing.isRecordingAnimation = true
-                        binding.tvRecTimer.text = "✦ 00:00"
-                        binding.tvRecTimer.visibility = View.VISIBLE
-                        binding.btnSwitchCamera.alpha = 1.0f
-                        binding.btnSwitchCamera.setBackgroundResource(R.drawable.bg_squircle_button_active)
-                        binding.ivSwitchIcon.setImageResource(R.drawable.ic_magic_snap)
-                        binding.btnMagicCapture.alpha = 0.45f
-                        updateMagicStatusChip(0L)
-                        if (magicAutoShotsLevel.maxShots > 0) {
-                            mainHandler.removeCallbacks(magicAnalyzeRunnable)
-                            mainHandler.postDelayed(magicAnalyzeRunnable, 950L)
-                        }
-                        showStatus("✦ Magic Capture attiva • Scatto AI automatico + tasto destra manuale")
-                    } else {
-                        binding.primaryModeSwitch.alpha = 0.35f
-                        binding.btnShutter.setBackgroundResource(R.drawable.bg_shutter_video_rec)
-                        binding.tvRecTimer.text = "REG 00:00"
-                        binding.tvRecTimer.visibility = View.VISIBLE
-                        binding.btnSwitchCamera.alpha = 0.35f
-                        showStatus("Registrazione video in corso...")
                     }
+                    refreshNow()
                 }
-                is VideoRecordEvent.Status -> {
-                    val secs = TimeUnit.NANOSECONDS.toSeconds(event.recordingStats.recordedDurationNanos)
-                    val mm = secs / 60
-                    val ss = secs % 60
-                    if (sessionMagic) {
-                        val totalPhotos = magicAutoShotCount + magicManualShotCount
-                        binding.tvRecTimer.text = if (totalPhotos > 0) {
-                            String.format(Locale.US, "✦ %02d:%02d · %d foto", mm, ss, totalPhotos)
-                        } else {
-                            String.format(Locale.US, "✦ %02d:%02d", mm, ss)
-                        }
-                        updateMagicStatusChip(secs)
-                        if (magicLimit2MinEnabled) {
-                            if (secs == 105L && !magicCountdownWarned) {
-                                magicCountdownWarned = true
-                                haptics.tick()
-                                showModeBanner("Magic Capture • 15 secondi al limite di 2 min", durationMs = 2600L)
-                            } else if (secs >= 120L) {
-                                activeRecording?.stop()
-                            }
-                        }
-                    } else if (sessionQuick) {
-                        binding.tvQuickTimerText.text = String.format(Locale.US, "%02d:%02d", mm, ss)
-                    } else {
-                        binding.tvRecTimer.text = String.format(Locale.US, "REG %02d:%02d", mm, ss)
-                    }
-                }
+                is VideoRecordEvent.Status -> showRecordedTime(TimeUnit.NANOSECONDS.toSeconds(event.recordingStats.recordedDurationNanos))
                 is VideoRecordEvent.Finalize -> {
                     openRecordings = (openRecordings - 1).coerceAtLeast(0)
                     if (activeRecording === recording) activeRecording = null
-                    val wasQuickRebind = sessionQuick && isQuickVideoRebindSession
-                    if (sessionQuick) {
+                    val wasQuickRebind = isQuickVideo && isQuickVideoRebindSession
+                    if (isQuickVideo) {
                         isQuickVideoRecording = false
                         isQuickVideoLocked = false
                         quickVideoPendingStopOnStart = false
                         isQuickVideoRebindSession = false
-                        hideQuickVideoLockPill(animate = true)
-                        restoreQuickVideoUiChrome()
+                        hideQuickVideoLockPill()
                     }
-                    mainHandler.removeCallbacks(magicAnalyzeRunnable)
                     applyCamera2ProControls()
-                    binding.magicShutterRing.isRecordingAnimation = false
                     binding.tvRecTimer.visibility = View.GONE
-                    binding.primaryModeSwitch.alpha = 1.0f
-                    binding.btnSwitchCamera.alpha = 1.0f
-                    binding.btnSwitchCamera.setBackgroundResource(R.drawable.bg_squircle_button)
-                    binding.ivSwitchIcon.setImageResource(R.drawable.ic_flip_camera)
-                    binding.btnMagicCapture.alpha = 1.0f
-                    binding.btnShutter.setBackgroundResource(
-                        when {
-                            isMagicCaptureMode -> R.drawable.bg_shutter_magic_idle
-                            isVideoMode -> R.drawable.bg_shutter_video_idle
-                            else -> R.drawable.bg_shutter_photo
-                        }
-                    )
-                    updateMagicCaptureUi()
-
                     // Spazio finito o fotocamera spenta a metà: quello che è stato girato fin lì è un filmato valido
                     val usable = !event.hasError() || (event.recordingStats.numBytesRecorded > 0L && event.error in listOf(
                         VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE, VideoRecordEvent.Finalize.ERROR_INSUFFICIENT_STORAGE,
@@ -12697,89 +9235,33 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         val savedUri = event.outputResults.outputUri
                         if (externalCaptureAction == MediaStore.ACTION_VIDEO_CAPTURE) {
                             deliverExternalCaptureResult(savedUri)
-                        } else if (sessionMagic) {
-                            lastSavedUri = savedUri
-                            lastSavedMimeType = "video/mp4"
-                            lastMagicVideoUri = savedUri
-                            loadVideoThumbnail(savedUri)
-                            updateQuickShareButtonState()
-                            setQuickShareDockVisible(true, autoHide = true)
-
-                            val capturedSoFar = magicAutoShotCount + magicManualShotCount
-                            val targetFallbackCount = when {
-                                magicAutoShotsLevel == MagicAutoShotsLevel.MANUAL -> 0
-                                capturedSoFar == 0 -> 3
-                                !magicImageCaptureAvailable && capturedSoFar < 3 -> 3 - capturedSoFar
-                                else -> 0
-                            }
-                            val styleMat = if (shouldApplyColorPipeline()) buildEffectiveColorMatrix() else null
-                            val doAutoEdit = magicAutoEditEnabled
-
-                            runPhotoJob {
-                                val ret = MediaMetadataRetriever()
-                                try {
-                                    ret.setDataSource(this@MainActivity, savedUri)
-                                    lastMagicVideoDurationMs = ret.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                                        ?.toLongOrNull() ?: 0L
-                                } catch (_: Exception) {
-                                    lastMagicVideoDurationMs = 0L
-                                } finally {
-                                    try { ret.release() } catch (_: Exception) {}
-                                }
-
-                                val extracted = if (targetFallbackCount > 0) {
-                                    MagicCaptureEngine.extractBestStillsFromVideo(
-                                        context = this@MainActivity,
-                                        videoUri = savedUri,
-                                        maxCount = targetFallbackCount,
-                                        autoEdit = doAutoEdit,
-                                        styleMatrix = styleMat
-                                    )
-                                } else {
-                                    emptyList()
-                                }
-
-                                val finalTotal = capturedSoFar + extracted.size
-                                runOnUiThread {
-                                    val summary = if (finalTotal > 0) {
-                                        "✦ Magic Capture: Video + $finalTotal foto migliori salvate!"
-                                    } else {
-                                        "✦ Magic Capture: Video salvato in DCIM/GcamPro"
-                                    }
-                                    showModeBanner(summary, durationMs = 2800L)
-                                    showStatus("$summary • Apri Suite per estrarre altri fotogrammi HD")
-                                    if (isMagicPanelVisible) {
-                                        updateMagicPanelUi()
-                                    }
-                                }
-                            }
                         } else {
                             lastSavedUri = savedUri
                             lastSavedMimeType = "video/mp4"
                             loadVideoThumbnail(savedUri)
-                            updateQuickShareButtonState()
                             setQuickShareDockVisible(true, autoHide = true)
-                            showStatus(
-                                if (sessionQuick) "Video rapido salvato • Tocca un logo per condividere"
-                                else "Video salvato • Tocca un logo per condividere"
-                            )
+                            showStatus(if (isQuickVideo) "Video rapido salvato" else "Video salvato")
+                            if (event.hasError()) notice("Registrazione interrotta, il video è salvo fin qui")
                         }
-                    } else if (sessionQuick && event.error == VideoRecordEvent.Finalize.ERROR_NO_VALID_DATA) {
-                        showStatus("Tieni premuto più a lungo per registrare un video rapido")
+                    } else if (isQuickVideo && event.error == VideoRecordEvent.Finalize.ERROR_NO_VALID_DATA) {
+                        notice("Tieni premuto più a lungo per il video")
                     } else {
-                        showStatus(
-                            if (event.error == VideoRecordEvent.Finalize.ERROR_NO_VALID_DATA) "Video troppo breve • niente da salvare"
+                        notice(
+                            if (event.error == VideoRecordEvent.Finalize.ERROR_NO_VALID_DATA) "Video troppo breve"
                             else "Registrazione interrotta (${event.error})"
                         )
                     }
-                    if (wasQuickRebind && !isVideoMode && !isMagicCaptureMode && !isDestroyed) {
+                    if (wasQuickRebind && !isVideoMode && !isDestroyed) {
                         showCrispHandoffSnapshot(binding.previewView.bitmap)
+                        syncStage()
                         bindCameraUseCases(animateTransition = false, alreadyCapturedTransition = true)
                         hideCrispWhenLive()
                     }
+                    refreshNow()
                 }
             }
         }
+
         try {
             var pending = vCapture.output.prepareRecording(this, outputOptions)
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
@@ -12788,9 +9270,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             recording = pending.start(ContextCompat.getMainExecutor(this), onEvent)
             activeRecording = recording
             openRecordings++
+            refreshScreen()
         } catch (e: Exception) {
             shotLog.event("video non avviato: ${e.javaClass.simpleName} ${e.message.orEmpty().take(80)}")
-            if (sessionQuick) abortQuickVideo("Video rapido non riuscito • riprova") else showStatus("Video non avviato • riprova")
+            if (isQuickVideo) abortQuickVideo("Video non riuscito, riprova") else notice("Video non avviato, riprova")
         }
     }
 
@@ -12845,6 +9328,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
+    private var shownInGallery: Uri? = null
+
     private fun loadPhotoThumbnail(uri: Uri) {
         runPhotoJob {
             try {
@@ -12872,8 +9357,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
                 runOnUiThread {
                     binding.ivLastPhoto.setImageBitmap(finalBmp)
+                    if (uri != shownInGallery) { shownInGallery = uri; binding.btnGallery.bounce() }
                     binding.ivVideoThumbBadge.visibility = View.GONE
-                    binding.tvGalleryPlaceholder.visibility = View.GONE
                 }
             } catch (_: Exception) {
             }
@@ -12889,14 +9374,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 runOnUiThread {
                     if (frame != null) {
                         binding.ivLastPhoto.setImageBitmap(frame)
-                        binding.tvGalleryPlaceholder.visibility = View.GONE
+                        if (uri != shownInGallery) { shownInGallery = uri; binding.btnGallery.bounce() }
                     }
                     binding.ivVideoThumbBadge.visibility = View.VISIBLE
                 }
             } catch (_: Exception) {
                 runOnUiThread {
                     binding.ivVideoThumbBadge.visibility = View.VISIBLE
-                    binding.tvGalleryPlaceholder.visibility = View.GONE
                 }
             } finally {
                 try {
@@ -12919,270 +9403,34 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
-    private fun animateShutterModeMorph(targetBgRes: Int) {
-        val shutter = binding.btnShutter
-        shutter.animate().cancel()
-        shutter.animate()
-            .scaleX(0.84f)
-            .scaleY(0.84f)
-            .setDuration(115L)
-            .setInterpolator(iosPressInInterpolator)
-            .withEndAction {
-                shutter.setBackgroundResource(targetBgRes)
-                shutter.animate()
-                    .scaleX(1.0f)
-                    .scaleY(1.0f)
-                    .setDuration(320L)
-                    .setInterpolator(iosSpringTactile)
-                    .start()
-            }
-            .start()
-    }
-
-    private fun animatePrimaryPillSwap(toVideo: Boolean) {
-        val activeBtn = if (toVideo) binding.btnPrimaryVideo else binding.btnPrimaryPhoto
-        val inactiveBtn = if (toVideo) binding.btnPrimaryPhoto else binding.btnPrimaryVideo
-        val activeIcon = if (toVideo) binding.ivPrimaryVideoIcon else binding.ivPrimaryPhotoIcon
-        val inactiveIcon = if (toVideo) binding.ivPrimaryPhotoIcon else binding.ivPrimaryVideoIcon
-        val darkColor = ContextCompat.getColor(this, R.color.ink_dark)
-        val inactiveColor = ContextCompat.getColor(this, R.color.white)
-
-        activeBtn.setBackgroundResource(R.drawable.bg_pill_active)
-        inactiveBtn.background = null
-
-        val shiftPx = dp(10).toFloat() * (if (toVideo) -1f else 1f)
-        activeBtn.animate().cancel()
-        activeBtn.scaleX = 0.92f
-        activeBtn.scaleY = 0.92f
-        if (isLandscapeUi) {
-            // In orizzontale Video è SOPRA e Foto è SOTTO: scorre morbido dalla pillola precedente a quella attiva
-            activeBtn.translationY = -shiftPx
-            activeBtn.animate()
-                .translationY(0f)
-                .scaleX(1f)
-                .scaleY(1f)
-                .setDuration(320L)
-                .setInterpolator(iosSpringTactile)
-                .start()
-        } else {
-            activeBtn.translationX = shiftPx
-            activeBtn.animate()
-                .translationX(0f)
-                .scaleX(1f)
-                .scaleY(1f)
-                .setDuration(320L)
-                .setInterpolator(iosSpringTactile)
-                .start()
-        }
-
-        val evaluator = ArgbEvaluator()
-        ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 260L
-            interpolator = iosInterpolator
-            addUpdateListener { anim ->
-                val f = anim.animatedValue as Float
-                activeIcon.setColorFilter(evaluator.evaluate(f, inactiveColor, darkColor) as Int)
-                inactiveIcon.setColorFilter(evaluator.evaluate(f, darkColor, inactiveColor) as Int)
-            }
-            start()
-        }
-    }
-
-    private fun animateSubModeCrossSlide(toVideo: Boolean) {
-        val outView = if (toVideo) getActivePhotoModeScroll() else getActiveVideoModeScroll()
-        val inView = if (toVideo) getActiveVideoModeScroll() else getActivePhotoModeScroll()
-        val slideDist = dp(26).toFloat() * (if (toVideo) 1f else -1f)
-
-        // Nasconde gli scroll dell'altro orientamento
-        listOf(
-            binding.photoSubModeScroll,
-            binding.videoSubModeScroll,
-            binding.photoSubModeVerticalScroll,
-            binding.videoSubModeVerticalScroll
-        ).forEach { v ->
-            if (v !== outView && v !== inView) {
-                v.animate().cancel()
-                v.visibility = View.GONE
-                v.alpha = 1f
-                v.translationX = 0f
-                v.translationY = 0f
-            }
-        }
-
-        outView.animate().cancel()
-        inView.animate().cancel()
-
-        if (outView.visibility == View.VISIBLE) {
-            val anim = outView.animate()
-                .alpha(0f)
-                .setDuration(170L)
-                .setInterpolator(iosExitInterpolator)
-                .withEndAction {
-                    outView.visibility = View.GONE
-                    outView.alpha = 1f
-                    outView.translationX = 0f
-                    outView.translationY = 0f
-                }
-            if (isLandscapeUi) anim.translationY(-slideDist) else anim.translationX(-slideDist)
-            anim.start()
-        } else {
-            outView.visibility = View.GONE
-            outView.alpha = 1f
-            outView.translationX = 0f
-            outView.translationY = 0f
-        }
-
-        inView.visibility = View.VISIBLE
-        inView.alpha = 0f
-        if (isLandscapeUi) {
-            inView.translationX = 0f
-            inView.translationY = slideDist
-            inView.animate()
-                .alpha(1f)
-                .translationY(0f)
-                .setDuration(320L)
-                .setInterpolator(iosInterpolator)
-                .start()
-            centerActiveModePillInLandscape()
-        } else {
-            inView.translationY = 0f
-            inView.translationX = slideDist
-            inView.animate()
-                .alpha(1f)
-                .translationX(0f)
-                .setDuration(320L)
-                .setInterpolator(iosInterpolator)
-                .start()
-        }
-    }
-
-    private fun animateTopBarModeMorph() {
-        val views = listOf(
-            binding.btnStylesToggle,
-            binding.btnCameraSettings
-        )
-        views.forEach { v ->
-            v.animate().cancel()
-            v.scaleX = 0.92f
-            v.scaleY = 0.92f
-            v.animate()
-                .scaleX(1f)
-                .scaleY(1f)
-                .setDuration(200L)
-                .setInterpolator(gcamEmphasizedInterpolator)
-                .start()
-        }
-    }
-
-    private fun updatePrimaryModeUi(animate: Boolean = false) {
-        val modeChanged = (isVideoMode != lastUiVideoMode)
-        lastUiVideoMode = isVideoMode
-        val shutterRes = when {
-            isMagicCaptureMode -> if (activeRecording != null) R.drawable.bg_shutter_magic_rec else R.drawable.bg_shutter_magic_idle
-            isVideoMode -> if (activeRecording != null) R.drawable.bg_shutter_video_rec else R.drawable.bg_shutter_video_idle
-            isQuickVideoRecording -> if (isQuickVideoLocked) R.drawable.bg_shutter_quick_locked else R.drawable.bg_shutter_quick_hold
-            else -> R.drawable.bg_shutter_photo
-        }
-
-        if (animate && modeChanged) {
-            animatePrimaryPillSwap(toVideo = isVideoMode)
-            animateSubModeCrossSlide(toVideo = isVideoMode)
-            animateShutterModeMorph(shutterRes)
-            updateQualityButtonUi()
-            updateResolutionUi()
-            updateNightVideoControlsUi()
-            updatePortraitBokehControlsUi()
-            updateAddMeUi()
-            animateTopBarModeMorph()
-            return
-        }
-
-        val darkIconColor = ContextCompat.getColor(this, R.color.ink_dark)
-        val lightIconColor = ContextCompat.getColor(this, R.color.white)
-        if (isVideoMode) {
-            binding.btnPrimaryVideo.setBackgroundResource(R.drawable.bg_pill_active)
-            binding.ivPrimaryVideoIcon.setColorFilter(darkIconColor)
-            binding.btnPrimaryPhoto.background = null
-            binding.ivPrimaryPhotoIcon.setColorFilter(lightIconColor)
-        } else {
-            binding.btnPrimaryPhoto.setBackgroundResource(R.drawable.bg_pill_active)
-            binding.ivPrimaryPhotoIcon.setColorFilter(darkIconColor)
-            binding.btnPrimaryVideo.background = null
-            binding.ivPrimaryVideoIcon.setColorFilter(lightIconColor)
-        }
-        syncModeScrollVisibility()
-        binding.btnShutter.setBackgroundResource(shutterRes)
-        updateQualityButtonUi()
-        updateResolutionUi()
-        updateNightVideoControlsUi()
-        updatePortraitBokehControlsUi()
-        updateAddMeUi()
-    }
-
     private fun setRawDngEnabled(enable: Boolean) {
         if (rawDngEnabled == enable) return
         if (enable && !currentSensorSupportsRaw) {
-            showModeBanner("RAW (.DNG) non supportato su questa fotocamera")
-            showStatus("RAW (.DNG) non supportato su questa fotocamera")
+            notice("Questa fotocamera non offre il RAW alle app")
             return
         }
         rawDngEnabled = enable
         savePreferences()
-        updateResolutionUi()
-        updateSettingsPanelUi()
-        if (rawDngEnabled) {
-            showModeBanner("RAW (.DNG) + JPEG attivo")
-            showStatus("RAW (.DNG) + JPEG attivato")
-        } else {
-            showModeBanner("Formato foto: Solo JPEG")
-            showStatus("Formato foto: Solo JPEG")
-        }
+        refreshScreen()
     }
 
     private fun setNightVideoEvBoost(steps: Int) {
         nightVideoEvBoostSteps = steps
         savePreferences()
-        updateNightVideoControlsUi()
+        refreshScreen()
         applyCamera2ProControls()
-        val label = when (steps) {
-            0 -> "Auto"
-            3 -> "+1 EV"
-            else -> "+2 EV"
-        }
-        showStatus("Video Notturno • Luce $label")
-    }
-
-    private fun updateNightVideoControlsUi() {
-        val show = isVideoMode && currentVideoSubMode == VideoSubMode.NIGHT && !isZoomWheelVisible
-        fadeControls(binding.nightVideoControls, show)
-        if (!show) return
-
-        setPillStyle(binding.btnNightVidEvAuto, nightVideoEvBoostSteps == 0)
-        setPillStyle(binding.btnNightVidEv1, nightVideoEvBoostSteps == 3)
-        setPillStyle(binding.btnNightVidEv2, nightVideoEvBoostSteps >= 6)
-        setPillStyle(binding.btnNightVidLowFps, nightVideoAdaptiveLightFps)
-        binding.btnNightVidLowFps.text = if (nightVideoAdaptiveLightFps) "Luce+" else "Fisso"
     }
 
     private fun setPhotoAspectRatio(target: PhotoAspectRatio) {
         if (photoAspectRatio == target) return
         photoAspectRatio = target
-        if (isLandscapeUi) {
-            landscapePhotoAspectRatio = target
-        } else {
-            portraitPhotoAspectRatio = target
-        }
+        portraitPhotoAspectRatio = target
         savePreferences()
-        val isVideoPipeline = isVideoMode || isMagicCaptureMode
-        updateViewfinderDimensions(animate = !isVideoPipeline)
-        updateSettingsPanelUi()
-        val orientTag = if (isLandscapeUi) "Orizzontale" else "Verticale"
-        showModeBanner("Foto ${target.label} ($orientTag) • Video 16:9 fisso")
-        if (!isVideoPipeline) {
-            bindCameraUseCases(animateTransition = true)
-        } else {
-            showStatus("GcamPro • Video 16:9 fisso (cornice ${target.label})")
-        }
+        refreshScreen()
+        if (isVideoMode) return
+        startCameraTransition()
+        syncStage()
+        scheduleCameraRebind()
     }
 
     private fun isRearHighResAvailableOnHardware(): Boolean {
@@ -13190,10 +9438,42 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         return sensorSupportsHighRes50Mp || resolveUltraHighResTarget(preferUltraHdr = false) != null
     }
 
+    private val frontTargets = HashMap<String, UltraHighResTarget?>()
+
+    /** Tutto il sensore frontale, se il telefono lo lascia usare alle app: sul Pixel 11 Pro XL sarebbero 42 MP. */
+    private fun frontFullTarget(): UltraHighResTarget? {
+        if (!isFrontCamera) return null
+        val key = "${activeBoundCameraId ?: discoveredFrontSensor?.cameraId} ${photoAspectRatio.name}"
+        return if (frontTargets.containsKey(key)) frontTargets[key]
+        else resolveUltraHighResTarget(preferUltraHdr = false).also { frontTargets[key] = it }
+    }
+
+    private fun frontFullMp(): Int = frontFullTarget()?.size?.let { (it.width.toLong() * it.height / 1_000_000.0).roundToInt() } ?: 0
+
+    private fun frontUsualLabel(): String = realPhotoMpLabel()?.substringBefore(',')?.removeSuffix(" MP")?.let { "$it MP" } ?: "Normale"
+
+    /** Vero se c'è una misura più grande di quella normale da offrire nelle impostazioni. */
+    private fun highResAvailable(): Boolean = if (isFrontCamera) frontFullTarget() != null else isRearHighResAvailableOnHardware()
+
+    /** Che cosa sta usando la fotocamera adesso, per la diagnostica. */
+    private fun sessionSummary(): String {
+        if (isVideoMode) {
+            val res = when (videoCapture?.selectedQuality) {
+                Quality.UHD -> "4K"
+                Quality.FHD -> "1080p"
+                Quality.HD -> "720p"
+                Quality.SD -> "480p"
+                else -> videoResolution.shortLabel
+            }
+            return "${currentVideoSubMode.label} $res ${activeVideoLockedFpsRange?.upper ?: realVideoFps()} fps $activeVideoHdr".trim()
+        }
+        return "${currentPhotoMode.label} ${realPhotoMpLabel().orEmpty()} ${extensionLabel(activeExtensionMode)}".trim()
+    }
+
     private fun shouldUseHighResPhotoCapture(): Boolean {
-        // Sulla frontale usa sempre la pipeline binnata nativa CameraX HDR+ multi-frame (~10.5-13 MP):
-        // scatto istantaneo senza micromosso a 0,7x e zero grana da remosaic!
-        if (isFrontCamera) return false
+        // Davanti la foto normale unisce i pixel del sensore: è più pronta e regge meglio il controluce. La misura piena
+        // è una scelta di chi vuole tutto il dettaglio
+        if (isFrontCamera) return frontHighRes && frontFullTarget() != null
         if (selectedRearSensor == RearSensorSlot.MACRO) return false
         if (currentPhotoMode == PhotoMode.MACRO) return false
         if (activePixelLensProfile.family == Pixel11DeviceFamily.PIXEL_8A && !isRearHighResAvailableOnHardware()) {
@@ -13237,94 +9517,35 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun setRearHighRes50Mp(enable50Mp: Boolean) {
         if (isFrontCamera || activeRecording != null) return
-        val stdLabel = activePixelLensProfile.rearStandardLabel
-        val hiLabel = activePixelLensProfile.rearHighResLabel
-        if (enable50Mp && activePixelLensProfile.family == Pixel11DeviceFamily.PIXEL_8A && !isRearHighResAvailableOnHardware()) {
-            val msg = "Su Pixel 8a l'HAL espone $stdLabel Quad Bayer HDR+ (64 MP non esposto da Camera2)"
-            showModeBanner(msg)
-            showStatus(msg)
+        if (enable50Mp && !isRearHighResAvailableOnHardware()) {
+            notice("Questa lente non offre la misura piena alle app")
             return
         }
         if (rearHighRes50Mp == enable50Mp) return
         rearHighRes50Mp = enable50Mp
         savePreferences()
-        updateResolutionUi()
-        updateSettingsPanelUi()
-        val label = if (enable50Mp) "$hiLabel • Massima definizione" else "$stdLabel • Scatto rapido"
-        showModeBanner("Fotocamere posteriori • $label")
-        if (!isVideoMode) {
-            bindCameraUseCases(animateTransition = true)
-        } else {
-            showStatus("Foto posteriori impostate a ${if (enable50Mp) hiLabel else stdLabel}")
-        }
+        refreshScreen()
+        if (!isVideoMode) bindCameraUseCases(animateTransition = true)
     }
 
-    private fun isCustomStyleActive(): Boolean {
-        return selectedPhotoStyle != PhotoStyle.ORIGINAL ||
-            styleBrightnessOffset != 0 ||
-            styleShadowsOffset != 0 ||
-            styleContrastOffset != 0 ||
-            styleSaturationOffset != 0 ||
-            styleWarmthOffset != 0
-    }
+    /** Vero se Ombre è regolato a mano: gli stili hanno la loro tabella, vedi [Look]. */
+    private fun isCustomStyleActive(): Boolean = styleShadowsOffset != 0
 
-    private fun hasAnyDockManualOverride(): Boolean {
-        return manualIso != null ||
-            manualShutterNs != null ||
-            manualFocusDist != null ||
-            evCompensation != 0 ||
-            wbModeIndex != 0 ||
-            nightSightQuickMode == NightSightQuickMode.ON
-    }
+    private fun hasAnyDockManualOverride(): Boolean =
+        manualIso != null || manualShutterNs != null || manualFocusDist != null || evCompensation != 0 || wbModeIndex != 0
 
+    /** Ombre: apre o chiude le zone scure, lasciando fermi i chiari. */
     private fun buildActiveStyleColorMatrix(): ColorMatrix {
-        val preset = selectedPhotoStyle
-        val totalSat = if (preset.isMonochrome) {
-            0f
-        } else {
-            (preset.saturation + styleSaturationOffset * 0.015f).coerceIn(0f, 2.0f)
-        }
-        val shadowLift = styleShadowsOffset * 0.92f
-        val shadowContrastDelta = -styleShadowsOffset * 0.0028f
-        val totalContrast = (preset.contrast + styleContrastOffset * 0.008f + shadowContrastDelta).coerceIn(0.6f, 1.65f)
-        val totalLift = (preset.lift + styleBrightnessOffset * 0.85f + shadowLift).coerceIn(-75f, 75f)
-        val totalWarmth = (preset.warmth + styleWarmthOffset * 0.005f).coerceIn(-0.40f, 0.40f)
-
-        val cm = ColorMatrix()
-
-        val satMatrix = ColorMatrix()
-        satMatrix.setSaturation(totalSat)
-        cm.postConcat(satMatrix)
-
-        if (abs(totalWarmth) > 0.001f || abs(preset.tint) > 0.001f) {
-            val rScale = (1f + totalWarmth * 0.44f).coerceIn(0.65f, 1.38f)
-            val gScale = (1f + totalWarmth * 0.08f + preset.tint * 0.28f).coerceIn(0.75f, 1.25f)
-            val bScale = (1f - totalWarmth * 0.44f).coerceIn(0.65f, 1.38f)
-            val colorBalance = ColorMatrix(
-                floatArrayOf(
-                    rScale, 0f, 0f, 0f, 0f,
-                    0f, gScale, 0f, 0f, 0f,
-                    0f, 0f, bScale, 0f, 0f,
-                    0f, 0f, 0f, 1f, 0f
-                )
+        val contrast = (1f - styleShadowsOffset * 0.0028f).coerceIn(0.6f, 1.65f)
+        val move = (1f - contrast) * 128f + styleShadowsOffset * 0.92f
+        return ColorMatrix(
+            floatArrayOf(
+                contrast, 0f, 0f, 0f, move,
+                0f, contrast, 0f, 0f, move,
+                0f, 0f, contrast, 0f, move,
+                0f, 0f, 0f, 1f, 0f
             )
-            cm.postConcat(colorBalance)
-        }
-
-        if (abs(totalContrast - 1f) > 0.001f || abs(totalLift) > 0.05f) {
-            val translate = (1f - totalContrast) * 128f + totalLift
-            val toneMatrix = ColorMatrix(
-                floatArrayOf(
-                    totalContrast, 0f, 0f, 0f, translate,
-                    0f, totalContrast, 0f, 0f, translate,
-                    0f, 0f, totalContrast, 0f, translate,
-                    0f, 0f, 0f, 1f, 0f
-                )
-            )
-            cm.postConcat(toneMatrix)
-        }
-
-        return cm
+        )
     }
 
     private fun isPixelProLowLightDevice(): Boolean = when (activePixelLensProfile.family) {
@@ -13406,7 +9627,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun buildEffectiveColorMatrix(forStillPhoto: Boolean = false): ColorMatrix {
         val slot = getCurrentActiveLensColorSlot()
         val cm = ColorMatrix()
-        if (lensColorHarmonyMode != LensColorHarmonyMode.OFF && !selectedPhotoStyle.isMonochrome) {
+        if (lensColorHarmonyMode != LensColorHarmonyMode.OFF) {
             val allowLowLight = !forStillPhoto
             if (lensColorHarmonizer.isNonIdentity(slot, includeLowLight = allowLowLight)) {
                 cm.postConcat(lensColorHarmonizer.buildLensMatrix(slot, includeLowLight = allowLowLight))
@@ -13428,50 +9649,18 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         mainHandler.postDelayed(releaseTransientAwbLockRunnable, 680L)
     }
 
-    private fun getTargetVideoBitrateBps(isMagic: Boolean): Int {
-        if (isMagic) {
-            return if (magicVideoBoostEnabled) 75_000_000 else 32_000_000
-        }
-        return when (videoResolution) {
+    /** Bit al secondo del filmato. A 10 bit si usa H.265, che a parità di qualità ne chiede meno. */
+    private fun getTargetVideoBitrateBps(tenBit: Boolean = false): Int {
+        val base = when (videoResolution) {
             VideoResolution.UHD_8K -> 100_000_000
             VideoResolution.UHD_4K -> if (videoFps >= 60) 80_000_000 else 55_000_000
             VideoResolution.FHD_1080P -> if (videoFps >= 60) 28_000_000 else 20_000_000
         }
-    }
-
-    private fun setMaxMediaQualityEnabled(enable: Boolean) {
-        if (activeRecording != null) return
-        if (maxMediaQualityEnabled == enable) return
-        maxMediaQualityEnabled = enable
-        savePreferences()
-        updateSettingsPanelUi()
-        applyCamera2ProControls()
-        showModeBanner(
-            if (enable) "Qualità Massima attiva • ISP HQ, JPEG 100 & Bitrate Cinema"
-            else "Qualità Standard attiva",
-            durationMs = 1900L
-        )
-        bindCameraUseCases(animateTransition = false)
-    }
-
-    private fun setLensColorHarmonyMode(mode: LensColorHarmonyMode) {
-        if (lensColorHarmonyMode == mode) return
-        lensColorHarmonyMode = mode
-        if (mode == LensColorHarmonyMode.OFF) {
-            lensColorHarmonizer.reset()
-            isTransientAwbLockActive = false
-            mainHandler.removeCallbacks(releaseTransientAwbLockRunnable)
-        }
-        lastAppliedColorSlot = null
-        savePreferences()
-        updateSettingsPanelUi()
-        applyCamera2ProControls()
-        applyLiveStylePreview()
-        showModeBanner("Colore uniforme lenti: ${mode.label}", durationMs = 1700L)
+        return if (tenBit) (base * 0.85f).toInt() else base
     }
 
     private fun applyLiveStylePreview() {
-        val isPhotoPreview = !isVideoMode && !isMagicCaptureMode && !isQuickVideoRebindSession
+        val isPhotoPreview = !isVideoMode && !isQuickVideoRebindSession
         val active = shouldApplyColorPipeline(forStillPhoto = isPhotoPreview)
         val slot = getCurrentActiveLensColorSlot()
         lastAppliedColorSlot = slot
@@ -13489,11 +9678,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 binding.previewView.setRenderEffect(null)
             }
             lastAppliedRenderMatrixValues = nextArr?.copyOf()
-            binding.zoomMinimapView.styleColorFilter = if (effectiveMatrix != null) {
-                ColorMatrixColorFilter(effectiveMatrix)
-            } else {
-                null
-            }
         } else if (matrixChanged) {
             lastAppliedRenderMatrixValues = nextArr?.copyOf()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -13508,1900 +9692,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     binding.dualMainTextureView.setRenderEffect(null)
                 }
             }
-            binding.zoomMinimapView.styleColorFilter = if (effectiveMatrix != null) {
-                ColorMatrixColorFilter(effectiveMatrix)
-            } else {
-                null
-            }
         }
-        updateStylesToggleButtonUi()
-    }
-
-    private fun updateStylesToggleButtonUi() {
-        val active = isStylesPanelVisible || isCustomStyleActive() || hasAnyDockManualOverride()
-        binding.btnStylesToggle.setBackgroundResource(
-            if (active) R.drawable.bg_circle_button_active else R.drawable.bg_circle_button
-        )
-        binding.ivStylesIcon.setImageResource(
-            if (active) R.drawable.ic_styles_dark else R.drawable.ic_styles
-        )
-    }
-
-    /** Vero mentre Impostazioni o un cursore prendono il posto dei pulsanti zoom. */
-    private var zoomHiddenByPanel = false
-
-    private fun zoomGroupVisibility(lensLocked: Boolean): Int = when {
-        lensLocked -> View.GONE
-        zoomHiddenByPanel -> View.INVISIBLE
-        else -> View.VISIBLE
-    }
-
-    private fun syncModalPanelChrome() {
-        val showBackdropScrim = isSettingsPanelVisible
-
-        binding.panelBackdropScrim.animate().cancel()
-        if (showBackdropScrim) {
-            if (binding.panelBackdropScrim.visibility != View.VISIBLE) {
-                binding.panelBackdropScrim.alpha = 0f
-                binding.panelBackdropScrim.visibility = View.VISIBLE
-            }
-            binding.panelBackdropScrim.animate()
-                .alpha(1f)
-                .setDuration(240L)
-                .setInterpolator(iosInterpolator)
-                .start()
-        } else if (binding.panelBackdropScrim.visibility == View.VISIBLE) {
-            binding.panelBackdropScrim.animate()
-                .alpha(0f)
-                .setDuration(190L)
-                .setInterpolator(iosExitInterpolator)
-                .withEndAction {
-                    if (!isSettingsPanelVisible) {
-                        binding.panelBackdropScrim.visibility = View.GONE
-                    }
-                }
-                .start()
-        }
-
-        // Lo zoom resta VISIBILE quando sfogli gli Stili; si nasconde dolcemente solo quando apri Impostazioni
-        // oppure quando stai regolando uno slider flottante nel mirino (comportamento Pixel Camera).
-        val floatingControlVisible = isStylesPanelVisible && isPixelFloatingControlActive()
-        val hideZoomForPanel = isSettingsPanelVisible || floatingControlVisible
-        val chromeAlpha = if (hideZoomForPanel) 0f else 1f
-        val chromeShiftY = if (hideZoomForPanel) dp(8).toFloat() else 0f
-        // Trasparenti non basta: i pulsanti zoom riceverebbero i tocchi destinati al cursore che prende il loro posto
-        zoomHiddenByPanel = hideZoomForPanel
-        binding.zoomIntegratedGroup.animate().cancel()
-        if (!hideZoomForPanel && binding.zoomIntegratedGroup.visibility == View.INVISIBLE) {
-            binding.zoomIntegratedGroup.visibility = View.VISIBLE
-        }
-        binding.zoomIntegratedGroup.animate()
-            .alpha(chromeAlpha)
-            .translationY(chromeShiftY)
-            .setDuration(if (hideZoomForPanel) 160L else 240L)
-            .setInterpolator(iosInterpolator)
-            .withEndAction {
-                if (zoomHiddenByPanel && binding.zoomIntegratedGroup.visibility == View.VISIBLE) {
-                    binding.zoomIntegratedGroup.visibility = View.INVISIBLE
-                }
-            }
-            .start()
-        binding.zoomIntegratedGroup.isEnabled = !hideZoomForPanel
-
-        binding.modeBarHost.animate().cancel()
-        if (isStylesPanelVisible) {
-            binding.modeBarHost.animate()
-                .alpha(0f)
-                .setDuration(150L)
-                .setInterpolator(iosExitInterpolator)
-                .withEndAction {
-                    if (isStylesPanelVisible) binding.modeBarHost.visibility = View.INVISIBLE
-                }
-                .start()
-        } else {
-            if (binding.modeBarHost.visibility != View.VISIBLE) {
-                binding.modeBarHost.alpha = 0f
-                binding.modeBarHost.visibility = View.VISIBLE
-            }
-            binding.modeBarHost.animate()
-                .alpha(1f)
-                .setDuration(220L)
-                .setInterpolator(iosInterpolator)
-                .start()
-        }
-
-        if (binding.portraitBokehControls.visibility != View.GONE && controlsShown[binding.portraitBokehControls] != false) {
-            binding.portraitBokehControls.animate().cancel()
-            if (!hideZoomForPanel) binding.portraitBokehControls.visibility = View.VISIBLE
-            binding.portraitBokehControls.animate()
-                .alpha(chromeAlpha)
-                .translationY(chromeShiftY)
-                .setDuration(if (hideZoomForPanel) 160L else 240L)
-                .setInterpolator(iosInterpolator)
-                .withEndAction {
-                    if (zoomHiddenByPanel && binding.portraitBokehControls.visibility == View.VISIBLE) {
-                        binding.portraitBokehControls.visibility = View.INVISIBLE
-                    }
-                }
-                .start()
-        }
-    }
-
-    private fun isPixelFloatingControlActive(): Boolean {
-        if (!isStylesPanelVisible) return false
-        return if (isInStylesSubDock) {
-            activeStyleTuneTab != null
-        } else {
-            isDockControlExpanded && selectedDockTool != DockTool.STYLES
-        }
-    }
-
-    /** Gesto Indietro: con un pannello aperto chiude il pannello, non l'app. */
-    private val closePanelOnBack = object : OnBackPressedCallback(false) {
-        override fun handleOnBackPressed() {
-            when {
-                isSettingsPanelVisible -> setSettingsPanelVisible(false)
-                isStylesPanelVisible -> setStylesPanelVisible(false)
-                isMagicPanelVisible -> setMagicPanelVisible(false)
-            }
-        }
-    }
-
-    private fun syncBackGesture() {
-        closePanelOnBack.isEnabled = isSettingsPanelVisible || isStylesPanelVisible || isMagicPanelVisible
-    }
-
-    private fun setStylesPanelVisible(visible: Boolean) {
-        if (isStylesPanelVisible == visible) return
-        isStylesPanelVisible = visible
-        syncBackGesture()
-        updateStylesToggleButtonUi()
-
-        // Micro-animazione icona secchiello sincronizzata a 340ms con la rotazione dell'ingranaggio Impostazioni
-        binding.ivStylesIcon.animate().cancel()
-        binding.ivStylesIcon.animate()
-            .rotation(if (visible) -20f else 0f)
-            .scaleX(if (visible) 1.06f else 1f)
-            .scaleY(if (visible) 1.06f else 1f)
-            .setDuration(340L)
-            .setInterpolator(iosSpringTactile)
-            .start()
-
-        if (visible) {
-            if (isShareDockVisible) setQuickShareDockVisible(false)
-            if (isZoomWheelVisible) setZoomWheelVisible(false)
-            if (isSettingsPanelVisible) setSettingsPanelVisible(false)
-            if (isMagicPanelVisible) setMagicPanelVisible(false)
-            if (isProPanelVisible) {
-                isProPanelVisible = false
-                binding.proPanel.visibility = View.GONE
-                updatePhotoModeButtonsUi()
-                updateVideoSubModeButtonsUi()
-            }
-            isInStylesSubDock = true
-            activeStyleTuneTab = null
-            isDockControlExpanded = false
-            isStylesPresetStripOpen = false
-            selectedDockTool = DockTool.STYLES
-
-            updateStylesPanelUi()
-            syncModalPanelChrome()
-
-            // Dissolvenza + micro-scala simultanea del selettore Foto/Video dentro lo slot fisso 88dp (ZERO salto di layout!)
-            if (!isLandscapeUi) {
-                binding.primaryControlsTray.animate().cancel()
-                binding.primaryControlsTray.animate()
-                    .alpha(0f)
-                    .scaleX(0.92f)
-                    .scaleY(0.92f)
-                    .translationY(-dp(6).toFloat())
-                    .setDuration(160L)
-                    .setInterpolator(iosExitInterpolator)
-                    .withEndAction {
-                        if (isStylesPanelVisible && !isLandscapeUi) {
-                            binding.primaryControlsTray.visibility = View.INVISIBLE
-                            binding.primaryControlsTray.scaleX = 1f
-                            binding.primaryControlsTray.scaleY = 1f
-                            binding.primaryControlsTray.translationY = 0f
-                        }
-                    }
-                    .start()
-            }
-
-            // IDENTICA animazione a molla elastica delle Impostazioni (340ms, scale 0.90 -> 1.0, salita 12dp -> 0)
-            binding.stylesPanelInclude.root.apply {
-                animate().cancel()
-                alpha = 0f
-                translationY = dp(12).toFloat()
-                scaleX = 0.90f
-                scaleY = 0.90f
-                visibility = View.VISIBLE
-                animate()
-                    .alpha(1f)
-                    .translationY(0f)
-                    .scaleX(1f)
-                    .scaleY(1f)
-                    .setDuration(340L)
-                    .setInterpolator(panelSpringInterpolator)
-                    .start()
-            }
-            // Ingresso sfalsato (+45ms) delle icone interne, speculare allo ScrollView di Impostazioni
-            binding.stylesPanelInclude.dockRowsHost.apply {
-                animate().cancel()
-                alpha = 0f
-                translationY = dp(12).toFloat()
-                scaleX = 0.96f
-                scaleY = 0.96f
-                animate()
-                    .alpha(1f)
-                    .translationY(0f)
-                    .scaleX(1f)
-                    .scaleY(1f)
-                    .setStartDelay(45L)
-                    .setDuration(260L)
-                    .setInterpolator(panelSpringInterpolator)
-                    .start()
-            }
-
-            // Overlay mirino (pillola superiore stile + frecce laterali) con lo stesso rimbalzo elastico
-            binding.pixelStylesOverlay.root.apply {
-                animate().cancel()
-                alpha = 1f
-                visibility = View.VISIBLE
-            }
-            binding.pixelStylesOverlay.pixelStyleTopBar.apply {
-                animate().cancel()
-                alpha = 0f
-                translationY = -dp(10).toFloat()
-                scaleX = 0.88f
-                scaleY = 0.88f
-                animate()
-                    .alpha(1f)
-                    .translationY(0f)
-                    .scaleX(1f)
-                    .scaleY(1f)
-                    .setDuration(340L)
-                    .setInterpolator(panelSpringInterpolator)
-                    .start()
-            }
-            binding.pixelStylesOverlay.btnStylePrevArrow.apply {
-                animate().cancel()
-                alpha = 0f
-                translationX = -dp(12).toFloat()
-                scaleX = 0.86f
-                scaleY = 0.86f
-                animate()
-                    .alpha(1f)
-                    .translationX(0f)
-                    .scaleX(1f)
-                    .scaleY(1f)
-                    .setDuration(320L)
-                    .setInterpolator(panelSpringInterpolator)
-                    .start()
-            }
-            binding.pixelStylesOverlay.btnStyleNextArrow.apply {
-                animate().cancel()
-                alpha = 0f
-                translationX = dp(12).toFloat()
-                scaleX = 0.86f
-                scaleY = 0.86f
-                animate()
-                    .alpha(1f)
-                    .translationX(0f)
-                    .scaleX(1f)
-                    .scaleY(1f)
-                    .setDuration(320L)
-                    .setInterpolator(panelSpringInterpolator)
-                    .start()
-            }
-        } else {
-            isStylesPresetStripOpen = false
-            activeStyleTuneTab = null
-            isDockControlExpanded = false
-            syncModalPanelChrome()
-
-            binding.pixelStylesOverlay.pixelStyleTopBar.animate().cancel()
-            binding.pixelStylesOverlay.pixelStyleTopBar.animate()
-                .alpha(0f)
-                .translationY(-dp(8).toFloat())
-                .scaleX(0.92f)
-                .scaleY(0.92f)
-                .setDuration(190L)
-                .setInterpolator(iosExitInterpolator)
-                .start()
-            binding.pixelStylesOverlay.btnStylePrevArrow.animate().cancel()
-            binding.pixelStylesOverlay.btnStylePrevArrow.animate()
-                .alpha(0f)
-                .translationX(-dp(10).toFloat())
-                .scaleX(0.90f)
-                .scaleY(0.90f)
-                .setDuration(190L)
-                .setInterpolator(iosExitInterpolator)
-                .start()
-            binding.pixelStylesOverlay.btnStyleNextArrow.animate().cancel()
-            binding.pixelStylesOverlay.btnStyleNextArrow.animate()
-                .alpha(0f)
-                .translationX(dp(10).toFloat())
-                .scaleX(0.90f)
-                .scaleY(0.90f)
-                .setDuration(190L)
-                .setInterpolator(iosExitInterpolator)
-                .start()
-
-            binding.pixelStylesOverlay.root.animate().cancel()
-            binding.pixelStylesOverlay.root.animate()
-                .alpha(0f)
-                .setDuration(200L)
-                .setInterpolator(iosExitInterpolator)
-                .withEndAction {
-                    if (!isStylesPanelVisible) {
-                        binding.pixelStylesOverlay.root.visibility = View.GONE
-                        binding.pixelStylesOverlay.pixelStyleTopBar.apply {
-                            alpha = 1f; translationY = 0f; scaleX = 1f; scaleY = 1f
-                        }
-                        binding.pixelStylesOverlay.btnStylePrevArrow.apply {
-                            alpha = 1f; translationX = 0f; scaleX = 1f; scaleY = 1f
-                        }
-                        binding.pixelStylesOverlay.btnStyleNextArrow.apply {
-                            alpha = 1f; translationX = 0f; scaleX = 1f; scaleY = 1f
-                        }
-                    }
-                }
-                .start()
-
-            // Uscita Stili identica a Impostazioni (210ms, scale -> 0.92, discesa 10dp)
-            binding.stylesPanelInclude.dockRowsHost.animate().cancel()
-            binding.stylesPanelInclude.root.animate().cancel()
-            binding.stylesPanelInclude.root.animate()
-                .alpha(0f)
-                .translationY(dp(10).toFloat())
-                .scaleX(0.92f)
-                .scaleY(0.92f)
-                .setDuration(210L)
-                .setInterpolator(iosExitInterpolator)
-                .withEndAction {
-                    if (!isStylesPanelVisible) {
-                        binding.stylesPanelInclude.root.visibility = View.GONE
-                        binding.stylesPanelInclude.root.scaleX = 1f
-                        binding.stylesPanelInclude.root.scaleY = 1f
-                        binding.stylesPanelInclude.root.translationY = 0f
-                        binding.stylesPanelInclude.dockRowsHost.apply {
-                            alpha = 1f; scaleX = 1f; scaleY = 1f; translationY = 0f
-                        }
-                    }
-                }
-                .start()
-
-            // Ritorno elastico simultaneo del selettore Foto/Video dentro lo slot fisso 88dp (zero buco nero!)
-            if (!isLandscapeUi) {
-                binding.primaryControlsTray.apply {
-                    animate().cancel()
-                    alpha = 0f
-                    scaleX = 0.90f
-                    scaleY = 0.90f
-                    translationY = dp(8).toFloat()
-                    visibility = View.VISIBLE
-                    animate()
-                        .alpha(1f)
-                        .scaleX(1f)
-                        .scaleY(1f)
-                        .translationY(0f)
-                        .setStartDelay(45L)
-                        .setDuration(300L)
-                        .setInterpolator(panelSpringInterpolator)
-                        .start()
-                }
-            }
-        }
-    }
-
-    private fun switchStylesDockLevel(enterStylesSubDock: Boolean, animate: Boolean) {
-        if (isInStylesSubDock == enterStylesSubDock) return
-        isInStylesSubDock = enterStylesSubDock
-        isStylesPresetStripOpen = false
-        if (enterStylesSubDock) {
-            selectedDockTool = DockTool.STYLES
-            isDockControlExpanded = false
-            activeStyleTuneTab = null
-        } else {
-            activeStyleTuneTab = null
-            isDockControlExpanded = false
-        }
-        updateStylesPanelUi()
-        syncModalPanelChrome()
-        if (animate) {
-            val incoming = if (enterStylesSubDock) {
-                binding.stylesPanelInclude.stylesSubDockScroll
-            } else {
-                binding.stylesPanelInclude.stylesDockScroll
-            }
-            val startShift = if (enterStylesSubDock) dp(24).toFloat() else -dp(24).toFloat()
-            incoming.animate().cancel()
-            incoming.alpha = 0f
-            incoming.translationX = startShift
-            incoming.animate()
-                .alpha(1f)
-                .translationX(0f)
-                .setDuration(230L)
-                .setInterpolator(iosInterpolator)
-                .start()
-        }
-    }
-
-    private fun scrollActiveStylePresetIntoView(immediate: Boolean = false) {
-        val strip = binding.pixelStylesOverlay.stylesPresetScroll
-        if (strip.visibility != View.VISIBLE) return
-        val activePill = when (selectedPhotoStyle) {
-            PhotoStyle.ORIGINAL -> binding.pixelStylesOverlay.btnStyleOriginal
-            PhotoStyle.VIVID -> binding.pixelStylesOverlay.btnStyleVivid
-            PhotoStyle.WARM -> binding.pixelStylesOverlay.btnStyleWarm
-            PhotoStyle.COOL -> binding.pixelStylesOverlay.btnStyleCool
-            PhotoStyle.CONTRAST -> binding.pixelStylesOverlay.btnStyleContrast
-            PhotoStyle.CINEMA -> binding.pixelStylesOverlay.btnStyleCinema
-            PhotoStyle.FILM -> binding.pixelStylesOverlay.btnStyleFilm
-            PhotoStyle.BW -> binding.pixelStylesOverlay.btnStyleBw
-            PhotoStyle.BW_DRAMATIC -> binding.pixelStylesOverlay.btnStyleBwDramatic
-        }
-        strip.post {
-            val content = strip.getChildAt(0) ?: return@post
-            val viewportWidth = strip.width - strip.paddingLeft - strip.paddingRight
-            if (viewportWidth <= 0 || activePill.width <= 0) return@post
-            val maxScroll = (content.width - viewportWidth).coerceAtLeast(0)
-            val targetX = ((activePill.left + activePill.width / 2) - (viewportWidth / 2))
-                .coerceIn(0, maxScroll)
-            if (immediate) strip.scrollTo(targetX, 0) else strip.smoothScrollTo(targetX, 0)
-        }
-    }
-
-    private fun toggleStylesPresetStrip(open: Boolean) {
-        isStylesPresetStripOpen = open
-        val strip = binding.pixelStylesOverlay.stylesPresetScroll
-        strip.animate().cancel()
-        if (open) {
-            strip.alpha = 0f
-            strip.translationY = -dp(8).toFloat()
-            strip.visibility = View.VISIBLE
-            scrollActiveStylePresetIntoView(immediate = true)
-            strip.animate()
-                .alpha(1f)
-                .translationY(0f)
-                .setDuration(220L)
-                .setInterpolator(panelSpringInterpolator)
-                .start()
-        } else {
-            strip.animate()
-                .alpha(0f)
-                .translationY(-dp(6).toFloat())
-                .setDuration(150L)
-                .setInterpolator(iosExitInterpolator)
-                .withEndAction {
-                    if (!isStylesPresetStripOpen) {
-                        strip.visibility = View.GONE
-                        strip.translationY = 0f
-                    }
-                }
-                .start()
-        }
-        updatePixelStyleTopBarUi(syncPresetStripVisibility = false)
-    }
-
-    private fun stepPhotoStyleCarousel(delta: Int) {
-        val all = PhotoStyle.values()
-        val curIdx = all.indexOf(selectedPhotoStyle).coerceAtLeast(0)
-        val nextIdx = (curIdx + delta + all.size) % all.size
-        applyPhotoStyleWithPixelAnimation(all[nextIdx], direction = if (delta >= 0) 1 else -1)
-    }
-
-    private fun selectPhotoStyle(style: PhotoStyle, view: View) {
-        haptics.click(view)
-        pulseTapAnimation(view)
-        val all = PhotoStyle.values()
-        val curIdx = all.indexOf(selectedPhotoStyle)
-        val nextIdx = all.indexOf(style)
-        val dir = if (nextIdx >= curIdx) 1 else -1
-        applyPhotoStyleWithPixelAnimation(style, direction = dir)
-    }
-
-    private fun applyPhotoStyleWithPixelAnimation(style: PhotoStyle, direction: Int) {
-        val changed = (style != selectedPhotoStyle)
-        val monoChanged = (selectedPhotoStyle.isMonochrome != style.isMonochrome)
-
-        if (changed) {
-            val snap = captureFastPreviewSnapshot()
-            val swipeView = binding.pixelStylesOverlay.ivStyleSwipeSnapshot
-            val cardW = binding.viewfinderCard.width.coerceAtLeast(dp(260)).toFloat()
-            if (snap != null) {
-                swipeView.animate().cancel()
-                swipeView.setImageBitmap(snap)
-                swipeView.alpha = 1f
-                swipeView.scaleX = 1f
-                swipeView.scaleY = 1f
-                swipeView.translationX = 0f
-                swipeView.visibility = View.VISIBLE
-                swipeView.animate()
-                    .translationX(-direction * cardW * 0.36f)
-                    .scaleX(0.94f)
-                    .scaleY(0.94f)
-                    .alpha(0f)
-                    .setDuration(270L)
-                    .setInterpolator(iosInterpolator)
-                    .withEndAction {
-                        swipeView.visibility = View.GONE
-                        swipeView.setImageDrawable(null)
-                        swipeView.translationX = 0f
-                        swipeView.scaleX = 1f
-                        swipeView.scaleY = 1f
-                    }
-                    .start()
-            }
-            binding.previewView.animate().cancel()
-            binding.previewView.translationX = direction * dp(32).toFloat()
-            binding.previewView.alpha = 0.72f
-            binding.previewView.animate()
-                .translationX(0f)
-                .alpha(1f)
-                .setDuration(270L)
-                .setInterpolator(iosInterpolator)
-                .start()
-        }
-
-        selectedPhotoStyle = style
-        if (style == PhotoStyle.ORIGINAL) {
-            styleBrightnessOffset = 0
-            styleContrastOffset = 0
-            styleSaturationOffset = 0
-            styleWarmthOffset = 0
-        }
-        savePreferences()
-        updateStylesPanelUi()
-        if (isStylesPresetStripOpen) {
-            scrollActiveStylePresetIntoView(immediate = false)
-        }
-        applyLiveStylePreview()
-        if (monoChanged) {
-            applyCamera2ProControls()
-        }
-
-        binding.pixelStylesOverlay.tvPixelStyleActivePill.apply {
-            animate().cancel()
-            scaleX = 0.88f
-            scaleY = 0.88f
-            animate()
-                .scaleX(1f)
-                .scaleY(1f)
-                .setDuration(230L)
-                .setInterpolator(iosSpringTactile)
-                .start()
-        }
-    }
-
-    private fun resetPhotoStyles() {
-        val wasMono = selectedPhotoStyle.isMonochrome
-        selectedPhotoStyle = PhotoStyle.ORIGINAL
-        styleBrightnessOffset = 0
-        styleContrastOffset = 0
-        styleSaturationOffset = 0
-        styleWarmthOffset = 0
-        activeStyleTuneTab = null
-        savePreferences()
-        updateStylesPanelUi()
-        syncModalPanelChrome()
-        applyLiveStylePreview()
-        if (wasMono) {
-            applyCamera2ProControls()
-        }
-        showModeBanner("Stili ripristinati su Originale", durationMs = 1500L)
-    }
-
-    private fun selectStyleSubTab(tab: StyleTab, view: View) {
-        haptics.click(view)
-        pulseTapAnimation(view)
-        if (tab == StyleTab.SATURATION && selectedPhotoStyle.isMonochrome) {
-            showModeBanner("Colore disattivato in Bianco e Nero", durationMs = 1300L)
-            return
-        }
-        val wasActive = (activeStyleTuneTab == tab)
-        activeStyleTuneTab = if (wasActive) null else tab
-        selectedStyleTab = tab
-        if (activeStyleTuneTab != null) {
-            isStylesPresetStripOpen = false
-        }
-        updateStylesPanelUi()
-        syncModalPanelChrome()
-        if (activeStyleTuneTab != null) {
-            animatePixelFloatingControlIn()
-        }
-    }
-
-    private fun animatePixelFloatingControlIn() {
-        binding.pixelStylesOverlay.pixelFloatingControlBox.apply {
-            animate().cancel()
-            alpha = 0f
-            translationY = dp(12).toFloat()
-            visibility = View.VISIBLE
-            animate()
-                .alpha(1f)
-                .translationY(0f)
-                .setDuration(210L)
-                .setInterpolator(iosInterpolator)
-                .start()
-        }
-    }
-
-    private fun formatSignedStyleOffset(value: Int): String = when {
-        value > 0 -> "+$value"
-        else -> value.toString()
-    }
-
-    private fun getCurrentStyleTabOffset(): Int = when (selectedStyleTab) {
-        StyleTab.BRIGHTNESS -> styleBrightnessOffset
-        StyleTab.CONTRAST -> styleContrastOffset
-        StyleTab.SATURATION -> styleSaturationOffset
-        StyleTab.WARMTH -> styleWarmthOffset
-    }
-
-    private fun applyStyleSeekBarProgress(progress: Int) {
-        val offset = (progress - 50).coerceIn(-50, 50)
-        when (selectedStyleTab) {
-            StyleTab.BRIGHTNESS -> styleBrightnessOffset = offset
-            StyleTab.CONTRAST -> styleContrastOffset = offset
-            StyleTab.SATURATION -> styleSaturationOffset = offset
-            StyleTab.WARMTH -> styleWarmthOffset = offset
-        }
-        binding.pixelStylesOverlay.btnPixelFloatValue.text = "${selectedStyleTab.label} ${formatSignedStyleOffset(offset)}"
-        updateDockTilesUi()
-        updateStylesToggleButtonUi()
-        applyLiveStylePreview()
-    }
-
-    private fun syncStyleSeekBar() {
-        val offset = getCurrentStyleTabOffset()
-        binding.pixelStylesOverlay.dockParamSeekBar.max = 100
-        binding.pixelStylesOverlay.dockParamSeekBar.progress = (offset + 50).coerceIn(0, 100)
-        val disabledSat = selectedStyleTab == StyleTab.SATURATION && selectedPhotoStyle.isMonochrome
-        binding.pixelStylesOverlay.dockParamSeekBar.isEnabled = !disabledSat
-        binding.pixelStylesOverlay.dockParamSeekBar.alpha = if (disabledSat) 0.35f else 1.0f
-        binding.pixelStylesOverlay.btnPixelFloatValue.text = if (disabledSat) {
-            "Colore: B&N"
-        } else {
-            "${selectedStyleTab.label} ${formatSignedStyleOffset(offset)}"
-        }
-    }
-
-    private fun nudgePixelFloatingSlider(stepDir: Int) {
-        val sb = binding.pixelStylesOverlay.dockParamSeekBar
-        if (!sb.isEnabled) return
-        val delta = if (isInStylesSubDock && activeStyleTuneTab != null) {
-            stepDir * 4
-        } else {
-            when (selectedDockTool) {
-                DockTool.WB, DockTool.EXPOSURE, DockTool.SHUTTER -> stepDir
-                else -> stepDir * 4
-            }
-        }
-        val next = (sb.progress + delta).coerceIn(0, sb.max)
-        sb.progress = next
-        if (isInStylesSubDock && activeStyleTuneTab != null) {
-            applyStyleSeekBarProgress(next)
-            savePreferences()
-        } else {
-            applyDockSliderProgress(next)
-            if (selectedDockTool == DockTool.SHADOWS) savePreferences()
-        }
-    }
-
-    private fun resetActivePixelFloatingControl() {
-        if (isInStylesSubDock && activeStyleTuneTab != null) {
-            when (activeStyleTuneTab) {
-                StyleTab.BRIGHTNESS -> styleBrightnessOffset = 0
-                StyleTab.CONTRAST -> styleContrastOffset = 0
-                StyleTab.SATURATION -> styleSaturationOffset = 0
-                StyleTab.WARMTH -> styleWarmthOffset = 0
-                null -> {}
-            }
-            savePreferences()
-            applyLiveStylePreview()
-            updateStylesPanelUi()
-            return
-        }
-        resetActiveDockSliderTool()
-    }
-
-    private fun selectDockTool(tool: DockTool, view: View) {
-        haptics.click(view)
-        pulseTapAnimation(view)
-        if (tool == DockTool.STYLES) {
-            switchStylesDockLevel(enterStylesSubDock = true, animate = true)
-            return
-        }
-        val wasExpanded = isDockControlExpanded
-        val changedTool = selectedDockTool != tool
-        if (selectedDockTool == tool && isDockControlExpanded) {
-            isDockControlExpanded = false
-        } else {
-            selectedDockTool = tool
-            isDockControlExpanded = true
-        }
-        updateStylesPanelUi()
-        syncModalPanelChrome()
-        if (isDockControlExpanded && (changedTool || !wasExpanded)) {
-            animatePixelFloatingControlIn()
-        }
-    }
-
-    private fun setDockNightSightMode(mode: NightSightQuickMode, view: View) {
-        haptics.click(view)
-        pulseTapAnimation(view)
-        if (mode == NightSightQuickMode.ON && isFrontCamera) return
-        nightSightQuickMode = mode
-        if (!isVideoMode) {
-            val targetPhotoMode = when (mode) {
-                NightSightQuickMode.ON -> PhotoMode.NIGHT
-                NightSightQuickMode.AUTO, NightSightQuickMode.OFF ->
-                    if (currentPhotoMode == PhotoMode.NIGHT) PhotoMode.STANDARD else currentPhotoMode
-            }
-            val prevExt = activeExtensionMode
-            val modeChanged = targetPhotoMode != currentPhotoMode
-            if (modeChanged) {
-                currentPhotoMode = targetPhotoMode
-            }
-            val nextExt = resolveExtensionForCurrentPhotoMode()
-            if (nextExt != prevExt) {
-                bindCameraUseCases(animateTransition = true)
-            } else if (modeChanged) {
-                applyCamera2ProControls()
-            }
-            if (modeChanged) {
-                updatePhotoModeButtonsUi()
-                updateQualityButtonUi()
-            }
-            val banner = when (mode) {
-                NightSightQuickMode.ON -> "Foto Notturna attiva • Tieni fermo durante lo scatto"
-                NightSightQuickMode.AUTO -> "Foto Notturna: Auto"
-                NightSightQuickMode.OFF -> "Foto Notturna disattivata"
-            }
-            showModeBanner(banner, durationMs = 1500L)
-        } else if (activeRecording == null) {
-            val targetSub = when (mode) {
-                NightSightQuickMode.ON -> VideoSubMode.NIGHT
-                NightSightQuickMode.AUTO, NightSightQuickMode.OFF ->
-                    if (currentVideoSubMode == VideoSubMode.NIGHT) VideoSubMode.STANDARD else currentVideoSubMode
-            }
-            if (targetSub != currentVideoSubMode) {
-                val wasNight = currentVideoSubMode == VideoSubMode.NIGHT
-                currentVideoSubMode = targetSub
-                updateVideoSubModeButtonsUi()
-                updateNightVideoControlsUi()
-                if (wasNight != (targetSub == VideoSubMode.NIGHT)) {
-                    bindCameraUseCases(animateTransition = true)
-                } else {
-                    applyCamera2ProControls()
-                }
-            }
-        }
-        updateStylesPanelUi()
-    }
-
-    private fun resetActiveDockSliderTool() {
-        when (selectedDockTool) {
-            DockTool.SHADOWS -> {
-                styleShadowsOffset = 0
-                savePreferences()
-                applyLiveStylePreview()
-            }
-            DockTool.EXPOSURE -> {
-                evCompensation = 0
-                updateProTabLabels()
-                syncSeekBarToCurrentTab()
-                applyCamera2ProControls()
-            }
-            DockTool.WB -> {
-                wbModeIndex = 0
-                updateProTabLabels()
-                syncSeekBarToCurrentTab()
-                applyCamera2ProControls()
-            }
-            DockTool.FOCUS -> {
-                manualFocusDist = null
-                updateProTabLabels()
-                syncSeekBarToCurrentTab()
-                applyCamera2ProControls()
-            }
-            DockTool.SHUTTER -> {
-                manualShutterNs = null
-                updateProTabLabels()
-                syncSeekBarToCurrentTab()
-                applyCamera2ProControls()
-            }
-            DockTool.ISO -> {
-                manualIso = null
-                updateProTabLabels()
-                syncSeekBarToCurrentTab()
-                applyCamera2ProControls()
-            }
-            else -> {}
-        }
-        updateStylesPanelUi()
-    }
-
-    private fun resetAllStylesAndDockControls() {
-        val wasMono = selectedPhotoStyle.isMonochrome
-        selectedPhotoStyle = PhotoStyle.ORIGINAL
-        styleBrightnessOffset = 0
-        styleShadowsOffset = 0
-        styleContrastOffset = 0
-        styleSaturationOffset = 0
-        styleWarmthOffset = 0
-        activeStyleTuneTab = null
-        isDockControlExpanded = false
-        nightSightQuickMode = NightSightQuickMode.AUTO
-        manualIso = null
-        manualShutterNs = null
-        manualFocusDist = null
-        evCompensation = 0
-        wbModeIndex = 0
-        val needRebindNight = if (!isVideoMode && currentPhotoMode == PhotoMode.NIGHT) {
-            val prevExt = activeExtensionMode
-            currentPhotoMode = PhotoMode.STANDARD
-            updatePhotoModeButtonsUi()
-            resolveExtensionForCurrentPhotoMode() != prevExt
-        } else if (isVideoMode && currentVideoSubMode == VideoSubMode.NIGHT && activeRecording == null) {
-            currentVideoSubMode = VideoSubMode.STANDARD
-            updateVideoSubModeButtonsUi()
-            updateNightVideoControlsUi()
-            true
-        } else {
-            resolveExtensionForCurrentPhotoMode() != activeExtensionMode
-        }
-        savePreferences()
-        updateProTabLabels()
-        syncSeekBarToCurrentTab()
-        applyLiveStylePreview()
-        if (needRebindNight) {
-            bindCameraUseCases(animateTransition = true)
-        } else if (wasMono || true) {
-            applyCamera2ProControls()
-        }
-        updateSettingsPanelUi()
-        updateStylesPanelUi()
-        syncModalPanelChrome()
-        showModeBanner("Stili e controlli reimpostati su Auto", durationMs = 1600L)
-    }
-
-    private fun applyDockSliderProgress(progress: Int) {
-        when (selectedDockTool) {
-            DockTool.SHADOWS -> {
-                styleShadowsOffset = (progress - 50).coerceIn(-50, 50)
-                binding.pixelStylesOverlay.btnPixelFloatValue.text = "Ombre ${formatSignedStyleOffset(styleShadowsOffset)}"
-                applyLiveStylePreview()
-                updateDockTilesUi()
-            }
-            DockTool.EXPOSURE -> {
-                evCompensation = (evRange.lower + progress).coerceIn(evRange.lower, evRange.upper)
-                binding.pixelStylesOverlay.btnPixelFloatValue.text = String.format(Locale.US, "%+.1f EV", evCompensation * evStep)
-                updateProTabLabels()
-                syncSeekBarToCurrentTab()
-                applyCamera2ProControls()
-                updateDockTilesUi()
-                updateStylesToggleButtonUi()
-            }
-            DockTool.WB -> {
-                wbModeIndex = progress.coerceIn(0, wbModes.lastIndex)
-                binding.pixelStylesOverlay.btnPixelFloatValue.text = wbModes[wbModeIndex].first
-                updateDockWbChipsUi()
-                updateProTabLabels()
-                syncSeekBarToCurrentTab()
-                applyCamera2ProControls()
-                updateDockTilesUi()
-                updateStylesToggleButtonUi()
-            }
-            DockTool.FOCUS -> {
-                if (progress == 0 || minFocusDistance <= 0f) {
-                    manualFocusDist = null
-                    binding.pixelStylesOverlay.btnPixelFloatValue.text = "Fuoco Auto"
-                } else {
-                    val ratio = (progress - 1) / 99f
-                    manualFocusDist = ratio * minFocusDistance
-                    val label = if (manualFocusDist!! <= 0.05f) "Infinito" else String.format(Locale.US, "%.2f D", manualFocusDist!!)
-                    binding.pixelStylesOverlay.btnPixelFloatValue.text = label
-                }
-                updateProTabLabels()
-                syncSeekBarToCurrentTab()
-                applyCamera2ProControls()
-                updateDockTilesUi()
-                updateStylesToggleButtonUi()
-            }
-            DockTool.SHUTTER -> {
-                val validShutters = getValidShutterValues()
-                manualShutterNs = if (progress == 0 || validShutters.isEmpty() || manualExposureMissing()) {
-                    null
-                } else {
-                    validShutters[(progress - 1).coerceIn(0, validShutters.lastIndex)]
-                }
-                binding.pixelStylesOverlay.btnPixelFloatValue.text = manualShutterNs?.let { formatShutter(it) }
-                    ?: if (manualExposureMissing()) "Tempo solo Auto qui" else "Tempo Auto"
-                updateProTabLabels()
-                syncSeekBarToCurrentTab()
-                applyCamera2ProControls()
-                updateDockTilesUi()
-                updateStylesToggleButtonUi()
-            }
-            DockTool.ISO -> {
-                manualIso = if (progress == 0 || manualExposureMissing()) {
-                    null
-                } else {
-                    val ratio = (progress - 1) / 99f
-                    val curved = ratio * ratio
-                    val rawVal = isoRange.lower + ((isoRange.upper - isoRange.lower) * curved).roundToInt()
-                    ((rawVal + 25) / 50 * 50).coerceIn(isoRange.lower, isoRange.upper)
-                }
-                binding.pixelStylesOverlay.btnPixelFloatValue.text = manualIso?.let { "ISO $it" }
-                    ?: if (manualExposureMissing()) "ISO solo Auto qui" else "ISO Auto"
-                updateProTabLabels()
-                syncSeekBarToCurrentTab()
-                applyCamera2ProControls()
-                updateDockTilesUi()
-                updateStylesToggleButtonUi()
-            }
-            else -> {}
-        }
-    }
-
-    private fun updateDockWbChipsUi() {
-        val btns = listOf(
-            binding.pixelStylesOverlay.btnDockWb0,
-            binding.pixelStylesOverlay.btnDockWb1,
-            binding.pixelStylesOverlay.btnDockWb2,
-            binding.pixelStylesOverlay.btnDockWb3,
-            binding.pixelStylesOverlay.btnDockWb4,
-            binding.pixelStylesOverlay.btnDockWb5
-        )
-        btns.forEachIndexed { idx, tv ->
-            setPillStyle(tv, wbModeIndex == idx)
-        }
-    }
-
-    private fun syncDockSliderUi() {
-        binding.pixelStylesOverlay.dockWbChipsScroll.visibility = if (!isInStylesSubDock && selectedDockTool == DockTool.WB) View.VISIBLE else View.GONE
-        binding.pixelStylesOverlay.dockParamSeekBar.isEnabled = true
-        binding.pixelStylesOverlay.dockParamSeekBar.alpha = 1.0f
-
-        when (selectedDockTool) {
-            DockTool.SHADOWS -> {
-                binding.pixelStylesOverlay.dockParamSeekBar.max = 100
-                binding.pixelStylesOverlay.dockParamSeekBar.progress = (styleShadowsOffset + 50).coerceIn(0, 100)
-                binding.pixelStylesOverlay.btnPixelFloatValue.text = "Ombre ${formatSignedStyleOffset(styleShadowsOffset)}"
-            }
-            DockTool.EXPOSURE -> {
-                val span = (evRange.upper - evRange.lower).coerceAtLeast(1)
-                binding.pixelStylesOverlay.dockParamSeekBar.max = span
-                binding.pixelStylesOverlay.dockParamSeekBar.progress = (evCompensation - evRange.lower).coerceIn(0, span)
-                binding.pixelStylesOverlay.btnPixelFloatValue.text = String.format(Locale.US, "%+.1f EV", evCompensation * evStep)
-            }
-            DockTool.WB -> {
-                binding.pixelStylesOverlay.dockParamSeekBar.max = wbModes.lastIndex
-                binding.pixelStylesOverlay.dockParamSeekBar.progress = wbModeIndex.coerceIn(0, wbModes.lastIndex)
-                binding.pixelStylesOverlay.btnPixelFloatValue.text = wbModes[wbModeIndex].first
-                updateDockWbChipsUi()
-            }
-            DockTool.FOCUS -> {
-                binding.pixelStylesOverlay.dockParamSeekBar.max = 100
-                val progress = if (manualFocusDist == null || minFocusDistance <= 0f) {
-                    0
-                } else {
-                    (1 + ((manualFocusDist!! / minFocusDistance).coerceIn(0f, 1f) * 99f).roundToInt()).coerceIn(1, 100)
-                }
-                binding.pixelStylesOverlay.dockParamSeekBar.progress = progress
-                val focusText = when {
-                    manualFocusDist == null -> "Fuoco Auto"
-                    manualFocusDist!! <= 0.05f -> "Infinito"
-                    else -> String.format(Locale.US, "%.2f D", manualFocusDist!!)
-                }
-                binding.pixelStylesOverlay.btnPixelFloatValue.text = focusText
-                if (minFocusDistance <= 0f) {
-                    binding.pixelStylesOverlay.dockParamSeekBar.isEnabled = false
-                    binding.pixelStylesOverlay.dockParamSeekBar.alpha = 0.38f
-                }
-            }
-            DockTool.SHUTTER -> {
-                val validShutters = getValidShutterValues()
-                binding.pixelStylesOverlay.dockParamSeekBar.max = validShutters.size
-                val idx = if (manualShutterNs == null) 0 else {
-                    val closest = validShutters.indices.minByOrNull { abs(validShutters[it] - manualShutterNs!!) } ?: 0
-                    closest + 1
-                }
-                binding.pixelStylesOverlay.dockParamSeekBar.progress = idx
-                binding.pixelStylesOverlay.btnPixelFloatValue.text = manualShutterNs?.let { formatShutter(it) } ?: "Tempo Auto"
-            }
-            DockTool.ISO -> {
-                binding.pixelStylesOverlay.dockParamSeekBar.max = 100
-                val progress = if (manualIso == null) {
-                    0
-                } else {
-                    val norm = ((manualIso!! - isoRange.lower).toFloat() / (isoRange.upper - isoRange.lower).coerceAtLeast(1)).coerceIn(0f, 1f)
-                    (1 + (sqrt(norm) * 99f).roundToInt()).coerceIn(1, 100)
-                }
-                binding.pixelStylesOverlay.dockParamSeekBar.progress = progress
-                binding.pixelStylesOverlay.btnPixelFloatValue.text = manualIso?.let { "ISO $it" } ?: "ISO Auto"
-            }
-            else -> {}
-        }
-    }
-
-    private fun styleDockTile(tile: View, icon: ImageView, selected: Boolean, modified: Boolean, isStylesTile: Boolean = false) {
-        val darkTint = ContextCompat.getColor(this, R.color.ink_dark)
-        val whiteTint = ContextCompat.getColor(this, R.color.white)
-        when {
-            selected -> {
-                tile.setBackgroundResource(R.drawable.bg_dock_tile_active)
-                icon.setColorFilter(darkTint)
-            }
-            isStylesTile -> {
-                tile.setBackgroundResource(if (modified) R.drawable.bg_dock_tile_modified else R.drawable.bg_dock_tile_styles)
-                icon.setColorFilter(whiteTint)
-            }
-            modified -> {
-                tile.setBackgroundResource(R.drawable.bg_dock_tile_modified)
-                icon.setColorFilter(whiteTint)
-            }
-            else -> {
-                tile.setBackgroundResource(R.drawable.bg_dock_tile)
-                icon.setColorFilter(whiteTint)
-            }
-        }
-    }
-
-    private fun updatePixelStyleTopBarUi(syncPresetStripVisibility: Boolean = true) {
-        val showTopAndArrows = isStylesPanelVisible && isInStylesSubDock
-        binding.pixelStylesOverlay.pixelStyleTopBar.visibility = if (showTopAndArrows) View.VISIBLE else View.GONE
-        binding.pixelStylesOverlay.btnStylePrevArrow.visibility = if (showTopAndArrows) View.VISIBLE else View.GONE
-        binding.pixelStylesOverlay.btnStyleNextArrow.visibility = if (showTopAndArrows) View.VISIBLE else View.GONE
-        binding.pixelStylesOverlay.tvPixelStyleSubtitleBadge.visibility = if (selectedPhotoStyle == PhotoStyle.ORIGINAL) View.VISIBLE else View.GONE
-        val arrowGlyph = if (isStylesPresetStripOpen) "⌃" else "⌄"
-        binding.pixelStylesOverlay.tvPixelStyleActivePill.text = "${selectedPhotoStyle.label} $arrowGlyph"
-        if (syncPresetStripVisibility || !showTopAndArrows) {
-            binding.pixelStylesOverlay.stylesPresetScroll.visibility = if (showTopAndArrows && isStylesPresetStripOpen) View.VISIBLE else View.GONE
-        }
-    }
-
-    private fun updateDockTilesUi() {
-        val isNightModeNow = (!isVideoMode && currentPhotoMode == PhotoMode.NIGHT) ||
-            (isVideoMode && currentVideoSubMode == VideoSubMode.NIGHT)
-        val effectiveNight = if (isNightModeNow) NightSightQuickMode.ON else nightSightQuickMode
-
-        // Livello 1: Sotto-barra STILI
-        binding.stylesPanelInclude.tvDockActiveStyleName.text = selectedPhotoStyle.label
-        styleDockTile(
-            binding.stylesPanelInclude.dockTileSubBack,
-            binding.stylesPanelInclude.ivDockSubBack,
-            selected = false,
-            modified = false
-        )
-        styleDockTile(
-            binding.stylesPanelInclude.dockTileSubPreset,
-            binding.stylesPanelInclude.ivDockSubPreset,
-            selected = activeStyleTuneTab == null,
-            modified = selectedPhotoStyle != PhotoStyle.ORIGINAL,
-            isStylesTile = true
-        )
-        styleDockTile(
-            binding.stylesPanelInclude.dockTileSubBrightness,
-            binding.stylesPanelInclude.ivDockSubBrightness,
-            selected = activeStyleTuneTab == StyleTab.BRIGHTNESS,
-            modified = styleBrightnessOffset != 0
-        )
-        styleDockTile(
-            binding.stylesPanelInclude.dockTileSubContrast,
-            binding.stylesPanelInclude.ivDockSubContrast,
-            selected = activeStyleTuneTab == StyleTab.CONTRAST,
-            modified = styleContrastOffset != 0
-        )
-        styleDockTile(
-            binding.stylesPanelInclude.dockTileSubSaturation,
-            binding.stylesPanelInclude.ivDockSubSaturation,
-            selected = activeStyleTuneTab == StyleTab.SATURATION,
-            modified = !selectedPhotoStyle.isMonochrome && styleSaturationOffset != 0
-        )
-        binding.stylesPanelInclude.dockSubSaturation.alpha = if (selectedPhotoStyle.isMonochrome) 0.42f else 1.0f
-        styleDockTile(
-            binding.stylesPanelInclude.dockTileSubWarmth,
-            binding.stylesPanelInclude.ivDockSubWarmth,
-            selected = activeStyleTuneTab == StyleTab.WARMTH,
-            modified = styleWarmthOffset != 0
-        )
-        binding.stylesPanelInclude.dockSubReset.alpha = if (isCustomStyleActive()) 1.0f else 0.45f
-
-        // Livello 2: Barra Controlli Rapidi Pro
-        binding.stylesPanelInclude.ivDockNight.setImageResource(
-            when (effectiveNight) {
-                NightSightQuickMode.ON -> R.drawable.ic_dock_night_on
-                NightSightQuickMode.OFF -> R.drawable.ic_dock_night_off
-                NightSightQuickMode.AUTO -> R.drawable.ic_dock_night_auto
-            }
-        )
-        val stylesModified = isCustomStyleActive()
-        styleDockTile(
-            binding.stylesPanelInclude.dockTileStyles,
-            binding.stylesPanelInclude.ivDockStyles,
-            selected = false,
-            modified = stylesModified,
-            isStylesTile = true
-        )
-        styleDockTile(
-            binding.stylesPanelInclude.dockTileNight,
-            binding.stylesPanelInclude.ivDockNight,
-            selected = (isDockControlExpanded && selectedDockTool == DockTool.NIGHT_SIGHT) || effectiveNight == NightSightQuickMode.ON,
-            modified = effectiveNight == NightSightQuickMode.OFF
-        )
-        styleDockTile(
-            binding.stylesPanelInclude.dockTileShadows,
-            binding.stylesPanelInclude.ivDockShadows,
-            selected = isDockControlExpanded && selectedDockTool == DockTool.SHADOWS,
-            modified = styleShadowsOffset != 0
-        )
-        styleDockTile(
-            binding.stylesPanelInclude.dockTileExposure,
-            binding.stylesPanelInclude.ivDockExposure,
-            selected = isDockControlExpanded && selectedDockTool == DockTool.EXPOSURE,
-            modified = evCompensation != 0
-        )
-        styleDockTile(
-            binding.stylesPanelInclude.dockTileWb,
-            binding.stylesPanelInclude.ivDockWb,
-            selected = isDockControlExpanded && selectedDockTool == DockTool.WB,
-            modified = wbModeIndex != 0
-        )
-        styleDockTile(
-            binding.stylesPanelInclude.dockTileFocus,
-            binding.stylesPanelInclude.ivDockFocus,
-            selected = isDockControlExpanded && selectedDockTool == DockTool.FOCUS,
-            modified = manualFocusDist != null
-        )
-        styleDockTile(
-            binding.stylesPanelInclude.dockTileShutter,
-            binding.stylesPanelInclude.ivDockShutter,
-            selected = isDockControlExpanded && selectedDockTool == DockTool.SHUTTER,
-            modified = manualShutterNs != null
-        )
-        styleDockTile(
-            binding.stylesPanelInclude.dockTileIso,
-            binding.stylesPanelInclude.ivDockIso,
-            selected = isDockControlExpanded && selectedDockTool == DockTool.ISO,
-            modified = manualIso != null
-        )
-
-        val anyModified = isCustomStyleActive() || hasAnyDockManualOverride() || effectiveNight != NightSightQuickMode.AUTO
-        binding.stylesPanelInclude.dockItemReset.alpha = if (anyModified) 1.0f else 0.45f
-    }
-
-    private fun updateStylesPanelUi() {
-        binding.stylesPanelInclude.stylesSubDockScroll.visibility = if (isInStylesSubDock) View.VISIBLE else View.GONE
-        binding.stylesPanelInclude.stylesDockScroll.visibility = if (!isInStylesSubDock) View.VISIBLE else View.GONE
-
-        updatePixelStyleTopBarUi()
-
-        setPillStyle(binding.pixelStylesOverlay.btnStyleOriginal, selectedPhotoStyle == PhotoStyle.ORIGINAL)
-        setPillStyle(binding.pixelStylesOverlay.btnStyleVivid, selectedPhotoStyle == PhotoStyle.VIVID)
-        setPillStyle(binding.pixelStylesOverlay.btnStyleWarm, selectedPhotoStyle == PhotoStyle.WARM)
-        setPillStyle(binding.pixelStylesOverlay.btnStyleCool, selectedPhotoStyle == PhotoStyle.COOL)
-        setPillStyle(binding.pixelStylesOverlay.btnStyleContrast, selectedPhotoStyle == PhotoStyle.CONTRAST)
-        setPillStyle(binding.pixelStylesOverlay.btnStyleCinema, selectedPhotoStyle == PhotoStyle.CINEMA)
-        setPillStyle(binding.pixelStylesOverlay.btnStyleFilm, selectedPhotoStyle == PhotoStyle.FILM)
-        setPillStyle(binding.pixelStylesOverlay.btnStyleBw, selectedPhotoStyle == PhotoStyle.BW)
-        setPillStyle(binding.pixelStylesOverlay.btnStyleBwDramatic, selectedPhotoStyle == PhotoStyle.BW_DRAMATIC)
-
-        val isNightModeNow = (!isVideoMode && currentPhotoMode == PhotoMode.NIGHT) ||
-            (isVideoMode && currentVideoSubMode == VideoSubMode.NIGHT)
-        val effectiveNight = if (isNightModeNow) NightSightQuickMode.ON else nightSightQuickMode
-        setSegmentStyle(binding.pixelStylesOverlay.btnDockNightOff, effectiveNight == NightSightQuickMode.OFF)
-        setSegmentStyle(binding.pixelStylesOverlay.btnDockNightAuto, effectiveNight == NightSightQuickMode.AUTO)
-        setSegmentStyle(binding.pixelStylesOverlay.btnDockNightOn, effectiveNight == NightSightQuickMode.ON)
-        // Sulla frontale in Foto resta la scelta tra automatica e spenta; nei video la Notturna non c'è
-        binding.pixelStylesOverlay.btnDockNightOn.visibility = if (isFrontCamera) View.GONE else View.VISIBLE
-        binding.stylesPanelInclude.dockItemNight.visibility = if (isFrontCamera && isVideoMode) View.GONE else View.VISIBLE
-
-        val showFloating = isPixelFloatingControlActive()
-        binding.pixelStylesOverlay.pixelFloatingControlBox.visibility = if (showFloating) View.VISIBLE else View.GONE
-        if (showFloating) {
-            if (isInStylesSubDock && activeStyleTuneTab != null) {
-                binding.pixelStylesOverlay.dockNightSubPanel.visibility = View.GONE
-                binding.pixelStylesOverlay.dockWbChipsScroll.visibility = View.GONE
-                binding.pixelStylesOverlay.pixelSliderCapsule.visibility = View.VISIBLE
-                binding.pixelStylesOverlay.btnPixelFloatValue.visibility = View.VISIBLE
-                syncStyleSeekBar()
-            } else if (selectedDockTool == DockTool.NIGHT_SIGHT) {
-                binding.pixelStylesOverlay.dockNightSubPanel.visibility = View.VISIBLE
-                binding.pixelStylesOverlay.dockWbChipsScroll.visibility = View.GONE
-                binding.pixelStylesOverlay.pixelSliderCapsule.visibility = View.GONE
-                binding.pixelStylesOverlay.btnPixelFloatValue.visibility = View.VISIBLE
-                binding.pixelStylesOverlay.btnPixelFloatValue.text = when (effectiveNight) {
-                    NightSightQuickMode.ON -> if (isVideoMode) "Video Notturno: Sì" else "Foto Notturna: Sì"
-                    NightSightQuickMode.OFF -> "Foto Notturna: No"
-                    NightSightQuickMode.AUTO -> "Foto Notturna: Auto"
-                }
-            } else {
-                binding.pixelStylesOverlay.dockNightSubPanel.visibility = View.GONE
-                binding.pixelStylesOverlay.pixelSliderCapsule.visibility = View.VISIBLE
-                binding.pixelStylesOverlay.btnPixelFloatValue.visibility = View.VISIBLE
-                syncDockSliderUi()
-            }
-        }
-
-        updateDockTilesUi()
-        updateStylesToggleButtonUi()
-    }
-
-    // --- Suite Completa Magic Capture (Pixel 11 / 11 Pro / 11 Pro XL) ---
-    private fun toggleMagicCaptureMode() {
-        val next = !isMagicCaptureMode
-        isMagicCaptureMode = next
-        setQuickShareDockVisible(false)
-        setZoomWheelVisible(false)
-        setSettingsPanelVisible(false)
-        setStylesPanelVisible(false)
-        setMagicPanelVisible(false)
-        if (isProPanelVisible) {
-            isProPanelVisible = false
-            binding.proPanel.visibility = View.GONE
-            updatePhotoModeButtonsUi()
-            updateVideoSubModeButtonsUi()
-        }
-        if (next) {
-            if (addMeStep == 2) resetAddMeSession(showFeedback = false)
-            isVideoMode = false
-            if (isFrontCamera) {
-                isFrontCamera = false
-                desiredZoomRatio = if (selectedRearSensor == RearSensorSlot.AUTO) 1.0f else selectedRearSensor.defaultZoom
-            }
-            startCameraTransition()
-            updatePrimaryModeUi(animate = false)
-            updateMagicCaptureUi()
-            showModeBanner("✦ Magic Capture attiva • Registra video + scatti AI migliori", durationMs = 2400L)
-            scheduleCameraRebind()
-        } else {
-            startCameraTransition()
-            updatePrimaryModeUi(animate = false)
-            updateMagicCaptureUi()
-            showModeBanner("Magic Capture disattivata • Modalità Foto", durationMs = 1500L)
-            scheduleCameraRebind()
-        }
-    }
-
-    private fun setMagicVideoBoostEnabled(enable: Boolean) {
-        activeFacts?.readVideo()
-        if (enable && !supportsHevc10Bit) {
-            showModeBanner("Video Boost 4K HDR 10-bit usa la massima qualità disponibile su questo sensore", durationMs = 2000L)
-        }
-        magicVideoBoostEnabled = enable
-        savePreferences()
-        updateMagicCaptureUi()
-        updateMagicPanelUi()
-        showModeBanner(
-            if (enable) "Magic Capture • Video Boost 4K 10-bit HDR attivo"
-            else "Magic Capture • Acquisizione rapida on-device",
-            durationMs = 1700L
-        )
-        if (isMagicCaptureMode && activeRecording == null) {
-            bindCameraUseCases(animateTransition = true)
-        }
-    }
-
-    private fun setMagicProStableEnabled(enable: Boolean) {
-        magicProStableEnabled = enable
-        savePreferences()
-        updateMagicCaptureUi()
-        updateMagicPanelUi()
-        applyCamera2ProControls()
-        showModeBanner(
-            if (enable) "Magic Capture • Pro Stable Video attivo (OIS + EIS)"
-            else "Magic Capture • Pro Stable Video disattivato",
-            durationMs = 1600L
-        )
-        if (isMagicCaptureMode && activeRecording == null) {
-            bindCameraUseCases(animateTransition = false)
-        }
-    }
-
-    private fun updateMagicStatusChip(elapsedSec: Long = 0L) {
-        if (activeRecording != null && isMagicCaptureMode) {
-            val total = magicAutoShotCount + magicManualShotCount
-            val mm = elapsedSec / 60
-            val ss = elapsedSec % 60
-            binding.tvMagicStatusChip.text = String.format(Locale.US, "✦ %02d:%02d · %d foto", mm, ss, total)
-        } else {
-            binding.tvMagicStatusChip.text = "✦ Magic"
-        }
-    }
-
-    private fun updateMagicCaptureUi() {
-        binding.btnMagicCapture.visibility = View.GONE
-        val active = isMagicCaptureMode
-        binding.btnMagicCapture.setBackgroundResource(
-            if (active || isMagicPanelVisible) R.drawable.bg_magic_button_active else R.drawable.bg_circle_button
-        )
-        binding.ivMagicCaptureIcon.setImageResource(
-            if (active || isMagicPanelVisible) R.drawable.ic_magic_capture_dark else R.drawable.ic_magic_capture
-        )
-
-        binding.magicShutterRing.visibility = if (active) View.VISIBLE else View.GONE
-        if (!active) {
-            binding.magicShutterRing.isRecordingAnimation = false
-        }
-
-        val showControls = active && !isZoomWheelVisible
-        binding.magicCaptureControls.visibility = if (showControls) View.VISIBLE else View.GONE
-        if (showControls) {
-            setPillStyle(binding.btnMagicBoostToggle, magicVideoBoostEnabled)
-            setPillStyle(binding.btnMagicStableToggle, magicProStableEnabled)
-            setPillStyle(binding.btnMagicAutoEditToggle, magicAutoEditEnabled)
-            setPillStyle(binding.btnMagicSuiteSheet, isMagicPanelVisible)
-            updateMagicStatusChip(0L)
-        }
-
-        binding.modeBarHost.alpha = if (active) 0.42f else 1.0f
-    }
-
-    private fun setMagicPanelVisible(visible: Boolean) {
-        if (isMagicPanelVisible == visible) return
-        isMagicPanelVisible = visible
-        syncBackGesture()
-        if (visible) {
-            if (isShareDockVisible) setQuickShareDockVisible(false)
-            if (isZoomWheelVisible) setZoomWheelVisible(false)
-            if (isSettingsPanelVisible) setSettingsPanelVisible(false)
-            if (isStylesPanelVisible) setStylesPanelVisible(false)
-            if (isProPanelVisible) {
-                isProPanelVisible = false
-                binding.proPanel.visibility = View.GONE
-                updatePhotoModeButtonsUi()
-                updateVideoSubModeButtonsUi()
-            }
-            updateMagicPanelUi()
-            binding.magicPanelInclude.magicPanelScroll.scrollTo(0, 0)
-            binding.magicPanelInclude.root.apply {
-                alpha = 0f
-                translationY = dp(26).toFloat()
-                scaleX = 0.96f
-                scaleY = 0.96f
-                visibility = View.VISIBLE
-                animate().cancel()
-                animate()
-                    .alpha(1f)
-                    .translationY(0f)
-                    .scaleX(1f)
-                    .scaleY(1f)
-                    .setDuration(320L)
-                    .setInterpolator(iosInterpolator)
-                    .start()
-            }
-        } else {
-            binding.magicPanelInclude.root.animate().cancel()
-            binding.magicPanelInclude.root.animate()
-                .alpha(0f)
-                .translationY(dp(18).toFloat())
-                .scaleX(0.97f)
-                .scaleY(0.97f)
-                .setDuration(190L)
-                .setInterpolator(iosExitInterpolator)
-                .withEndAction {
-                    binding.magicPanelInclude.root.visibility = View.GONE
-                    binding.magicPanelInclude.root.scaleX = 1f
-                    binding.magicPanelInclude.root.scaleY = 1f
-                }
-                .start()
-        }
-        updateMagicCaptureUi()
-    }
-
-    private fun updateMagicPanelUi() {
-        setSegmentStyle(binding.magicPanelInclude.btnMagicBoostOff, !magicVideoBoostEnabled)
-        setSegmentStyle(binding.magicPanelInclude.btnMagicBoostOn, magicVideoBoostEnabled)
-        binding.magicPanelInclude.tvMagicBoostSub.text = if (magicVideoBoostEnabled) {
-            if (supportsHevc10Bit) "Attivo • Video 4K 10-bit HDR (HLG)" else "Attivo • Video 4K alta qualità"
-        } else {
-            "Massima gamma dinamica HLG 10-bit (Pro / Pro XL)"
-        }
-
-        setSegmentStyle(binding.magicPanelInclude.btnMagicStableOff, !magicProStableEnabled)
-        setSegmentStyle(binding.magicPanelInclude.btnMagicStableOn, magicProStableEnabled)
-        binding.magicPanelInclude.tvMagicStableSub.text = if (magicProStableEnabled) {
-            "OIS + EIS + Preview Stabilization attiva"
-        } else {
-            "Stabilizzazione standard"
-        }
-
-        setSegmentStyle(binding.magicPanelInclude.btnMagicAutoManual, magicAutoShotsLevel == MagicAutoShotsLevel.MANUAL)
-        setSegmentStyle(binding.magicPanelInclude.btnMagicAutoBalanced, magicAutoShotsLevel == MagicAutoShotsLevel.AUTO)
-        setSegmentStyle(binding.magicPanelInclude.btnMagicAutoMax, magicAutoShotsLevel == MagicAutoShotsLevel.MAX)
-        binding.magicPanelInclude.tvMagicAutoShotsSub.text = magicAutoShotsLevel.label
-
-        setSegmentStyle(binding.magicPanelInclude.btnMagicAutoEditOff, !magicAutoEditEnabled)
-        setSegmentStyle(binding.magicPanelInclude.btnMagicAutoEditOn, magicAutoEditEnabled)
-        binding.magicPanelInclude.tvMagicAutoEditSub.text = if (magicAutoEditEnabled) {
-            "Ottimizza nitidezza, colore e luce sugli scatti AI"
-        } else {
-            "Salva gli scatti originali senza ritocco"
-        }
-
-        setSegmentStyle(binding.magicPanelInclude.btnMagicLimit2m, magicLimit2MinEnabled)
-        setSegmentStyle(binding.magicPanelInclude.btnMagicLimitUnl, !magicLimit2MinEnabled)
-        binding.magicPanelInclude.tvMagicLimitSub.text = if (magicLimit2MinEnabled) {
-            "2 minuti • Standard Pixel 11 con avviso finale"
-        } else {
-            "Illimitata • Nessun blocco automatico a 2 minuti"
-        }
-
-        setSegmentStyle(binding.magicPanelInclude.btnLaunchPhoto, appLaunchMode == AppLaunchMode.PHOTO)
-        setSegmentStyle(binding.magicPanelInclude.btnLaunchVideo, appLaunchMode == AppLaunchMode.VIDEO)
-        setSegmentStyle(binding.magicPanelInclude.btnLaunchMagic, appLaunchMode == AppLaunchMode.MAGIC_CAPTURE)
-        binding.magicPanelInclude.tvMagicLaunchSub.text = appLaunchMode.label
-
-        val hasClip = lastMagicVideoUri != null && lastMagicVideoDurationMs >= 300L
-        binding.magicPanelInclude.magicFramePickerSection.visibility = if (hasClip) View.VISIBLE else View.GONE
-        if (hasClip) {
-            loadMagicFramePreviewAtProgress(binding.magicPanelInclude.magicFrameSeekBar.progress)
-        }
-    }
-
-    private fun evaluateMagicLiveMoment() {
-        if (!isMagicCaptureMode || activeRecording == null || isMagicStillCapturing) return
-        val maxShots = magicAutoShotsLevel.maxShots
-        if (maxShots <= 0 || magicAutoShotCount >= maxShots) return
-        val bmp = binding.previewView.bitmap ?: return
-        val angVel = smoothedAngVelDegPerSec
-        val intervalMs = magicAutoShotsLevel.minIntervalMs
-        runPhotoJob {
-            val decision = try {
-                magicCaptureEngine.evaluateLiveFrame(bmp, angVel, maxShots, intervalMs)
-            } finally {
-                if (!bmp.isRecycled) bmp.recycle()
-            }
-            if (decision.shouldCapture) {
-                runOnUiThread {
-                    if (isMagicCaptureMode && activeRecording != null) {
-                        captureMagicStillPhoto(isManual = false)
-                    }
-                }
-            }
-        }
-    }
-
-    private fun captureMagicStillPhoto(isManual: Boolean) {
-        if (!isMagicCaptureMode || activeRecording == null) return
-        if (isMagicStillCapturing) return
-
-        val capture = imageCapture
-        val doAutoEdit = magicAutoEditEnabled
-        val extraCrop = currentDigitalExtraScale
-        val activeStyleMatrix = if (shouldApplyColorPipeline()) buildEffectiveColorMatrix() else null
-
-        if (capture != null && magicImageCaptureAvailable) {
-            isMagicStillCapturing = true
-            if (isManual) {
-                val previewSnap = binding.previewView.bitmap
-                runPhotoJob {
-                    magicCaptureEngine.registerManualCapture(previewSnap)
-                    previewSnap?.recycle()
-                }
-            }
-            val fileName = "GCAMPRO_MAGIC_${SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())}.jpg"
-            val contentValues = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-                put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_DCIM}/GcamPro")
-                }
-            }
-            val outputOptions = ImageCapture.OutputFileOptions.Builder(
-                contentResolver,
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                contentValues
-            ).build()
-
-            capture.takePicture(
-                outputOptions,
-                ioExecutor,
-                object : ImageCapture.OnImageSavedCallback {
-                    override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                        val savedUri = outputFileResults.savedUri
-                        if (savedUri != null) {
-                            if (doAutoEdit) {
-                                applyMagicAutoEditToUri(savedUri, extraCrop, activeStyleMatrix)
-                            } else if (extraCrop > 1.03f || activeStyleMatrix != null) {
-                                applyPostCaptureProcessing(savedUri, extraCrop, activeStyleMatrix)
-                            }
-                        }
-                        isMagicStillCapturing = false
-                        runOnUiThread {
-                            if (isManual) magicManualShotCount++ else magicAutoShotCount++
-                            binding.magicShutterRing.triggerCapturePulse()
-                            if (isManual) {
-                                showModeBanner("✦ Istantanea Magic salvata (${magicAutoShotCount + magicManualShotCount})", durationMs = 1100L)
-                            } else {
-                                haptics.tick(binding.magicShutterRing)
-                            }
-                        }
-                    }
-
-                    override fun onError(exception: ImageCaptureException) {
-                        isMagicStillCapturing = false
-                    }
-                }
-            )
-        } else if (isManual) {
-            val rawBmp = binding.previewView.bitmap ?: return
-            isMagicStillCapturing = true
-            runPhotoJob {
-                try {
-                    magicCaptureEngine.registerManualCapture(rawBmp)
-                    val outBmp = when {
-                        doAutoEdit -> MagicCaptureEngine.applyAutoEdit(rawBmp, activeStyleMatrix).also { rawBmp.recycle() }
-                        activeStyleMatrix != null -> {
-                            val styled = Bitmap.createBitmap(rawBmp.width, rawBmp.height, Bitmap.Config.ARGB_8888)
-                            val c = Canvas(styled)
-                            val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-                                colorFilter = ColorMatrixColorFilter(activeStyleMatrix)
-                            }
-                            c.drawBitmap(rawBmp, 0f, 0f, p)
-                            rawBmp.recycle()
-                            styled
-                        }
-                        else -> rawBmp
-                    }
-                    val fileName = "GCAMPRO_MAGIC_${SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())}.jpg"
-                    val values = ContentValues().apply {
-                        put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-                        put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                            put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_DCIM}/GcamPro")
-                        }
-                    }
-                    val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                    if (uri != null) {
-                        contentResolver.openOutputStream(uri)?.use { out ->
-                            outBmp.compress(Bitmap.CompressFormat.JPEG, 96, out)
-                        }
-                    }
-                    outBmp.recycle()
-                    runOnUiThread {
-                        magicManualShotCount++
-                        binding.magicShutterRing.triggerCapturePulse()
-                        showModeBanner("✦ Istantanea Magic salvata (${magicAutoShotCount + magicManualShotCount})", durationMs = 1100L)
-                    }
-                } catch (_: Exception) {
-                } finally {
-                    isMagicStillCapturing = false
-                }
-            }
-        }
-    }
-
-    private fun applyMagicAutoEditToUri(uri: Uri, scaleFactor: Float, styleMatrix: ColorMatrix?) {
-        try {
-            val rawBmp = contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream)
-            } ?: return
-            var rotation = 0f
-            contentResolver.openInputStream(uri)?.use { stream ->
-                val exif = ExifInterface(stream)
-                rotation = when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
-                    ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-                    ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-                    ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-                    else -> 0f
-                }
-            }
-            var working = if (rotation != 0f) {
-                val m = Matrix().apply { postRotate(rotation) }
-                Bitmap.createBitmap(rawBmp, 0, 0, rawBmp.width, rawBmp.height, m, true).also { rawBmp.recycle() }
-            } else {
-                rawBmp
-            }
-            if (scaleFactor > 1.03f) {
-                val cropW = (working.width / scaleFactor).roundToInt().coerceIn(64, working.width)
-                val cropH = (working.height / scaleFactor).roundToInt().coerceIn(64, working.height)
-                val left = ((working.width - cropW) / 2).coerceAtLeast(0)
-                val top = ((working.height - cropH) / 2).coerceAtLeast(0)
-                val cropped = Bitmap.createBitmap(working, left, top, cropW, cropH)
-                working.recycle()
-                working = cropped
-            }
-            val edited = MagicCaptureEngine.applyAutoEdit(working, styleMatrix)
-            working.recycle()
-            contentResolver.openOutputStream(uri, "wt")?.use { out ->
-                edited.compress(Bitmap.CompressFormat.JPEG, 96, out)
-            }
-            edited.recycle()
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun loadMagicFramePreviewAtProgress(progress: Int) {
-        val uri = lastMagicVideoUri ?: return
-        val durMs = lastMagicVideoDurationMs
-        if (durMs < 300L) return
-        val targetMs = ((progress / 100.0) * durMs).toLong().coerceIn(0L, durMs)
-        val mm = (targetMs / 1000L) / 60L
-        val ss = (targetMs / 1000L) % 60L
-        val tenths = (targetMs % 1000L) / 100L
-        binding.magicPanelInclude.tvMagicFrameTime.text = String.format(Locale.US, "%02d:%02d.%d", mm, ss, tenths)
-
-        val seq = ++magicFramePreviewSeq
-        runPhotoJob {
-            val ret = MediaMetadataRetriever()
-            try {
-                ret.setDataSource(this@MainActivity, uri)
-                val raw = ret.getFrameAtTime(targetMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                    ?: return@runPhotoJob
-                val thumb = Bitmap.createScaledBitmap(raw, 288, 168, true)
-                if (thumb !== raw) raw.recycle()
-                runOnUiThread {
-                    if (seq == magicFramePreviewSeq) {
-                        binding.magicPanelInclude.ivMagicFramePreview.setImageBitmap(thumb)
-                    } else {
-                        thumb.recycle()
-                    }
-                }
-            } catch (_: Exception) {
-            } finally {
-                try { ret.release() } catch (_: Exception) {}
-            }
-        }
-    }
-
-    private fun saveSelectedMagicFrameHd() {
-        val uri = lastMagicVideoUri ?: return
-        val durMs = lastMagicVideoDurationMs
-        if (durMs < 300L) return
-        val targetMs = ((binding.magicPanelInclude.magicFrameSeekBar.progress / 100.0) * durMs).toLong().coerceIn(0L, durMs)
-        val doAutoEdit = magicAutoEditEnabled
-        val styleMat = if (shouldApplyColorPipeline()) buildEffectiveColorMatrix() else null
-        showModeBanner("Estrazione fotogramma HD...", durationMs = 1500L)
-        runPhotoJob {
-            val savedPhotoUri = MagicCaptureEngine.extractAndSaveFrameAtUs(
-                context = this@MainActivity,
-                videoUri = uri,
-                timeUs = targetMs * 1000L,
-                autoEdit = doAutoEdit,
-                styleMatrix = styleMat
-            )
-            runOnUiThread {
-                if (savedPhotoUri != null) {
-                    lastSavedUri = savedPhotoUri
-                    lastSavedMimeType = "image/jpeg"
-                    loadPhotoThumbnail(savedPhotoUri)
-                    updateQuickShareButtonState()
-                    showModeBanner("✦ Fotogramma HD salvato in DCIM/GcamPro!", durationMs = 2000L)
-                } else {
-                    showModeBanner("Impossibile estrarre il fotogramma", durationMs = 1800L)
-                }
-            }
-        }
-    }
-
-    private fun setSettingsPanelVisible(visible: Boolean) {
-        if (isSettingsPanelVisible == visible) return
-        isSettingsPanelVisible = visible
-        syncBackGesture()
-        updateOneHandZoomVisibility()
-
-        binding.btnCameraSettings.setBackgroundResource(
-            if (visible) R.drawable.bg_circle_button_active else R.drawable.bg_circle_button
-        )
-        binding.ivSettingsIcon.setImageResource(
-            if (visible) R.drawable.ic_settings_dark else R.drawable.ic_settings
-        )
-        // Micro-animazione ingranaggio in alto a destra (rotazione fluida 90° in apertura, 0° in chiusura)
-        binding.ivSettingsIcon.animate().cancel()
-        binding.ivSettingsIcon.animate()
-            .rotation(if (visible) 90f else 0f)
-            .setDuration(340L)
-            .setInterpolator(iosSpringTactile)
-            .start()
-
-        if (visible) {
-            if (isShareDockVisible) setQuickShareDockVisible(false)
-            if (isZoomWheelVisible) setZoomWheelVisible(false)
-            if (isStylesPanelVisible) setStylesPanelVisible(false)
-            if (isMagicPanelVisible) setMagicPanelVisible(false)
-            if (isProPanelVisible) {
-                isProPanelVisible = false
-                binding.proPanel.visibility = View.GONE
-                updatePhotoModeButtonsUi()
-                updateVideoSubModeButtonsUi()
-            }
-            updateSettingsPanelUi()
-            syncModalPanelChrome()
-            binding.settingsPanelInclude.settingsScrollView.scrollTo(0, 0)
-            binding.settingsPanelInclude.root.apply {
-                alpha = 0f
-                translationY = dp(12).toFloat()
-                scaleX = 0.90f
-                scaleY = 0.90f
-                visibility = View.VISIBLE
-                animate().cancel()
-                animate()
-                    .alpha(1f)
-                    .translationY(0f)
-                    .scaleX(1f)
-                    .scaleY(1f)
-                    .setDuration(340L)
-                    .setInterpolator(panelSpringInterpolator)
-                    .start()
-            }
-            binding.settingsPanelInclude.settingsScrollView.apply {
-                animate().cancel()
-                alpha = 0f
-                translationY = dp(12).toFloat()
-                scaleX = 0.96f
-                scaleY = 0.96f
-                animate()
-                    .alpha(1f)
-                    .translationY(0f)
-                    .scaleX(1f)
-                    .scaleY(1f)
-                    .setStartDelay(45L)
-                    .setDuration(260L)
-                    .setInterpolator(panelSpringInterpolator)
-                    .start()
-            }
-        } else {
-            syncModalPanelChrome()
-            binding.settingsPanelInclude.settingsScrollView.animate().cancel()
-            binding.settingsPanelInclude.root.animate().cancel()
-            binding.settingsPanelInclude.root.animate()
-                .alpha(0f)
-                .translationY(dp(10).toFloat())
-                .scaleX(0.92f)
-                .scaleY(0.92f)
-                .setDuration(210L)
-                .setInterpolator(iosExitInterpolator)
-                .withEndAction {
-                    if (!isSettingsPanelVisible) {
-                        binding.settingsPanelInclude.root.visibility = View.GONE
-                        binding.settingsPanelInclude.root.scaleX = 1f
-                        binding.settingsPanelInclude.root.scaleY = 1f
-                        binding.settingsPanelInclude.root.translationY = 0f
-                    }
-                }
-                .start()
-        }
-    }
-
-    private fun selectRearSensor(slot: RearSensorSlot) {
-        if (isFrontCamera || activeRecording != null) return
-        if (slot == RearSensorSlot.TELEPHOTO && !hasPhysicalTelephoto()) return
-        if (slot == RearSensorSlot.ULTRAWIDE && RearSensorSlot.ULTRAWIDE !in discoveredRearSensors && minZoomRatio > 0.78f) {
-            // Prima la voce si accendeva lo stesso, ma si continuava a usare la principale
-            showModeBanner("Questo telefono non ha un grandangolare utilizzabile dalle app")
-            return
-        }
-        if (slot == RearSensorSlot.MACRO) {
-            if (!hasPhysicalMacro()) return
-            if (discoveredRearSensors[RearSensorSlot.MACRO]?.openableCameraId == null) {
-                showModeBanner("Macro 2 MP protetta dal sistema • Usa modalità Macro sul Grandangolo 1x")
-                return
-            }
-        }
-        if (selectedRearSensor == slot) {
-            if (slot != RearSensorSlot.AUTO) {
-                smoothAnimateZoomTo(if (slot == RearSensorSlot.ULTRAWIDE) getEffectiveMinDisplayZoom() else getSensorOpticalZoom(slot))
-            }
-            return
-        }
-
-        val prevWasDirect = isBoundDirectlyToPhysicalSensor
-        selectedRearSensor = slot
-        savePreferences()
-
-        val uwZoom = getUltrawideOpticalZoom()
-        val teleZoom = getTelephotoOpticalZoom()
-        val targetZoom = when (slot) {
-            RearSensorSlot.AUTO -> desiredZoomRatio
-            RearSensorSlot.ULTRAWIDE -> uwZoom
-            RearSensorSlot.MAIN -> 1.0f
-            RearSensorSlot.TELEPHOTO -> teleZoom
-            RearSensorSlot.MACRO -> 1.0f
-        }
-        desiredZoomRatio = targetZoom
-
-        val nextHasDirectId = slot != RearSensorSlot.AUTO && discoveredRearSensors[slot]?.openableCameraId != null
-        val sensorInfo = discoveredRearSensors[slot]
-        val lensSpecSuffix = sensorInfo?.let { info ->
-            val ap = info.aperture?.let { a -> String.format(Locale.US, " • f/%.1f", a) } ?: ""
-            val ois = if (info.supportsOis) " • OIS" else ""
-            " • ${info.focal35mmEq}mm$ap$ois"
-        } ?: ""
-
-        if (slot == RearSensorSlot.AUTO) {
-            val lensesList = buildList {
-                if (discoveredRearSensors.containsKey(RearSensorSlot.ULTRAWIDE) || minZoomRatio <= 0.75f) {
-                    add(Pixel11LensCatalog.formatZoomPillLabel(uwZoom, true))
-                }
-                add("1x")
-                if (hasPhysicalTelephoto()) add(Pixel11LensCatalog.formatZoomPillLabel(teleZoom, true))
-                if (hasPhysicalMacro()) add("Macro 2MP")
-            }.joinToString(" / ")
-            showModeBanner("${activePixelLensProfile.modelDisplayName} • Auto ($lensesList)")
-        } else {
-            val spec = when (slot) {
-                RearSensorSlot.ULTRAWIDE -> activePixelLensProfile.ultrawide
-                RearSensorSlot.MAIN -> activePixelLensProfile.wide
-                RearSensorSlot.TELEPHOTO -> activePixelLensProfile.telephoto
-                RearSensorSlot.MACRO -> activePixelLensProfile.macroSpec
-                RearSensorSlot.AUTO -> null
-            }
-            val slotTitle = spec?.displayName ?: slot.displayName
-            val sensorSuffix = spec?.sensorName?.takeIf { it.isNotEmpty() }?.let { " • $it" } ?: ""
-            showModeBanner("$slotTitle$sensorSuffix$lensSpecSuffix")
-        }
-
-        if (prevWasDirect || nextHasDirectId) {
-            // Rebind completo su sensore fisico dedicato (o ritorno al multi-camera logico)
-            bindCameraUseCases(animateTransition = true)
-        } else {
-            // Stesso multi-camera logico: riaggancia caratteristiche del sensore fisico e porta allo zoom nativo
-            camera?.let { inspectCameraCapabilities(it) }
-            val effMin = getEffectiveMinDisplayZoom()
-            val effMax = getEffectiveMaxDisplayZoom()
-            binding.zoomWheelView.minZoom = effMin
-            binding.zoomWheelView.maxZoom = effMax
-            binding.verticalZoomTrack.minZoom = effMin
-            binding.verticalZoomTrack.maxZoom = effMax
-            smoothAnimateZoomTo(targetZoom)
-            applyCamera2ProControls()
-            updateSettingsPanelUi()
-            updateLensButtonsUi()
-        }
-    }
-
-    private fun handleLensPresetTap(targetZoom: Float, targetSlot: RearSensorSlot) {
-        if (isFrontCamera) return
-        if (selectedRearSensor == RearSensorSlot.AUTO) {
-            val z = if (targetSlot == RearSensorSlot.ULTRAWIDE) minZoomRatio else targetZoom
-            smoothAnimateZoomTo(z)
-            return
-        }
-
-        // Se l'utente aveva bloccato un sensore specifico e tocca un'altra lente:
-        if (activeRecording != null) {
-            // Durante la registrazione restiamo sullo zoom consentito senza interrompere il video
-            smoothAnimateZoomTo(targetZoom)
-            return
-        }
-
-        if (selectedRearSensor != targetSlot) {
-            // Passa subito al nuovo sensore fisico richiesto mantenendo tutte le impostazioni (4K60 / 50MP / AF / Pro)
-            selectedRearSensor = targetSlot
-            desiredZoomRatio = targetZoom
-            val nextHasDirectId = discoveredRearSensors[targetSlot]?.openableCameraId != null
-            if (isBoundDirectlyToPhysicalSensor || nextHasDirectId) {
-                bindCameraUseCases(animateTransition = true)
-            } else {
-                camera?.let { inspectCameraCapabilities(it) }
-                val effMin = getEffectiveMinDisplayZoom()
-                val effMax = getEffectiveMaxDisplayZoom()
-                binding.zoomWheelView.minZoom = effMin
-                binding.zoomWheelView.maxZoom = effMax
-                binding.verticalZoomTrack.minZoom = effMin
-                binding.verticalZoomTrack.maxZoom = effMax
-                smoothAnimateZoomTo(if (targetSlot == RearSensorSlot.ULTRAWIDE) minZoomRatio else targetZoom)
-                applyCamera2ProControls()
-                updateSettingsPanelUi()
-                updateLensButtonsUi()
-            }
-            val targetLabel = when (targetSlot) {
-                RearSensorSlot.ULTRAWIDE -> activePixelLensProfile.ultrawide.displayName
-                RearSensorSlot.MAIN -> activePixelLensProfile.wide.displayName
-                RearSensorSlot.TELEPHOTO -> activePixelLensProfile.telephoto?.displayName ?: targetSlot.displayName
-                RearSensorSlot.MACRO -> activePixelLensProfile.macroSpec?.displayName ?: targetSlot.displayName
-                RearSensorSlot.AUTO -> targetSlot.displayName
-            }
-            showModeBanner("Sensore $targetLabel")
-        } else {
-            val z = if (targetSlot == RearSensorSlot.ULTRAWIDE) getEffectiveMinDisplayZoom() else targetZoom
-            smoothAnimateZoomTo(z)
-        }
+        // La miniatura oltre 15x sta fuori dal vetro: prende la tinta più vicina allo stile
+        val small = ColorMatrix()
+        effectiveMatrix?.let { small.postConcat(it) }
+        if (currentLook != Look.ORIGINAL) small.postConcat(ColorMatrix(LookMatrix.of(currentLook)))
+        binding.zoomMinimapView.styleColorFilter =
+            if (effectiveMatrix != null || currentLook != Look.ORIGINAL) ColorMatrixColorFilter(small) else null
     }
 
     private fun getEffectiveSupportedFpsForCurrentCamera(): List<Int> {
@@ -15477,7 +9774,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val videoFpsLocked = activeVideoLockedFpsRange
         if ((isVideoMode || isQuickVideoRebindSession) && !isNightVideo && !isManualExposureNow && videoFpsLocked != null) {
             builder.setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, videoFpsLocked)
-        } else if (!isVideoMode && !isMagicCaptureMode && !isQuickVideoRebindSession && activeExtensionMode == ExtensionMode.NONE &&
+        } else if (!isVideoMode && !isQuickVideoRebindSession && activeExtensionMode == ExtensionMode.NONE &&
             !isNightPhotoOrVideo && currentPhotoMode != PhotoMode.LONG_EXPOSURE &&
             !isManualExposureNow && photoFps != null
         ) {
@@ -15491,7 +9788,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         // - In Video / Magic Capture / Video Rapido: FAST + EDGE_MODE_OFF al buio (zero lag, zero effetto acquerello).
         // - In Foto: NON sovrascriviamo NR/Edge/Tonemap con FAST/OFF via Camera2CameraControl (altrimenti CameraX
         //   li applica anche a ImageCapture.takePicture() degradando nitidezza e gamma dinamica degli scatti!).
-        val isVideoLikeSession = isVideoMode || isMagicCaptureMode || isQuickVideoRebindSession
+        val isVideoLikeSession = isVideoMode || isQuickVideoRebindSession
         if (isVideoLikeSession) {
             if (maxMediaQualityEnabled) {
                 builder.setCaptureRequestOption(
@@ -15605,133 +9902,57 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun setVideoResolution(targetRes: VideoResolution) {
         if (activeRecording != null) return
-        if (targetRes == VideoResolution.UHD_8K) {
-            // Il motore video (CameraX) si ferma a 4K: prima questa voce registrava in 4K chiamandolo 8K
-            val msg = "8K non disponibile • il motore video arriva a 4K"
-            showModeBanner(msg)
-            showStatus(msg)
-            return
-        }
         if (targetRes == VideoResolution.UHD_4K && !activeCameraRecords4k()) {
-            val msg = "Questa fotocamera non registra in 4K • resta in 1080p"
-            showModeBanner(msg)
-            showStatus(msg)
-            return
-        }
-        if (isFrontCamera && !activePixelLensProfile.frontSupports4kVideo && targetRes != VideoResolution.FHD_1080P) {
-            val msg = "Su ${activePixelLensProfile.modelDisplayName} Frontale max 1080p 30 fps"
-            showModeBanner(msg)
-            showStatus(msg)
+            notice("Questa fotocamera non registra in 4K")
             return
         }
         val resChanged = videoResolution != targetRes
         videoResolution = targetRes
-
         val allowedFps = getEffectiveSupportedFpsForCurrentCamera()
         var fpsAdjusted = false
         if (videoFps !in allowedFps) {
             videoFps = if (videoFps == 24 && 30 in allowedFps) 30 else if (60 in allowedFps) 60 else allowedFps.last()
             fpsAdjusted = true
         }
-
         if (!resChanged && !fpsAdjusted) return
-
         savePreferences()
-        updateQualityButtonUi()
-        updateResolutionUi()
-        updateSettingsPanelUi()
-
-        val banner = if (targetRes == VideoResolution.UHD_8K && fpsAdjusted) {
-            "Video 8K • ${videoFps} fps (massimo in 8K)"
-        } else {
-            "Video ${videoResolution.shortLabel} • ${videoFps} fps"
-        }
-        showModeBanner(banner)
-
-        if (isVideoMode) {
-            bindCameraUseCases(animateTransition = true)
-        }
+        refreshScreen()
+        if (isVideoMode) bindCameraUseCases(animateTransition = true)
     }
 
     private fun setVideoFps(targetFps: Int) {
-        if (activeRecording != null) return
-        val allowedFps = getEffectiveSupportedFpsForCurrentCamera()
-        if (targetFps !in allowedFps) {
-            val msg = when {
-                targetFps == 24 && !isFrontCamera && !activeCameraHolds24() ->
-                    "Questa fotocamera non offre i 24 fps alle app • resta a 30"
-                isFrontCamera && !activePixelLensProfile.frontSupports4kVideo ->
-                    "Su ${activePixelLensProfile.modelDisplayName} Frontale max 1080p 30 fps"
-                isFrontCamera && !currentCameraSupports60Fps() ->
-                    "Su ${activePixelLensProfile.modelDisplayName} Frontale max 30 fps (fino a 4K 30 fps)"
-                isFrontCamera ->
-                    "Sulla fotocamera anteriore sono disponibili 30 fps e 60 fps"
-                !currentRearLensSupports60Fps() ->
-                    "Max 30 fps su questa lente in ${videoResolution.shortLabel}"
-                videoResolution == VideoResolution.UHD_8K &&
-                    activePixelLensProfile.family == Pixel11DeviceFamily.XIAOMI_13T_PRO ->
-                    "In 8K su Xiaomi 13T Pro sono supportati 24 fps"
-                else ->
-                    "In 8K sono disponibili 24 fps e 30 fps"
-            }
-            showModeBanner(msg)
-            showStatus(msg)
+        if (activeRecording != null || videoFps == targetFps) return
+        if (targetFps !in getEffectiveSupportedFpsForCurrentCamera()) {
+            notice("Questa fotocamera non arriva a $targetFps immagini al secondo")
             return
         }
-        if (videoFps == targetFps) return
         videoFps = targetFps
         savePreferences()
-
-        updateQualityButtonUi()
-        updateResolutionUi()
-        updateSettingsPanelUi()
-
-        val fpsHint = when (videoFps) {
-            24 -> "Stile cinema"
-            60 -> "Massima fluidità"
-            else -> "Standard"
-        }
-        showModeBanner("Video ${videoResolution.shortLabel} • ${videoFps} fps ($fpsHint)")
-
-        if (isVideoMode) {
-            bindCameraUseCases(animateTransition = true)
-        }
+        refreshScreen()
+        if (isVideoMode) bindCameraUseCases(animateTransition = true)
     }
 
+    /** Video in HDR a 10 bit: HDR10+ se il telefono lo offre alle app, altrimenti HLG, quello della Fotocamera Pixel. */
     private fun setHevcVideoEnabled(enableHevc: Boolean) {
-        if (activeRecording != null) return
+        if (activeRecording != null || hevcVideoEnabled == enableHevc) return
         activeFacts?.readVideo()
         if (enableHevc && !supportsHevc10Bit) {
-            showModeBanner("H.265/HEVC 10-bit non supportato su questa lente")
-            showStatus("H.265/HEVC non supportato su questa lente")
+            notice("Questa fotocamera non registra in HDR")
             return
         }
-        if (hevcVideoEnabled == enableHevc) return
         hevcVideoEnabled = enableHevc
         savePreferences()
-        updateResolutionUi()
-        updateSettingsPanelUi()
-        val msg = if (enableHevc) {
-            "Codec Video: H.265 / HEVC (10-bit HDR)"
-        } else {
-            "Codec Video: H.264 (Massima compatibilità)"
-        }
-        showModeBanner(msg)
-        if (isVideoMode) {
-            bindCameraUseCases(animateTransition = true)
-        } else {
-            showStatus(msg)
-        }
+        refreshScreen()
+        if (isVideoMode) bindCameraUseCases(animateTransition = true)
     }
 
     private fun setFlashModeSetting(target: FlashMode) {
         val hasFlash = camera?.cameraInfo?.hasFlashUnit() == true
         if (target != FlashMode.OFF && !hasFlash) {
-            showStatus("Flash non disponibile su questa fotocamera")
+            notice("Questa fotocamera non ha il flash")
             return
         }
         if (isVideoMode && (target == FlashMode.AUTO || target == FlashMode.ON)) {
-            showStatus("In Video usa Torcia o No")
             return
         }
         flashMode = target
@@ -15742,15 +9963,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             camera?.cameraControl?.enableTorch(flashMode == FlashMode.TORCH)
             imageCapture?.setFlashMode(mapImageCaptureFlashMode())
         }
-        updateSettingsPanelUi()
-        showStatus(flashMode.label)
+        refreshScreen()
     }
 
     private fun setTimerSetting(seconds: Int) {
         timerSeconds = seconds
         savePreferences()
-        updateSettingsPanelUi()
-        showStatus(if (seconds == 0) "Timer disattivato" else "Timer autoscatto: ${seconds}s")
+        refreshScreen()
     }
 
     private fun setGridModeSetting(mode: GridMode) {
@@ -15758,364 +9977,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         savePreferences()
         binding.gridOverlay.showGrid = gridMode.showGrid
         binding.gridOverlay.showLevel = gridMode.showLevel
-        updateSettingsPanelUi()
-        showStatus(gridMode.label)
-    }
-
-    private fun updateResolutionUi() {
-        if (isSettingsPanelVisible) {
-            updateSettingsPanelUi()
-        }
-    }
-
-    private fun updateSettingsPanelUi() {
-        val hasFlash = camera?.cameraInfo?.hasFlashUnit() == true
-        val photoFlashAllowed = hasFlash && !isVideoMode
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsFlashOff, flashMode == FlashMode.OFF || !hasFlash)
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsFlashAuto, flashMode == FlashMode.AUTO && photoFlashAllowed)
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsFlashOn, flashMode == FlashMode.ON && photoFlashAllowed)
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsFlashTorch, flashMode == FlashMode.TORCH && hasFlash)
-        binding.settingsPanelInclude.btnSettingsFlashAuto.alpha = if (photoFlashAllowed) 1.0f else 0.32f
-        binding.settingsPanelInclude.btnSettingsFlashOn.alpha = if (photoFlashAllowed) 1.0f else 0.32f
-        binding.settingsPanelInclude.btnSettingsFlashTorch.alpha = if (hasFlash) 1.0f else 0.32f
-        binding.settingsPanelInclude.tvSettingsFlashSub.text = when {
-            !hasFlash -> "Non disponibile su questa fotocamera"
-            !isVideoMode && !flashAllowed() && (flashMode == FlashMode.AUTO || flashMode == FlashMode.ON) ->
-                "In pausa finché ISO o Tempo sono manuali"
-            isVideoMode && flashMode == FlashMode.TORCH -> "Torcia continua attiva"
-            isVideoMode -> "Disattivato (in Video usa Torcia)"
-            flashMode == FlashMode.AUTO -> "Automatico al buio"
-            flashMode == FlashMode.ON -> "Sempre attivo allo scatto"
-            flashMode == FlashMode.TORCH -> "Torcia continua attiva"
-            else -> "Disattivato"
-        }
-
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsTimer0, timerSeconds == 0)
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsTimer3, timerSeconds == 3)
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsTimer10, timerSeconds == 10)
-        binding.settingsPanelInclude.tvSettingsTimerSub.text = when {
-            timerSeconds == 0 -> "Disattivato"
-            isVideoMode -> "${timerSeconds}s (attivo in modalità Foto)"
-            else -> "Autoscatto ${timerSeconds} secondi"
-        }
-
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsGridOff, gridMode == GridMode.OFF)
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsGridLevel, gridMode == GridMode.LEVEL_ONLY)
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsGridAll, gridMode == GridMode.GRID_AND_LEVEL)
-        binding.settingsPanelInclude.tvSettingsGridSub.text = when (gridMode) {
-            GridMode.OFF -> "Disattivata"
-            GridMode.LEVEL_ONLY -> "Solo livella elettronica"
-            GridMode.GRID_AND_LEVEL -> "Griglia 3×3 + livella attiva"
-        }
-
-        val sensorRowVis = if (isFrontCamera) View.GONE else View.VISIBLE
-        binding.settingsPanelInclude.rowSettingsSensor.visibility = sensorRowVis
-        binding.settingsPanelInclude.dividerSettingsSensor.visibility = sensorRowVis
-        if (!isFrontCamera) {
-            val uwZoom = getUltrawideOpticalZoom()
-            val uwChipLabel = Pixel11LensCatalog.formatZoomPillLabel(uwZoom, includeX = true)
-            val teleChipLabel = getTelephotoShortLabel()
-            val hasTele = hasPhysicalTelephoto()
-            val hasMacro = hasPhysicalMacro()
-            val macroOpenable = discoveredRearSensors[RearSensorSlot.MACRO]?.openableCameraId != null
-            binding.settingsPanelInclude.btnSensorUw.text = uwChipLabel
-            binding.settingsPanelInclude.btnSensorTele.text = teleChipLabel
-            binding.settingsPanelInclude.btnSensorTele.visibility = if (hasTele) View.VISIBLE else View.GONE
-            binding.settingsPanelInclude.btnSensorMacro.visibility = if (hasMacro) View.VISIBLE else View.GONE
-            binding.settingsPanelInclude.btnSensorMacro.alpha = if (macroOpenable) 1.0f else 0.50f
-            setSegmentStyle(binding.settingsPanelInclude.btnSensorAuto, selectedRearSensor == RearSensorSlot.AUTO)
-            setSegmentStyle(binding.settingsPanelInclude.btnSensorUw, selectedRearSensor == RearSensorSlot.ULTRAWIDE)
-            setSegmentStyle(binding.settingsPanelInclude.btnSensorMain, selectedRearSensor == RearSensorSlot.MAIN)
-            setSegmentStyle(binding.settingsPanelInclude.btnSensorTele, hasTele && selectedRearSensor == RearSensorSlot.TELEPHOTO)
-            setSegmentStyle(binding.settingsPanelInclude.btnSensorMacro, hasMacro && selectedRearSensor == RearSensorSlot.MACRO)
-
-            val activeInfo = discoveredRearSensors[selectedRearSensor]
-            binding.settingsPanelInclude.tvSettingsSensorSub.text = when (selectedRearSensor) {
-                RearSensorSlot.AUTO -> {
-                    val count = discoveredRearSensors.size.coerceAtLeast(activePixelLensProfile.rearLensCount)
-                    val lensesList = buildList {
-                        add(uwChipLabel)
-                        add("1x")
-                        if (hasTele) add(teleChipLabel)
-                        if (hasMacro) add("Mac")
-                    }.joinToString("/")
-                    "${activePixelLensProfile.modelDisplayName} • $count lenti ($lensesList • attiva: $activeSensorHudTag)"
-                }
-                else -> {
-                    val specName = when (selectedRearSensor) {
-                        RearSensorSlot.ULTRAWIDE -> activePixelLensProfile.ultrawide.sensorName
-                        RearSensorSlot.MAIN -> activePixelLensProfile.wide.sensorName
-                        RearSensorSlot.TELEPHOTO -> activePixelLensProfile.telephoto?.sensorName.orEmpty()
-                        RearSensorSlot.MACRO -> activePixelLensProfile.macroSpec?.sensorName ?: "Macro"
-                        RearSensorSlot.AUTO -> ""
-                    }
-                    val eqLabel = activeInfo?.let { "${it.focal35mmEq}mm" } ?: ""
-                    val apLabel = activeInfo?.aperture?.let { String.format(Locale.US, "f/%.1f", it) } ?: ""
-                    val mpLabel = activeInfo?.let { "${it.maxMegapixels}MP" } ?: ""
-                    val oisLabel = if (activeInfo?.supportsOis == true) "OIS" else if (activeInfo?.supportsAutofocus == false) "FF" else ""
-                    val details = listOf(specName, eqLabel, apLabel, mpLabel, oisLabel).filter { it.isNotEmpty() }.joinToString(" • ")
-                    val modeKind = if (activeInfo?.openableCameraId != null) "Diretto" else "Ottico"
-                    if (details.isNotEmpty()) "$details ($modeKind)" else "${selectedRearSensor.displayName} ($modeKind)"
-                }
-            }
-        }
-
-        setSegmentStyle(binding.settingsPanelInclude.btnRatio43, photoAspectRatio == PhotoAspectRatio.RATIO_4_3)
-        setSegmentStyle(binding.settingsPanelInclude.btnRatio169, photoAspectRatio == PhotoAspectRatio.RATIO_16_9)
-        binding.settingsPanelInclude.tvSettingsRatioSub.text = "Foto ${photoAspectRatio.label} (${if (isLandscapeUi) "Orizzontale" else "Verticale"}) • Video 16:9 fisso"
-
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsOneHandOff, !oneHandZoomEnabled)
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsOneHandOn, oneHandZoomEnabled)
-        binding.settingsPanelInclude.tvSettingsOneHandSub.text = if (oneHandZoomEnabled) {
-            "Tra scatto e cambio camera"
-        } else {
-            "Disattivato"
-        }
-
-        if (isFrontCamera) {
-            val frontMpText = activePixelLensProfile.frontMpLabel
-            binding.settingsPanelInclude.btnRes12Mp.visibility = View.GONE
-            binding.settingsPanelInclude.btnRes50Mp.visibility = View.VISIBLE
-            binding.settingsPanelInclude.btnRes50Mp.alpha = 1.0f
-            binding.settingsPanelInclude.btnRes50Mp.text = frontMpText
-            setSegmentStyle(binding.settingsPanelInclude.btnRes50Mp, true)
-            val frontFocusTag = if (activePixelLensProfile.front.hasAutofocus) "AF" else "FF"
-            binding.settingsPanelInclude.tvSettingsResSub.text = if (actualCaptureResolutionText.isNotEmpty()) {
-                "${activePixelLensProfile.modelDisplayName} Front • $frontMpText $frontFocusTag ($actualCaptureResolutionText)"
-            } else {
-                "${activePixelLensProfile.modelDisplayName} Front • $frontMpText $frontFocusTag"
-            }
-        } else {
-            val rearStdLabel = activePixelLensProfile.rearStandardLabel
-            val rearHiLabel = activePixelLensProfile.rearHighResLabel
-            val hiSupported = activePixelLensProfile.family != Pixel11DeviceFamily.PIXEL_8A || isRearHighResAvailableOnHardware()
-            val effHiActive = rearHighRes50Mp && hiSupported
-            binding.settingsPanelInclude.btnRes12Mp.visibility = View.VISIBLE
-            binding.settingsPanelInclude.btnRes12Mp.text = rearStdLabel
-            binding.settingsPanelInclude.btnRes50Mp.visibility = View.VISIBLE
-            binding.settingsPanelInclude.btnRes50Mp.text = rearHiLabel
-            binding.settingsPanelInclude.btnRes50Mp.alpha = if (hiSupported) 1.0f else 0.35f
-            setSegmentStyle(binding.settingsPanelInclude.btnRes12Mp, !effHiActive)
-            setSegmentStyle(binding.settingsPanelInclude.btnRes50Mp, effHiActive)
-            binding.settingsPanelInclude.tvSettingsResSub.text = when {
-                effHiActive && actualCaptureResolutionText.isNotEmpty() ->
-                    "$rearHiLabel (${activePixelLensProfile.modelDisplayName}) • $actualCaptureResolutionText"
-                effHiActive ->
-                    "$rearHiLabel • Massima definizione (${activePixelLensProfile.modelDisplayName})"
-                !hiSupported && actualCaptureResolutionText.isNotEmpty() ->
-                    "$rearStdLabel Quad Bayer (${activePixelLensProfile.modelDisplayName}) • $actualCaptureResolutionText"
-                !hiSupported ->
-                    "$rearStdLabel Quad Bayer HDR+ (${activePixelLensProfile.modelDisplayName})"
-                actualCaptureResolutionText.isNotEmpty() ->
-                    "$rearStdLabel (${activePixelLensProfile.modelDisplayName}) • $actualCaptureResolutionText"
-                else ->
-                    "$rearStdLabel • Scatto rapido (${activePixelLensProfile.modelDisplayName})"
-            }
-        }
-
-        val show50MpLowLightRow = !isFrontCamera && shouldUseHighResPhotoCapture()
-        val lowLightRowVis = if (show50MpLowLightRow) View.VISIBLE else View.GONE
-        binding.settingsPanelInclude.rowSettings50MpLowLight.visibility = lowLightRowVis
-        binding.settingsPanelInclude.dividerSettings50MpLowLight.visibility = lowLightRowVis
-        if (show50MpLowLightRow) {
-            val rearStdLabel = activePixelLensProfile.rearStandardLabel
-            val rearHiLabel = activePixelLensProfile.rearHighResLabel
-            binding.settingsPanelInclude.btn50MpLowLightForce.text = rearHiLabel
-            setSegmentStyle(binding.settingsPanelInclude.btn50MpLowLightAuto, smart50MpLowLightHdrPlus)
-            setSegmentStyle(binding.settingsPanelInclude.btn50MpLowLightForce, !smart50MpLowLightHdrPlus)
-            binding.settingsPanelInclude.tvSettings50MpLowLightSub.text = if (smart50MpLowLightHdrPlus) {
-                "Auto • Passa a $rearStdLabel HDR+ multi-frame con poca luce"
-            } else {
-                "Sempre $rearHiLabel HI RES (> 8000 px) anche di notte"
-            }
-        }
-
-        val rawActive = rawDngEnabled && currentSensorSupportsRaw
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsRawOff, !rawActive)
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsRawOn, rawActive)
-        binding.settingsPanelInclude.btnSettingsRawOn.alpha = if (currentSensorSupportsRaw) 1.0f else 0.35f
-        binding.settingsPanelInclude.tvSettingsRawSub.text = when {
-            !currentSensorSupportsRaw -> "Non esposto da questo sensore"
-            rawActive -> "Salva .DNG non compresso + JPEG"
-            else -> "Solo JPEG • Salvataggio istantaneo"
-        }
-
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsAfCont, continuousAutoFocusEnabled && manualFocusDist == null)
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsAfTouch, !continuousAutoFocusEnabled && manualFocusDist == null)
-        binding.settingsPanelInclude.tvSettingsAfSub.text = when {
-            manualFocusDist != null -> "Manuale attivo (pannello Pro)"
-            continuousAutoFocusEnabled -> "Continua • Sempre attiva"
-            else -> "Solo al tocco sul mirino"
-        }
-
-        val uhdrActive = ultraHdrEnabled && supportsUltraHdr && (isVideoMode || currentPhotoMode == PhotoMode.STANDARD || currentPhotoMode == PhotoMode.PORTRAIT)
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsUhdrOff, !uhdrActive)
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsUhdrOn, uhdrActive)
-        binding.settingsPanelInclude.tvSettingsUhdrSub.text = when {
-            !supportsUltraHdr && !isVideoMode -> "Non disponibile su questa lente"
-            uhdrActive && shouldUseHighResPhotoCapture() && supportsMaxResUltraHdr ->
-                "Attivo (10-bit HW • ${activePixelLensProfile.rearStandardLabel} & ${activePixelLensProfile.rearHighResLabel})"
-            uhdrActive && shouldUseHighResPhotoCapture() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE ->
-                "Attivo (10-bit • ${activePixelLensProfile.rearStandardLabel} HW & ${activePixelLensProfile.rearHighResLabel} GainMap)"
-            uhdrActive && shouldUseHighResPhotoCapture() && !supportsMaxResUltraHdr ->
-                "Attivo su ${activePixelLensProfile.rearStandardLabel} • ${activePixelLensProfile.rearHighResLabel} solo SDR su questo sensore"
-            uhdrActive && activePhotoUsingUltraHdr -> "Attivo (10-bit • Gain Map reale)"
-            uhdrActive -> "Attivo (10-bit)"
-            else -> "Disattivato"
-        }
-
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsShadowBoostOff, !pixelShadowBoostEnabled)
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsShadowBoostOn, pixelShadowBoostEnabled)
-        binding.settingsPanelInclude.tvSettingsShadowBoostSub.text = if (pixelShadowBoostEnabled) {
-            "Attivo • Apre ombre scure e micro-contrasto stile Pixel"
-        } else {
-            "Disattivato • Scatto ISP puro"
-        }
-
-        val records4k = activeCameraRecords4k()
-        val uiVideoRes = if (records4k) videoResolution else VideoResolution.FHD_1080P
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsVidFhd, uiVideoRes == VideoResolution.FHD_1080P)
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsVid4k, uiVideoRes == VideoResolution.UHD_4K)
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsVid8k, uiVideoRes == VideoResolution.UHD_8K)
-        binding.settingsPanelInclude.btnSettingsVid4k.alpha = if (records4k) 1.0f else 0.32f
-        binding.settingsPanelInclude.btnSettingsVid8k.alpha = 0.32f
-        binding.settingsPanelInclude.tvSettingsVideoSub.text = if (isFrontCamera && !activePixelLensProfile.frontSupports4kVideo) {
-            "Full HD (1080p) • Max 1080p 30 fps su ${activePixelLensProfile.modelDisplayName} Front"
-        } else {
-            "${uiVideoRes.fullLabel} • 16:9 fisso • ${realVideoFps()} fps" + if (records4k) "" else " • 4K non disponibile qui"
-        }
-
-        val allowedFps = getEffectiveSupportedFpsForCurrentCamera()
-        val supports24 = 24 in allowedFps
-        val supports60 = 60 in allowedFps
-        val realFps = realVideoFps()
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsFps24, realFps == 24 && supports24)
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsFps30, realFps == 30)
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsFps60, realFps == 60 && supports60)
-        binding.settingsPanelInclude.btnSettingsFps24.alpha = if (supports24) 1.0f else 0.32f
-        binding.settingsPanelInclude.btnSettingsFps60.alpha = if (supports60) 1.0f else 0.32f
-        binding.settingsPanelInclude.tvSettingsFpsSub.text = when {
-            isFrontCamera && !currentCameraSupports60Fps() -> "30 fps • Max 30 fps su ${activePixelLensProfile.modelDisplayName} Front"
-            isFrontCamera -> "$realFps fps • Sempre stabilizzato (30 / 60 fps)"
-            !currentRearLensSupports60Fps() && selectedRearSensor == RearSensorSlot.MACRO ->
-                "$realFps fps • Max 30 fps su Macro 2 MP"
-            !currentRearLensSupports60Fps() && selectedRearSensor == RearSensorSlot.TELEPHOTO ->
-                "$realFps fps • Max 30 fps su Teleobiettivo"
-            !currentRearLensSupports60Fps() && selectedRearSensor == RearSensorSlot.ULTRAWIDE ->
-                "$realFps fps • Max 30 fps su Ultra-grandangolare"
-            !currentRearLensSupports60Fps() -> "$realFps fps • Max 30 fps in ${uiVideoRes.shortLabel} su questa lente"
-            realFps == 24 -> "24 fps • Stile cinema"
-            realFps == 60 -> "60 fps • Massima fluidità"
-            !supports24 -> "30 fps • Standard (24 fps non offerti da questa fotocamera)"
-            else -> "30 fps • Standard"
-        }
-
-        val hevcActive = hevcVideoEnabled && supportsHevc10Bit
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsCodecH264, !hevcActive)
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsCodecHevc, hevcActive)
-        binding.settingsPanelInclude.btnSettingsCodecHevc.alpha = if (supportsHevc10Bit) 1.0f else 0.35f
-        binding.settingsPanelInclude.tvSettingsCodecSub.text = when {
-            !supportsHevc10Bit -> "H.264 • HEVC 10-bit non esposto su questa lente"
-            hevcActive -> "H.265 / HEVC • 10-bit HDR (file più leggeri)"
-            else -> "H.264 • Massima compatibilità"
-        }
-
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsQualityStd, !maxMediaQualityEnabled)
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsQualityMax, maxMediaQualityEnabled)
-        binding.settingsPanelInclude.tvSettingsMaxQualitySub.text = if (maxMediaQualityEnabled) {
-            val vMbps = getTargetVideoBitrateBps(isMagic = false) / 1_000_000
-            "ISP HQ • JPEG 100 • Video ${videoResolution.shortLabel} a ${vMbps} Mbps"
-        } else {
-            "Standard • File più leggeri"
-        }
-
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsColorHarmonyOff, lensColorHarmonyMode == LensColorHarmonyMode.OFF)
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsColorHarmonyAuto, lensColorHarmonyMode == LensColorHarmonyMode.AUTO)
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsColorHarmonyLock, lensColorHarmonyMode == LensColorHarmonyMode.LOCK_VIDEO_WB)
-        binding.settingsPanelInclude.tvSettingsColorHarmonySub.text = lensColorHarmonyMode.subtitle
-
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsOisOff, !opticalStabilizationEnabled)
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsOisOn, opticalStabilizationEnabled)
-        val rearOisLabels = if (!isFrontCamera) {
-            getRearSensorsSupportingOis().joinToString("/") { it.shortLabel }
-        } else {
-            ""
-        }
-        binding.settingsPanelInclude.tvSettingsOisSub.text = when {
-            !supportsOis -> "EIS attiva (OIS non esposta su questa lente)"
-            opticalStabilizationEnabled && rearOisLabels.isNotEmpty() -> "OIS attiva su sensori $rearOisLabels"
-            opticalStabilizationEnabled -> "OIS hardware attiva"
-            else -> "Disattivata"
-        }
-
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsHapticOff, !haptics.enabled)
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsHapticOn, haptics.enabled)
-        binding.settingsPanelInclude.tvSettingsHapticSub.text = if (haptics.enabled) "Attivo su tasti e zoom" else "Disattivato"
-
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsBurstOff, !burstFusionEnabled)
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsBurstOn, burstFusionEnabled)
-        binding.settingsPanelInclude.tvSettingsBurstSub.text = when {
-            !burstFusionEnabled -> "Spenta: sempre uno scatto solo"
-            activeExtensionMode != ExtensionMode.NONE -> "Ora ci pensa la fusione di Google"
-            else -> "Più scatti con poca luce o zoom spinto: meno grana, più dettaglio"
-        }
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsZoomSyncOff, !zoomSyncEnabled)
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsZoomSyncOn, zoomSyncEnabled)
-        binding.settingsPanelInclude.tvSettingsZoomSyncSub.text = when {
-            !zoomSyncEnabled -> "Disattivato • Mirino classico"
-            zoomSyncFailedThisSession -> "Non disponibile su questa lente • Mirino classico"
-            isZoomSyncActive -> "Attivo • Il mirino segue il dito alla frequenza dello schermo"
-            else -> "Attivo in Foto, Ritratto e Macro"
-        }
-
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsMiniatureFluid, !secondCameraMiniature)
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsMiniatureLive, secondCameraMiniature)
-        binding.settingsPanelInclude.tvSettingsMiniatureSub.text = if (secondCameraMiniature) {
-            "Contorno dal vivo, ma a 15× il mirino si ferma un attimo"
-        } else {
-            "Senza pause: dal vivo al centro, attorno l'ultima vista ampia"
-        }
-
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsVolShutter, volumeKeyAction == VolumeKeyAction.SHUTTER)
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsVolZoom, volumeKeyAction == VolumeKeyAction.ZOOM)
-        setSegmentStyle(binding.settingsPanelInclude.btnSettingsVolSystem, volumeKeyAction == VolumeKeyAction.VOLUME)
-        binding.settingsPanelInclude.tvSettingsVolSub.text = volumeKeyAction.subtitle
-    }
-
-    private fun setZoomSyncEnabled(enable: Boolean) {
-        if (activeRecording != null || isCapturing) return
-        val changed = zoomSyncEnabled != enable
-        zoomSyncEnabled = enable
-        if (enable) {
-            zoomSyncFailedThisSession = false
-            zoomSyncRefused.clear()
-        }
-        savePreferences()
-        if (changed && !isVideoMode && !isMagicCaptureMode) {
-            bindCameraUseCases(animateTransition = false)
-        }
-        updateSettingsPanelUi()
-        showStatus(if (enable) "Zoom sincronizzato attivo" else "Zoom sincronizzato disattivato")
-    }
-
-    private fun setSecondCameraMiniature(enable: Boolean) {
-        if (secondCameraMiniature == enable || activeRecording != null || isCapturing) return
-        secondCameraMiniature = enable
-        savePreferences()
-        updateSettingsPanelUi()
-        if (isZoomMinimapVisible) updateZoomMinimapUi(1f)
-        exitDualStreamZoomImmediate(rebindCameraX = true)
-        tuneZoomFollower()
-        applyHybridZoom(desiredZoomRatio, allowMicroCrossfade = false)
-        showStatus(if (enable) "Miniatura dal vivo: a 15× il mirino si ferma un attimo" else "Miniatura fluida attiva")
-    }
-
-    private fun setBurstFusionEnabled(enable: Boolean) {
-        if (burstFusionEnabled == enable) return
-        burstFusionEnabled = enable
-        savePreferences()
-        updateSettingsPanelUi()
-        showStatus(if (enable) "Fusione multi-scatto attiva" else "Fusione multi-scatto disattivata")
+        refreshScreen()
     }
 
     // Rapporto tecnico: cosa espone davvero questo telefono alle app (lenti, estensioni, formati, fps, zoom)
@@ -16171,9 +10033,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             }
             runOnUiThread {
                 if (uri == null) {
-                    showStatus("Diagnostica non riuscita")
+                    notice("Diagnostica non riuscita")
                 } else {
-                    showStatus("Diagnostica salvata in Download/GcamPro")
+                    notice("Diagnostica salvata in Download/GcamPro")
                     try {
                         val send = Intent(Intent.ACTION_SEND)
                             .setType("text/plain")
@@ -16207,44 +10069,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
-    private fun setSegmentStyle(view: TextView, active: Boolean) {
-        if (active) {
-            view.setBackgroundResource(R.drawable.bg_pill_active)
-            view.setTextColor(ContextCompat.getColor(this, R.color.ink_dark))
-        } else {
-            view.background = null
-            view.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
-        }
-    }
-
-    private fun updateQualityButtonUi() {
-        if (isSettingsPanelVisible) {
-            updateSettingsPanelUi()
-        }
-    }
-
-    /** Notturna e Macro servono alle lenti posteriori: sulla frontale restano Foto, Ritratto e Video. */
-    private fun isRearOnly(mode: PhotoMode): Boolean = mode == PhotoMode.NIGHT || mode == PhotoMode.MACRO
-
-    private fun isRearOnly(mode: VideoSubMode): Boolean = mode == VideoSubMode.NIGHT
-
-    /**
-     * Si passa da una fotocamera all'altra: sulla frontale Notturna e Macro diventano Foto, e Video Notturno diventa Video;
-     * tornando indietro si ritrova la modalità di prima, a meno che nel frattempo se ne sia scelta un'altra.
-     */
-    private fun carryModesAcross(toFront: Boolean) {
-        if (toFront) {
-            rearModeToRestore = currentPhotoMode.takeIf { isRearOnly(it) }?.also { currentPhotoMode = PhotoMode.STANDARD }
-            rearVideoModeToRestore = currentVideoSubMode.takeIf { isRearOnly(it) }?.also { currentVideoSubMode = VideoSubMode.STANDARD }
-        } else {
-            rearModeToRestore?.let { if (currentPhotoMode == PhotoMode.STANDARD) currentPhotoMode = it }
-            rearVideoModeToRestore?.let { if (currentVideoSubMode == VideoSubMode.STANDARD) currentVideoSubMode = it }
-            rearModeToRestore = null
-            rearVideoModeToRestore = null
-        }
-        syncNightQuickMode()
-    }
-
     private fun isNightModeActive(): Boolean =
         if (isVideoMode) currentVideoSubMode == VideoSubMode.NIGHT else currentPhotoMode == PhotoMode.NIGHT
 
@@ -16254,345 +10078,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             nightSightQuickMode = NightSightQuickMode.ON
         } else if (nightSightQuickMode == NightSightQuickMode.ON) {
             nightSightQuickMode = NightSightQuickMode.AUTO
-        }
-    }
-
-    /** I pulsanti che sulla frontale non servono spariscono, gli altri scivolano al centro. */
-    private fun syncModesForCamera(animate: Boolean) {
-        val wanted = if (isFrontCamera) View.GONE else View.VISIBLE
-        val rearOnly = listOf(binding.btnModeNight, binding.btnModeMacro, binding.btnVideoNight)
-        if (rearOnly.all { it.visibility == wanted }) return
-        if (animate) {
-            val slide = AutoTransition().apply {
-                ordering = TransitionSet.ORDERING_TOGETHER
-                duration = 260L
-                interpolator = iosInterpolator
-            }
-            TransitionManager.beginDelayedTransition(binding.modeBarHost, slide)
-        }
-        rearOnly.forEach { it.visibility = wanted }
-    }
-
-    private fun updatePhotoModeButtonsUi() {
-        if (currentPhotoMode == PhotoMode.ADD_ME ||
-            currentPhotoMode == PhotoMode.LONG_EXPOSURE ||
-            currentPhotoMode == PhotoMode.HDR ||
-            currentPhotoMode == PhotoMode.PRO ||
-            (isFrontCamera && isRearOnly(currentPhotoMode))
-        ) {
-            currentPhotoMode = PhotoMode.STANDARD
-        }
-        syncModesForCamera(animate = false)
-        setPillStyle(binding.btnModeNight, currentPhotoMode == PhotoMode.NIGHT)
-        setPillStyle(binding.btnModePortrait, currentPhotoMode == PhotoMode.PORTRAIT)
-        setPillStyle(binding.btnModePhotoStd, currentPhotoMode == PhotoMode.STANDARD)
-        setPillStyle(binding.btnModeMacro, currentPhotoMode == PhotoMode.MACRO)
-        updateOneHandZoomVisibility()
-        updatePortraitBokehControlsUi()
-        binding.addMeOverlay.visibility = View.GONE
-        binding.addMeControls.visibility = View.GONE
-        if (!isVideoMode) centerActiveModePill()
-    }
-
-    private fun updateVideoSubModeButtonsUi() {
-        if (currentVideoSubMode == VideoSubMode.MACRO ||
-            currentVideoSubMode == VideoSubMode.PAN ||
-            currentVideoSubMode == VideoSubMode.PRO ||
-            (isFrontCamera && isRearOnly(currentVideoSubMode))
-        ) {
-            currentVideoSubMode = VideoSubMode.STANDARD
-        }
-        syncModesForCamera(animate = false)
-        setPillStyle(binding.btnVideoStd, currentVideoSubMode == VideoSubMode.STANDARD)
-        setPillStyle(binding.btnVideoNight, currentVideoSubMode == VideoSubMode.NIGHT)
-        updateOneHandZoomVisibility()
-        if (isVideoMode) centerActiveModePill()
-    }
-
-    private fun syncAllLensTextColorsImmediate(activeBtn: View?) {
-        val darkColor = ContextCompat.getColor(this, R.color.ink_dark)
-        val whiteColor = ContextCompat.getColor(this, R.color.white)
-        getLensStepPillViews().forEach { pill ->
-            val isActive = (pill === activeBtn)
-            pillActiveState[pill] = isActive
-            pill.background = null
-            pill.setTextColor(if (isActive) darkColor else whiteColor)
-        }
-        pillSlideFromView = null
-        pillSlideToView = null
-    }
-
-    private fun snapLensIndicatorToActiveButton() {
-        if (!::lensCapsuleDrawable.isInitialized) return
-        val target = activeLensButtonView ?: return
-        if (target.visibility != View.VISIBLE || target.width <= 0 || target.height <= 0) return
-        lensCapsuleDrawable.setIndicatorRect(
-            target.left.toFloat(),
-            target.top.toFloat(),
-            target.right.toFloat(),
-            target.bottom.toFloat()
-        )
-        syncAllLensTextColorsImmediate(target)
-        binding.lensCapsule.postInvalidateOnAnimation()
-    }
-
-    private fun setupSlidingLensCapsule() {
-        lensCapsuleDrawable = SlidingLensCapsuleDrawable(resources.displayMetrics.density)
-        binding.lensCapsule.background = lensCapsuleDrawable
-        getLensStepPillViews().forEach { pill ->
-            pill.background = null
-            // Traccia QUALSIASI spostamento di coordinate del singolo tasto (es. 0,5/10 nascosti in Ritratto <-> Foto):
-            // impedisce matematicamente alla pillola bianca di restare ferma sul pulsante sbagliato!
-            pill.addOnLayoutChangeListener { v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
-                val movedOrResized = left != oldLeft || top != oldTop || right != oldRight || bottom != oldBottom
-                if (movedOrResized && v === activeLensButtonView && v.visibility == View.VISIBLE &&
-                    v.width > 0 && v.height > 0 &&
-                    lensPillIndicatorAnimator?.isRunning != true &&
-                    !isLensCapsuleMorphRunning
-                ) {
-                    snapLensIndicatorToActiveButton()
-                }
-            }
-        }
-        binding.lensCapsule.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
-            val boundsChanged = left != oldLeft || top != oldTop || right != oldRight || bottom != oldBottom
-            val target = activeLensButtonView
-            if (target != null && target.visibility == View.VISIBLE && target.width > 0 && target.height > 0) {
-                if (!isLensCapsuleMorphRunning && (!lensCapsuleDrawable.hasIndicator || (boundsChanged && lensPillIndicatorAnimator?.isRunning != true))) {
-                    snapLensIndicatorToActiveButton()
-                }
-            }
-        }
-    }
-
-    private fun setLensTextStyle(view: TextView, active: Boolean) {
-        val desiredColor = ContextCompat.getColor(this, if (active) R.color.ink_dark else R.color.white)
-        if (pillActiveState[view] == active && view.currentTextColor == desiredColor) return
-        pillActiveState[view] = active
-        view.background = null
-        view.setTextColor(desiredColor)
-    }
-
-    private fun moveLensPillIndicatorTo(targetView: View, animate: Boolean) {
-        if (!::lensCapsuleDrawable.isInitialized) return
-        if (isLensCapsuleMorphRunning) {
-            if (activeLensButtonView === targetView) {
-                // Il morph della capsula sta già guidando fluidamente la pillola bianca fino a questo tasto!
-                return
-            }
-            cancelLensCapsuleMorphImmediate()
-        }
-        val prevView = activeLensButtonView
-        activeLensButtonView = targetView
-
-        val shouldAnimate = animate &&
-            !suppressNextLensPillAnim &&
-            prevView != null &&
-            prevView !== targetView &&
-            !isZoomWheelVisible &&
-            binding.lensCapsule.visibility == View.VISIBLE &&
-            targetView.width > 0 &&
-            targetView.height > 0
-
-        suppressNextLensPillAnim = false
-
-        if (targetView.width <= 0 || targetView.height <= 0) {
-            lensPillIndicatorAnimator?.cancel()
-            lensPillIndicatorAnimator = null
-            syncAllLensTextColorsImmediate(targetView)
-            targetView.post {
-                if (activeLensButtonView === targetView && targetView.width > 0 && targetView.height > 0) {
-                    snapLensIndicatorToActiveButton()
-                }
-            }
-            return
-        }
-
-        val endLeft = targetView.left.toFloat()
-        val endTop = targetView.top.toFloat()
-        val endRight = targetView.right.toFloat()
-        val endBottom = targetView.bottom.toFloat()
-
-        // Se stiamo già scivolando fluidamente verso QUESTO stesso pulsante (e non è cambiato layout), lascia correre!
-        if (prevView === targetView && lensPillIndicatorAnimator?.isRunning == true && animate) {
-            return
-        }
-
-        val startRect = RectF()
-        val hasStart = lensCapsuleDrawable.copyCurrentRect(startRect)
-        if (prevView === targetView && hasStart &&
-            abs(startRect.left - endLeft) < 0.5f &&
-            abs(startRect.top - endTop) < 0.5f &&
-            abs(startRect.right - endRight) < 0.5f &&
-            abs(startRect.bottom - endBottom) < 0.5f
-        ) {
-            if (lensPillIndicatorAnimator?.isRunning != true) {
-                syncAllLensTextColorsImmediate(targetView)
-            }
-            return
-        }
-
-        if (!shouldAnimate || !hasStart) {
-            lensPillIndicatorAnimator?.cancel()
-            lensPillIndicatorAnimator = null
-            lensCapsuleDrawable.setIndicatorRect(endLeft, endTop, endRight, endBottom)
-            syncAllLensTextColorsImmediate(targetView)
-            binding.lensCapsule.postInvalidateOnAnimation()
-            return
-        }
-
-        lensPillIndicatorAnimator?.cancel()
-        val sL = startRect.left
-        val sT = startRect.top
-        val sR = startRect.right
-        val sB = startRect.bottom
-
-        val capsule = binding.lensCapsule
-        val horizontal = (capsule.orientation == LinearLayout.HORIZONTAL)
-        val deltaPrimary = if (horizontal) (endLeft - sL) else (endTop - sT)
-        val movingForward = deltaPrimary >= 0f
-        val distPx = abs(deltaPrimary)
-        val distFactor = (distPx / dp(140).toFloat()).coerceIn(0.35f, 1.35f)
-
-        val animDur = (nextLensPillAnimDurationMs.coerceIn(240L, 360L) + (distFactor * 40f).toLong()).coerceIn(280L, 390L)
-        val animDelay = nextLensPillAnimStartDelayMs.coerceIn(0L, 40L)
-        nextLensPillAnimDurationMs = 310L
-        nextLensPillAnimStartDelayMs = 0L
-
-        val darkColor = ContextCompat.getColor(this, R.color.ink_dark)
-        val whiteColor = ContextCompat.getColor(this, R.color.white)
-        val colorEval = ArgbEvaluator()
-        val fromTv = prevView as? TextView
-        val toTv = targetView as? TextView
-        getLensStepPillViews().forEach { pill ->
-            if (pill !== fromTv && pill !== toTv) {
-                pill.setTextColor(whiteColor)
-                pillActiveState[pill] = false
-            }
-        }
-        pillSlideFromView = fromTv
-        pillSlideToView = toTv
-        fromTv?.setTextColor(darkColor)
-        toTv?.setTextColor(whiteColor)
-
-        // Micro-pop elastico sul testo della pillola di destinazione (stile Fotocamera Pixel)
-        toTv?.apply {
-            animate().cancel()
-            scaleX = 0.86f
-            scaleY = 0.86f
-            animate()
-                .scaleX(1f)
-                .scaleY(1f)
-                .setStartDelay(animDelay + 45L)
-                .setDuration(280L)
-                .setInterpolator(iosSpringTactile)
-                .start()
-        }
-
-        // Micro-rinculo tattile elastico dell'intera capsula nella direzione dello scatto (solo se non è in morph di larghezza)
-        if (lensCapsuleMorphAnimator?.isRunning != true && distPx > dp(12)) {
-            val kickPx = (if (movingForward) 1f else -1f) * dp(4).toFloat() * distFactor.coerceIn(0.6f, 1.25f)
-            capsule.animate().cancel()
-            if (horizontal) {
-                capsule.animate()
-                    .translationX(kickPx)
-                    .setDuration(110L)
-                    .setInterpolator(iosPressInInterpolator)
-                    .withEndAction {
-                        capsule.animate()
-                            .translationX(0f)
-                            .setDuration(330L)
-                            .setInterpolator(iosSpringTactile)
-                            .start()
-                    }
-                    .start()
-            } else {
-                capsule.animate()
-                    .translationY(kickPx)
-                    .setDuration(110L)
-                    .setInterpolator(iosPressInInterpolator)
-                    .withEndAction {
-                        capsule.animate()
-                            .translationY(0f)
-                            .setDuration(330L)
-                            .setInterpolator(iosSpringTactile)
-                            .start()
-                    }
-                    .start()
-            }
-        }
-
-        val padInset = dp(3).toFloat()
-        val maxSquashPx = dp(2).toFloat() * distFactor.coerceIn(0.45f, 1.1f)
-        val pills = getLensStepPillViews()
-        val textReach = dp(8).toFloat()
-
-        lensPillIndicatorAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = animDur
-            startDelay = animDelay
-            interpolator = android.view.animation.LinearInterpolator()
-            addUpdateListener { va ->
-                val t = va.animatedValue as Float
-                val fLead = lensPillLeadSpring.getInterpolation(t)
-                val fTrail = lensPillTrailSpring.getInterpolation(t)
-                val fColor = fLead.coerceIn(0f, 1f)
-                val stretchEnvelope = sin(t.toDouble() * Math.PI).toFloat().coerceAtLeast(0f)
-                val perpSquash = maxSquashPx * stretchEnvelope
-
-                val curL: Float
-                val curT: Float
-                val curR: Float
-                val curB: Float
-                if (horizontal) {
-                    val leftF = if (movingForward) fTrail else fLead
-                    val rightF = if (movingForward) fLead else fTrail
-                    val rawL = sL + (endLeft - sL) * leftF
-                    val rawR = sR + (endRight - sR) * rightF
-                    val minBound = padInset
-                    val maxBound = (capsule.width.toFloat() - padInset).coerceAtLeast(minBound + 4f)
-                    curL = rawL.coerceIn(minBound, maxBound - 4f)
-                    curR = rawR.coerceIn(curL + 4f, maxBound)
-                    curT = (sT + (endTop - sT) * fColor) + perpSquash
-                    curB = (sB + (endBottom - sB) * fColor) - perpSquash
-                } else {
-                    val topF = if (movingForward) fTrail else fLead
-                    val bottomF = if (movingForward) fLead else fTrail
-                    val rawT = sT + (endTop - sT) * topF
-                    val rawB = sB + (endBottom - sB) * bottomF
-                    val minBound = padInset
-                    val maxBound = (capsule.height.toFloat() - padInset).coerceAtLeast(minBound + 4f)
-                    curT = rawT.coerceIn(minBound, maxBound - 4f)
-                    curB = rawB.coerceIn(curT + 4f, maxBound)
-                    curL = (sL + (endLeft - sL) * fColor) + perpSquash
-                    curR = (sR + (endRight - sR) * fColor) - perpSquash
-                }
-                lensCapsuleDrawable.setIndicatorRect(curL, curT, curR, curB)
-                // Ogni numero diventa scuro mentre la pillola bianca gli passa sotto: bianco su bianco spariva
-                val from = if (horizontal) curL else curT
-                val to = if (horizontal) curR else curB
-                for (pill in pills) {
-                    val middle = if (horizontal) (pill.left + pill.right) / 2f else (pill.top + pill.bottom) / 2f
-                    val under = ((min(middle - from, to - middle) + textReach) / (2f * textReach)).coerceIn(0f, 1f)
-                    pill.setTextColor(colorEval.evaluate(under, whiteColor, darkColor) as Int)
-                }
-                capsule.postInvalidateOnAnimation()
-            }
-            addListener(object : android.animation.AnimatorListenerAdapter() {
-                override fun onAnimationCancel(animation: android.animation.Animator) {
-                    if (lensPillIndicatorAnimator === animation) {
-                        lensPillIndicatorAnimator = null
-                        syncAllLensTextColorsImmediate(activeLensButtonView)
-                    }
-                }
-
-                override fun onAnimationEnd(animation: android.animation.Animator) {
-                    if (lensPillIndicatorAnimator === animation) {
-                        lensPillIndicatorAnimator = null
-                        snapLensIndicatorToActiveButton()
-                    }
-                }
-            })
-            start()
         }
     }
 
@@ -16611,745 +10096,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val prevActiveBtn: View?,
         val visiblePills: Map<View, LensPillSnap>
     )
-
-    private fun captureLensMorphSnapshot(): LensMorphSnapshot? {
-        val capsule = binding.lensCapsule
-        if (!::lensCapsuleDrawable.isInitialized) return null
-        if (capsule.visibility != View.VISIBLE || capsule.width <= 0 || capsule.height <= 0) return null
-        if (isZoomWheelVisible || lastLensUiActiveStateKey == Int.MIN_VALUE) return null
-        // La barra sta ricomparendo dopo la ghiera: i pulsanti nuovi compaiono con lei, senza scivolare da quelli di prima
-        if (capsule.alpha < 0.5f) return null
-
-        val loc = IntArray(2)
-        capsule.getLocationInWindow(loc)
-        val localBg = RectF()
-        if (!lensCapsuleDrawable.copyCurrentBgRect(localBg)) return null
-        val bgScreen = RectF(
-            loc[0] + localBg.left,
-            loc[1] + localBg.top,
-            loc[0] + localBg.right,
-            loc[1] + localBg.bottom
-        )
-        val localInd = RectF()
-        val indScreen = if (lensCapsuleDrawable.copyCurrentRect(localInd)) {
-            RectF(
-                loc[0] + localInd.left,
-                loc[1] + localInd.top,
-                loc[0] + localInd.right,
-                loc[1] + localInd.bottom
-            )
-        } else {
-            null
-        }
-        val pillMap = mutableMapOf<View, LensPillSnap>()
-        getLensStepPillViews().forEach { pill ->
-            if (pill.visibility == View.VISIBLE && pill.width > 0 && pill.height > 0) {
-                pillMap[pill] = LensPillSnap(
-                    cx = loc[0] + (pill.left + pill.right) * 0.5f + pill.translationX,
-                    cy = loc[1] + (pill.top + pill.bottom) * 0.5f + pill.translationY,
-                    text = pill.text.toString(),
-                    textSizePx = pill.textSize,
-                    alpha = pill.alpha
-                )
-            }
-        }
-        if (pillMap.isEmpty()) return null
-        return LensMorphSnapshot(
-            horizontal = (capsule.orientation == LinearLayout.HORIZONTAL),
-            bgScreenRect = bgScreen,
-            indScreenRect = indScreen,
-            prevActiveBtn = activeLensButtonView,
-            visiblePills = pillMap
-        )
-    }
-
-    /**
-     * Transizione FLIP pura a 120Hz stile Fotocamera Pixel per la barra zoom (ZERO requestLayout per frame,
-     * ZERO testo tagliato su 0,5 / 10, ZERO scatti della pillola bianca nei cambi Foto <-> Video <-> Ritratto <-> Macro):
-     * - Anima lo sfondo vetroso direttamente in SlidingLensCapsuleDrawable;
-     * - Trasla dolcemente tutti i tasti rimasti + pillola bianca dalle esatte coordinate precedenti a schermo;
-     * - Fa comparire con pop/fade morbido i nuovi tasti e svanire i tasti uscenti (GhostLabel) dentro il vetro.
-     */
-    private fun startSmoothLensCapsuleMorph(
-        snapshot: LensMorphSnapshot,
-        targetActiveBtn: View
-    ) {
-        val capsule = binding.lensCapsule
-        if (!::lensCapsuleDrawable.isInitialized || capsule.visibility != View.VISIBLE || isZoomWheelVisible) return
-        val horizontal = (capsule.orientation == LinearLayout.HORIZONTAL)
-        if (snapshot.horizontal != horizontal) return
-
-        // Ferma eventuali morph/preDraw precedenti senza fare snap intermedio (supporta tap rapidi Foto <-> Video!)
-        pendingLensMorphPreDraw?.let { oldListener ->
-            if (capsule.viewTreeObserver.isAlive) {
-                capsule.viewTreeObserver.removeOnPreDrawListener(oldListener)
-            }
-        }
-        pendingLensMorphPreDraw = null
-        isLensCapsuleMorphRunning = false
-        lensPillIndicatorAnimator?.cancel()
-        lensPillIndicatorAnimator = null
-        lensCapsuleMorphAnimator?.cancel()
-        lensCapsuleMorphAnimator = null
-        capsule.animate().cancel()
-        capsule.translationX = 0f
-        capsule.translationY = 0f
-        capsule.scaleX = 1f
-        capsule.scaleY = 1f
-        getLensStepPillViews().forEach { p ->
-            p.animate().cancel()
-            p.translationX = 0f
-            p.translationY = 0f
-            p.alpha = 1f
-            p.scaleX = 1f
-            p.scaleY = 1f
-        }
-
-        // Misura la dimensione naturale del nuovo layout e, se la capsula si STRINGE, mantiene minimumWidth/Height
-        // pari alla larghezza di partenza solo per i 300ms dell'animazione (così bgRect non viene mai tagliato dal bordo!)
-        capsule.minimumWidth = 0
-        capsule.minimumHeight = 0
-        val lp = capsule.layoutParams
-        if (lp != null) {
-            lp.width = FrameLayout.LayoutParams.WRAP_CONTENT
-            lp.height = FrameLayout.LayoutParams.WRAP_CONTENT
-            capsule.layoutParams = lp
-        }
-        val spec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
-        capsule.measure(spec, spec)
-        val naturalSpan = if (horizontal) capsule.measuredWidth else capsule.measuredHeight
-        val oldSpan = (if (horizontal) snapshot.bgScreenRect.width() else snapshot.bgScreenRect.height()).roundToInt()
-        if (horizontal) {
-            capsule.minimumWidth = if (oldSpan > naturalSpan) oldSpan else 0
-            capsule.minimumHeight = 0
-        } else {
-            capsule.minimumWidth = 0
-            capsule.minimumHeight = if (oldSpan > naturalSpan) oldSpan else 0
-        }
-
-        activeLensButtonView = targetActiveBtn
-        isLensCapsuleMorphRunning = true
-        syncZoomBarRowSymmetry()
-
-        val preDrawListener = object : android.view.ViewTreeObserver.OnPreDrawListener {
-            override fun onPreDraw(): Boolean {
-                if (capsule.viewTreeObserver.isAlive) {
-                    capsule.viewTreeObserver.removeOnPreDrawListener(this)
-                }
-                if (pendingLensMorphPreDraw === this) {
-                    pendingLensMorphPreDraw = null
-                }
-                if (!isLensCapsuleMorphRunning || capsule.width <= 0 || capsule.height <= 0) {
-                    return true
-                }
-
-                val visibleNow = getLensStepPillViews().filter {
-                    it.visibility == View.VISIBLE && it.width > 0 && it.height > 0
-                }
-                if (visibleNow.isEmpty()) {
-                    cancelLensCapsuleMorphImmediate()
-                    return true
-                }
-
-                val newLoc = IntArray(2)
-                capsule.getLocationInWindow(newLoc)
-
-                // Calcola i bordi naturali esatti della nuova capsula dentro `capsule`
-                val endBgRect = if (horizontal) {
-                    val first = visibleNow.minByOrNull { it.left } ?: visibleNow.first()
-                    val last = visibleNow.maxByOrNull { it.right } ?: visibleNow.last()
-                    val firstM = (first.layoutParams as? ViewGroup.MarginLayoutParams)?.marginStart ?: 0
-                    val lastM = (last.layoutParams as? ViewGroup.MarginLayoutParams)?.marginEnd ?: 0
-                    val l = (first.left - firstM - capsule.paddingLeft).toFloat().coerceIn(0f, capsule.width.toFloat())
-                    val r = (last.right + lastM + capsule.paddingRight).toFloat().coerceIn(l + 4f, capsule.width.toFloat())
-                    RectF(l, 0f, r, capsule.height.toFloat())
-                } else {
-                    val first = visibleNow.minByOrNull { it.top } ?: visibleNow.first()
-                    val last = visibleNow.maxByOrNull { it.bottom } ?: visibleNow.last()
-                    val firstM = (first.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin ?: 0
-                    val lastM = (last.layoutParams as? ViewGroup.MarginLayoutParams)?.bottomMargin ?: 0
-                    val t = (first.top - firstM - capsule.paddingTop).toFloat().coerceIn(0f, capsule.height.toFloat())
-                    val b = (last.bottom + lastM + capsule.paddingBottom).toFloat().coerceIn(t + 4f, capsule.height.toFloat())
-                    RectF(0f, t, capsule.width.toFloat(), b)
-                }
-
-                val startBgRect = RectF(
-                    (snapshot.bgScreenRect.left - newLoc[0]).coerceIn(0f, capsule.width.toFloat()),
-                    (snapshot.bgScreenRect.top - newLoc[1]).coerceIn(0f, capsule.height.toFloat()),
-                    (snapshot.bgScreenRect.right - newLoc[0]).coerceIn(4f, capsule.width.toFloat()),
-                    (snapshot.bgScreenRect.bottom - newLoc[1]).coerceIn(4f, capsule.height.toFloat())
-                )
-                if (startBgRect.width() < 8f || startBgRect.height() < 8f) {
-                    startBgRect.set(endBgRect)
-                }
-
-                val endIndRect = RectF(
-                    targetActiveBtn.left.toFloat(),
-                    targetActiveBtn.top.toFloat(),
-                    targetActiveBtn.right.toFloat(),
-                    targetActiveBtn.bottom.toFloat()
-                )
-                val startIndRect = snapshot.indScreenRect?.let { r ->
-                    RectF(
-                        r.left - newLoc[0],
-                        r.top - newLoc[1],
-                        r.right - newLoc[0],
-                        r.bottom - newLoc[1]
-                    )
-                } ?: RectF(endIndRect)
-
-                val endCenterX = endBgRect.centerX()
-                val endCenterY = endBgRect.centerY()
-                val driftPx = dp(10).toFloat()
-
-                // 1. Tasti sopravvissuti: partono dalle esatte coordinate a schermo precedenti (0 px di salto!)
-                val survivingMoves = mutableListOf<Triple<View, Float, Float>>()
-                // 2. Nuovi tasti entranti: partono leggermente rientrati + trasparenti e compaiono morbidamente
-                val enteringMoves = mutableListOf<Triple<View, Float, Float>>()
-                visibleNow.forEach { pill ->
-                    val oldSnap = snapshot.visiblePills[pill]
-                    if (oldSnap != null) {
-                        val newCx = newLoc[0] + (pill.left + pill.right) * 0.5f
-                        val newCy = newLoc[1] + (pill.top + pill.bottom) * 0.5f
-                        val dx = oldSnap.cx - newCx
-                        val dy = oldSnap.cy - newCy
-                        survivingMoves.add(Triple(pill, dx, dy))
-                        pill.translationX = dx
-                        pill.translationY = dy
-                        pill.alpha = 1f
-                        pill.scaleX = 1f
-                        pill.scaleY = 1f
-                    } else {
-                        val localCx = (pill.left + pill.right) * 0.5f
-                        val localCy = (pill.top + pill.bottom) * 0.5f
-                        val dxIn = if (horizontal) (if (localCx >= endCenterX) -driftPx else driftPx) else 0f
-                        val dyIn = if (!horizontal) (if (localCy >= endCenterY) -driftPx else driftPx) else 0f
-                        enteringMoves.add(Triple(pill, dxIn, dyIn))
-                        pill.translationX = dxIn
-                        pill.translationY = dyIn
-                        pill.alpha = 0f
-                        pill.scaleX = 0.80f
-                        pill.scaleY = 0.80f
-                    }
-                }
-
-                // 3. Tasti uscenti (es. "10" passando da Foto a Video): ghost label morbida che svanisce dentro il vetro
-                data class GhostMotion(
-                    val label: SlidingLensCapsuleDrawable.GhostLabel,
-                    val startX: Float,
-                    val startY: Float,
-                    val endX: Float,
-                    val endY: Float,
-                    val startAlpha: Int
-                )
-                val ghostMotions = mutableListOf<GhostMotion>()
-                val visibleNowSet = visibleNow.toSet()
-                snapshot.visiblePills.forEach { (pill, oldSnap) ->
-                    if (pill !in visibleNowSet && oldSnap.alpha > 0.05f) {
-                        val sx = oldSnap.cx - newLoc[0]
-                        val sy = oldSnap.cy - newLoc[1]
-                        val ex = if (horizontal) sx + (if (sx >= endCenterX) -driftPx else driftPx) else sx
-                        val ey = if (!horizontal) sy + (if (sy >= endCenterY) -driftPx else driftPx) else sy
-                        val gl = SlidingLensCapsuleDrawable.GhostLabel(
-                            text = oldSnap.text,
-                            cx = sx,
-                            cy = sy,
-                            textSizePx = oldSnap.textSizePx,
-                            alpha = (oldSnap.alpha * 255f).roundToInt().coerceIn(0, 255)
-                        )
-                        ghostMotions.add(GhostMotion(gl, sx, sy, ex, ey, gl.alpha))
-                    }
-                }
-
-                // Applica lo stato esatto del Frame 0 prima del primo disegno -> ZERO flash / ZERO salto!
-                lensCapsuleDrawable.setAnimatedBgRect(
-                    startBgRect.left, startBgRect.top, startBgRect.right, startBgRect.bottom
-                )
-                lensCapsuleDrawable.setIndicatorRect(
-                    startIndRect.left, startIndRect.top, startIndRect.right, startIndRect.bottom
-                )
-                lensCapsuleDrawable.setGhostLabels(ghostMotions.map { it.label })
-                syncAllLensTextColorsImmediate(targetActiveBtn)
-
-                val sameActiveBtn = (snapshot.prevActiveBtn === targetActiveBtn)
-                val movingForward = if (horizontal) {
-                    endIndRect.left >= startIndRect.left
-                } else {
-                    endIndRect.top >= startIndRect.top
-                }
-
-                lensCapsuleMorphAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-                    duration = 310L
-                    interpolator = android.view.animation.LinearInterpolator()
-                    addUpdateListener { va ->
-                        val t = va.animatedValue as Float
-                        val fBg = lensCapsuleMorphSpring.getInterpolation(t)
-                        val fPos = iosInterpolator.getInterpolation(t)
-
-                        // 1. Sfondo sottovetro con espansione/contrazione elastica fluida (0 requestLayout!)
-                        val bgL = (startBgRect.left + (endBgRect.left - startBgRect.left) * fBg)
-                            .coerceIn(0f, capsule.width.toFloat() - 8f)
-                        val bgT = (startBgRect.top + (endBgRect.top - startBgRect.top) * fBg)
-                            .coerceIn(0f, capsule.height.toFloat() - 8f)
-                        val bgR = (startBgRect.right + (endBgRect.right - startBgRect.right) * fBg)
-                            .coerceIn(bgL + 8f, capsule.width.toFloat())
-                        val bgB = (startBgRect.bottom + (endBgRect.bottom - startBgRect.bottom) * fBg)
-                            .coerceIn(bgT + 8f, capsule.height.toFloat())
-                        lensCapsuleDrawable.setAnimatedBgRect(bgL, bgT, bgR, bgB)
-
-                        // 2. Pillola bianca attiva: incollata al testo (stessa fPos) se resta sullo stesso step,
-                        //    altrimenti scivola elastica a goccia verso la nuova focale!
-                        if (sameActiveBtn) {
-                            lensCapsuleDrawable.setIndicatorRect(
-                                startIndRect.left + (endIndRect.left - startIndRect.left) * fPos,
-                                startIndRect.top + (endIndRect.top - startIndRect.top) * fPos,
-                                startIndRect.right + (endIndRect.right - startIndRect.right) * fPos,
-                                startIndRect.bottom + (endIndRect.bottom - startIndRect.bottom) * fPos
-                            )
-                        } else {
-                            val fLead = lensPillLeadSpring.getInterpolation(t)
-                            val fTrail = lensPillTrailSpring.getInterpolation(t)
-                            val indL: Float
-                            val indT: Float
-                            val indR: Float
-                            val indB: Float
-                            if (horizontal) {
-                                val lf = if (movingForward) fTrail else fLead
-                                val rf = if (movingForward) fLead else fTrail
-                                indL = startIndRect.left + (endIndRect.left - startIndRect.left) * lf
-                                indR = startIndRect.right + (endIndRect.right - startIndRect.right) * rf
-                                indT = startIndRect.top + (endIndRect.top - startIndRect.top) * fPos
-                                indB = startIndRect.bottom + (endIndRect.bottom - startIndRect.bottom) * fPos
-                            } else {
-                                val tf = if (movingForward) fTrail else fLead
-                                val bf = if (movingForward) fLead else fTrail
-                                indT = startIndRect.top + (endIndRect.top - startIndRect.top) * tf
-                                indB = startIndRect.bottom + (endIndRect.bottom - startIndRect.bottom) * bf
-                                indL = startIndRect.left + (endIndRect.left - startIndRect.left) * fPos
-                                indR = startIndRect.right + (endIndRect.right - startIndRect.right) * fPos
-                            }
-                            if (indR > indL + 2f && indB > indT + 2f) {
-                                lensCapsuleDrawable.setIndicatorRect(indL, indT, indR, indB)
-                            }
-                        }
-
-                        // 3. Tasti sopravvissuti: scivolano dolcemente verso la nuova posizione centrata
-                        val remain = 1f - fPos
-                        for ((pill, dx, dy) in survivingMoves) {
-                            pill.translationX = dx * remain
-                            pill.translationY = dy * remain
-                        }
-
-                        // 4. Nuovi tasti entranti: fade + micro-pop morbido mentre il vetro li abbraccia
-                        if (enteringMoves.isNotEmpty()) {
-                            val rawIn = ((t - 0.12f) / 0.72f).coerceIn(0f, 1f)
-                            val easedIn = iosSpringTactile.getInterpolation(rawIn)
-                            val alphaIn = rawIn.coerceIn(0f, 1f)
-                            val scaleIn = 0.80f + 0.20f * easedIn
-                            val remIn = 1f - easedIn
-                            for ((pill, dxIn, dyIn) in enteringMoves) {
-                                pill.alpha = alphaIn
-                                pill.scaleX = scaleIn
-                                pill.scaleY = scaleIn
-                                pill.translationX = dxIn * remIn
-                                pill.translationY = dyIn * remIn
-                            }
-                        }
-
-                        // 5. Ghost labels uscenti: svaniscono morbidamente nella prima metà del restringimento
-                        if (ghostMotions.isNotEmpty()) {
-                            val outT = (t / 0.42f).coerceIn(0f, 1f)
-                            val fadeOut = (1f - outT) * (1f - outT)
-                            for (gm in ghostMotions) {
-                                gm.label.cx = gm.startX + (gm.endX - gm.startX) * outT
-                                gm.label.cy = gm.startY + (gm.endY - gm.startY) * outT
-                                gm.label.alpha = (gm.startAlpha * fadeOut).roundToInt().coerceIn(0, 255)
-                            }
-                        }
-
-                        capsule.postInvalidateOnAnimation()
-                    }
-                    addListener(object : android.animation.AnimatorListenerAdapter() {
-                        override fun onAnimationEnd(animation: android.animation.Animator) {
-                            if (lensCapsuleMorphAnimator !== animation) return
-                            lensCapsuleMorphAnimator = null
-                            isLensCapsuleMorphRunning = false
-                            for ((pill, _, _) in survivingMoves) {
-                                pill.translationX = 0f
-                                pill.translationY = 0f
-                            }
-                            for ((pill, _, _) in enteringMoves) {
-                                pill.alpha = 1f
-                                pill.scaleX = 1f
-                                pill.scaleY = 1f
-                                pill.translationX = 0f
-                                pill.translationY = 0f
-                            }
-                            lensCapsuleDrawable.clearAnimatedOverlay()
-                            val hadMinConstraint = (capsule.minimumWidth != 0 || capsule.minimumHeight != 0)
-                            capsule.minimumWidth = 0
-                            capsule.minimumHeight = 0
-                            if (hadMinConstraint) {
-                                capsule.requestLayout()
-                            }
-                            capsule.post {
-                                syncZoomBarRowSymmetry()
-                                syncZoomWheelLengthToCapsule()
-                                if (lensPillIndicatorAnimator?.isRunning != true && !isLensCapsuleMorphRunning) {
-                                    snapLensIndicatorToActiveButton()
-                                }
-                            }
-                        }
-                    })
-                    start()
-                }
-                return true
-            }
-        }
-        pendingLensMorphPreDraw = preDrawListener
-        capsule.viewTreeObserver.addOnPreDrawListener(preDrawListener)
-        capsule.requestLayout()
-    }
-
-    private fun updateLensButtonsUi() {
-        val lockLensInAddMe = !isVideoMode && currentPhotoMode == PhotoMode.ADD_ME && addMeStep == 2
-        binding.zoomIntegratedGroup.visibility = zoomGroupVisibility(lensLocked = lockLensInAddMe)
-        syncLensBar()
-        updateOneHandZoomVisibility()
-
-        if (isFrontCamera) {
-            val frontLayoutChanged = binding.btnLens05x.visibility != View.VISIBLE ||
-                binding.btnLens1x.visibility != View.VISIBLE ||
-                binding.btnLens2x.visibility != View.GONE ||
-                binding.btnLens5x.visibility != View.GONE ||
-                binding.btnLens10x.visibility != View.GONE
-            val morphSnap = if (frontLayoutChanged) captureLensMorphSnapshot() else null
-
-            if (binding.btnLens05x.visibility != View.VISIBLE) binding.btnLens05x.visibility = View.VISIBLE
-            if (binding.btnLens1x.visibility != View.VISIBLE) binding.btnLens1x.visibility = View.VISIBLE
-            if (binding.btnLens2x.visibility != View.GONE) binding.btnLens2x.visibility = View.GONE
-            if (binding.btnLens5x.visibility != View.GONE) binding.btnLens5x.visibility = View.GONE
-            if (binding.btnLens10x.visibility != View.GONE) binding.btnLens10x.visibility = View.GONE
-            if (binding.btnZoomWheelToggle.visibility != View.GONE) binding.btnZoomWheelToggle.visibility = View.GONE
-
-            val splitPoint = (frontZoom.wide + frontZoom.close) * 0.5f
-            val frontTarget = when {
-                presetTapTargetDisplayZoom != null -> presetTapTargetDisplayZoom!!
-                isSmoothZoomLoopRunning && !isUserActivelyScrubbingZoom -> smoothZoomTarget
-                else -> desiredZoomRatio
-            }
-            val isWideFront = frontTarget < splitPoint
-            fun number(zoom: Float): String {
-                val tenths = (zoom * 10f).roundToInt()
-                return if (tenths % 10 == 0) "${tenths / 10}" else String.format(Locale.ITALY, "%.1f", tenths / 10f)
-            }
-            val wideLabel = if (isWideFront) "${number(frontTarget)}×" else number(frontZoom.wide)
-            val closeLabel = if (isWideFront) number(frontZoom.close) else "${number(frontTarget)}×"
-            if (binding.btnLens05x.text != wideLabel) binding.btnLens05x.text = wideLabel
-            if (binding.btnLens1x.text != closeLabel) binding.btnLens1x.text = closeLabel
-
-            setLensTextStyle(binding.btnLens05x, isWideFront)
-            setLensTextStyle(binding.btnLens1x, !isWideFront)
-
-            val activeFrontBtn = if (isWideFront) binding.btnLens05x else binding.btnLens1x
-            val frontChanged = lastFrontWidePillState != null && lastFrontWidePillState != isWideFront
-            if (morphSnap != null) {
-                startSmoothLensCapsuleMorph(morphSnap, activeFrontBtn)
-            } else {
-                if (frontLayoutChanged) syncZoomBarRowSymmetry()
-                moveLensPillIndicatorTo(activeFrontBtn, animate = frontChanged)
-            }
-            lastFrontWidePillState = isWideFront
-            return
-        }
-        lastFrontWidePillState = null
-
-        binding.btnZoomWheelToggle.visibility = View.GONE
-
-        val hasUw = minZoomRatio <= 0.75f || discoveredRearSensors.containsKey(RearSensorSlot.ULTRAWIDE)
-        val hasTele = hasPhysicalTelephoto()
-        val rearPortrait = isRearPortraitMode()
-        val rearMacro = isRearMacroMode()
-        // Stile Fotocamera Pixel:
-        // - Macro posteriore: 0,5 | 1 | 2 tutti sull'Ultrawide bloccata (o 1 | 2 se senza AF sull'UW)
-        // - Ritratto posteriore: 1 | 2 | 5 (senza 0,5 e senza 10)
-        // - Video posteriore: 0,5 | 1 | 2 | 5 (senza 10)
-        // - Foto posteriore: 0,5 | 1 | 2 | 5 | 10
-        val show05xPill = hasUw && !rearPortrait && !(rearMacro && isMacroOnWideLens())
-        val show5xPill = hasTele && !rearMacro
-        val show10xPill = hasTele && !isVideoMode && !rearPortrait && !rearMacro
-
-        val was05Vis = binding.btnLens05x.visibility == View.VISIBLE
-        val was2Vis = binding.btnLens2x.visibility == View.VISIBLE
-        val was5Vis = binding.btnLens5x.visibility == View.VISIBLE
-        val was10Vis = binding.btnLens10x.visibility == View.VISIBLE
-        val pillLayoutChanged = (was10Vis != show10xPill) ||
-            (was05Vis != show05xPill) ||
-            (was5Vis != show5xPill) ||
-            !was2Vis
-        val morphSnap = if (pillLayoutChanged) captureLensMorphSnapshot() else null
-
-        binding.btnLens05x.visibility = if (show05xPill) View.VISIBLE else View.GONE
-        binding.btnLens1x.visibility = View.VISIBLE
-        binding.btnLens2x.visibility = View.VISIBLE
-        binding.btnLens5x.visibility = if (show5xPill) View.VISIBLE else View.GONE
-        binding.btnLens10x.visibility = if (show10xPill) View.VISIBLE else View.GONE
-
-        val z = when {
-            presetTapTargetDisplayZoom != null -> presetTapTargetDisplayZoom!!
-            isSmoothZoomLoopRunning && !isUserActivelyScrubbingZoom -> smoothZoomTarget
-            else -> desiredZoomRatio
-        }.coerceIn(minZoomRatio, getEffectiveMaxContinuousZoom())
-        val has10xPill = binding.btnLens10x.visibility == View.VISIBLE
-        val has5xPill = binding.btnLens5x.visibility == View.VISIBLE
-        val has05xPill = binding.btnLens05x.visibility == View.VISIBLE
-
-        val midTelePreset = getMidTelePresetZoom()
-        val isShortTele = hasTele && getTelephotoOpticalZoom() <= 2.4f
-        val activeLens = when {
-            has05xPill && z < (if (isShortTele) 0.82f else 0.85f) -> ActiveLensPill.Z05
-            z < (if (isShortTele) 1.55f else 1.65f) -> ActiveLensPill.Z1
-            !has5xPill || z < (if (isShortTele) 3.1f else 4.2f) -> ActiveLensPill.Z2
-            z < (if (isShortTele) 7.2f else 8.5f) -> ActiveLensPill.Z5
-            has10xPill -> ActiveLensPill.Z10
-            else -> ActiveLensPill.Z5
-        }
-
-        // Stile esatto Google Camera: "×" solo sulla pillola attiva, numeri puliti (Pixel: 0,5|1|2|5|10 • OnePlus 13R: 0,6|1|2|4|10)
-        val uwBase = String.format(Locale.ITALY, "%.1f", ((getUltrawideOpticalZoom() * 10f).roundToInt() / 10f))
-        val lens05Label = if (activeLens == ActiveLensPill.Z05) "${uwBase}×" else uwBase
-        if (binding.btnLens05x.text != lens05Label) binding.btnLens05x.text = lens05Label
-
-        val lens1Label = if (activeLens == ActiveLensPill.Z1) {
-            if (abs(z - 1.0f) >= 0.08f) String.format(Locale.ITALY, "%.1f×", z) else "1×"
-        } else {
-            "1"
-        }
-        if (binding.btnLens1x.text != lens1Label) binding.btnLens1x.text = lens1Label
-
-        val lens2Label = when {
-            activeLens != ActiveLensPill.Z2 -> "2"
-            !hasTele && z >= 2.5f -> "${z.roundToInt()}×"
-            abs(z - 2.0f) >= 0.15f -> String.format(Locale.ITALY, "%.1f×", z)
-            else -> "2×"
-        }
-        if (binding.btnLens2x.text != lens2Label) binding.btnLens2x.text = lens2Label
-
-        val midTeleInt = midTelePreset.roundToInt()
-        val lens5Label = when {
-            activeLens != ActiveLensPill.Z5 -> "$midTeleInt"
-            !has10xPill && z >= 9.95f -> "${z.roundToInt()}×"
-            abs(z - midTelePreset) >= 0.25f -> String.format(Locale.ITALY, "%.1f×", z)
-            else -> "${midTeleInt}×"
-        }
-        if (binding.btnLens5x.text != lens5Label) binding.btnLens5x.text = lens5Label
-
-        val lens10Label = when {
-            activeLens != ActiveLensPill.Z10 -> "10"
-            z >= 10.5f -> "${z.roundToInt()}×"
-            else -> "10×"
-        }
-        if (binding.btnLens10x.text != lens10Label) binding.btnLens10x.text = lens10Label
-
-        // Testo scuro solo sulla pillola attiva, bianco sulle inattive; la pillola bianca scorre sotto via SlidingLensCapsuleDrawable
-        setLensTextStyle(binding.btnLens05x, activeLens == ActiveLensPill.Z05)
-        setLensTextStyle(binding.btnLens1x, activeLens == ActiveLensPill.Z1)
-        setLensTextStyle(binding.btnLens2x, activeLens == ActiveLensPill.Z2)
-        setLensTextStyle(binding.btnLens5x, activeLens == ActiveLensPill.Z5)
-        setLensTextStyle(binding.btnLens10x, activeLens == ActiveLensPill.Z10)
-
-        val activeRearBtn = when (activeLens) {
-            ActiveLensPill.Z05 -> binding.btnLens05x
-            ActiveLensPill.Z1 -> binding.btnLens1x
-            ActiveLensPill.Z2 -> binding.btnLens2x
-            ActiveLensPill.Z5 -> binding.btnLens5x
-            ActiveLensPill.Z10, ActiveLensPill.Z120 -> binding.btnLens10x
-        }
-        val stateKey = (activeLens.ordinal * 31) +
-            (if (has05xPill) 1 else 0) +
-            (if (has5xPill) 2 else 0) +
-            (if (has10xPill) 4 else 0)
-        val stateChanged = stateKey != lastLensUiActiveStateKey
-
-        if (pillLayoutChanged && morphSnap != null) {
-            suppressNextLensPillAnim = false
-            startSmoothLensCapsuleMorph(morphSnap, activeRearBtn)
-        } else {
-            if (pillLayoutChanged) {
-                lensPillIndicatorAnimator?.cancel()
-                lensPillIndicatorAnimator = null
-                suppressNextLensPillAnim = true
-                syncZoomBarRowSymmetry()
-            }
-            moveLensPillIndicatorTo(
-                activeRearBtn,
-                animate = stateChanged && !pillLayoutChanged && lastLensUiActiveStateKey != Int.MIN_VALUE
-            )
-            if (pillLayoutChanged) {
-                val capsuleView = binding.lensCapsule
-                capsuleView.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
-                    override fun onPreDraw(): Boolean {
-                        if (capsuleView.viewTreeObserver.isAlive) {
-                            capsuleView.viewTreeObserver.removeOnPreDrawListener(this)
-                        }
-                        syncZoomBarRowSymmetry()
-                        syncZoomWheelLengthToCapsule()
-                        if (lensPillIndicatorAnimator?.isRunning != true && !isLensCapsuleMorphRunning) {
-                            snapLensIndicatorToActiveButton()
-                        }
-                        return true
-                    }
-                })
-                capsuleView.requestLayout()
-            }
-        }
-
-        if (stateChanged) {
-            lastLensUiActiveStateKey = stateKey
-            if (binding.zoomWheelView.visibility == View.VISIBLE) {
-                syncZoomWheelLengthToCapsule()
-            }
-            if (!isVideoMode && isSettingsPanelVisible) {
-                updateSettingsPanelUi()
-            }
-        }
-    }
-
-    private fun setPillStyle(view: TextView, active: Boolean) {
-        if (pillActiveState[view] == active) return
-        pillActiveState[view] = active
-        if (active) {
-            view.setBackgroundResource(R.drawable.bg_pill_active)
-            view.setTextColor(ContextCompat.getColor(this, R.color.ink_dark))
-        } else {
-            view.setBackgroundResource(R.drawable.bg_pill)
-            view.setTextColor(ContextCompat.getColor(this, R.color.white))
-        }
-    }
-
-    private fun selectProTab(tab: ProTab) {
-        selectedProTab = tab
-        updateProTabStyles()
-        syncSeekBarToCurrentTab()
-    }
-
-    private fun updateProTabStyles() {
-        setPillStyle(binding.tabIso, selectedProTab == ProTab.ISO)
-        setPillStyle(binding.tabShutter, selectedProTab == ProTab.SHUTTER)
-        setPillStyle(binding.tabFocus, selectedProTab == ProTab.FOCUS)
-        setPillStyle(binding.tabEv, selectedProTab == ProTab.EV)
-        setPillStyle(binding.tabWb, selectedProTab == ProTab.WB)
-    }
-
-    private fun updateProTabLabels() {
-        binding.tabIso.text = "ISO\n${manualIso?.toString() ?: "Auto"}"
-        binding.tabShutter.text = "Tempo\n${manualShutterNs?.let { formatShutter(it) } ?: "Auto"}"
-        binding.tabFocus.text = "Fuoco\n${manualFocusDist?.let { String.format(Locale.US, "%.1f", it) } ?: "Auto"}"
-        val evVal = evCompensation * evStep
-        binding.tabEv.text = String.format(Locale.US, "Luce\n%+.1f", evVal)
-        binding.tabWb.text = "Bianco\n${wbModes[wbModeIndex].first}"
-    }
-
-    private fun syncSeekBarToCurrentTab() {
-        when (selectedProTab) {
-            ProTab.ISO -> {
-                binding.proSeekBar.max = 100
-                val progress = if (manualIso == null) {
-                    0
-                } else {
-                    val ratio = (manualIso!! - isoRange.lower).toFloat() / max(1, isoRange.upper - isoRange.lower)
-                    (1 + (ratio * 99f).roundToInt()).coerceIn(1, 100)
-                }
-                binding.proSeekBar.progress = progress
-                binding.tvProParamLabel.text = "ISO: ${manualIso?.toString() ?: "Auto"}"
-            }
-            ProTab.SHUTTER -> {
-                val validShutters = getValidShutterValues()
-                binding.proSeekBar.max = validShutters.size
-                val idx = manualShutterNs?.let { ns ->
-                    validShutters.indexOfFirst { it >= ns }.takeIf { it >= 0 }?.plus(1) ?: 0
-                } ?: 0
-                binding.proSeekBar.progress = idx
-                binding.tvProParamLabel.text = "Tempo: ${manualShutterNs?.let { formatShutter(it) } ?: "Auto"}"
-            }
-            ProTab.FOCUS -> {
-                binding.proSeekBar.max = 100
-                val progress = if (manualFocusDist == null || minFocusDistance <= 0f) {
-                    0
-                } else {
-                    val ratio = (manualFocusDist!! / minFocusDistance).coerceIn(0f, 1f)
-                    (1 + (ratio * 99f).roundToInt()).coerceIn(1, 100)
-                }
-                binding.proSeekBar.progress = progress
-                val focusText = manualFocusDist?.let {
-                    if (it <= 0.05f) "Infinito" else String.format(Locale.US, "%.2f D", it)
-                } ?: "Auto"
-                binding.tvProParamLabel.text = "Fuoco: $focusText"
-            }
-            ProTab.EV -> {
-                val span = max(1, evRange.upper - evRange.lower)
-                binding.proSeekBar.max = span
-                binding.proSeekBar.progress = (evCompensation - evRange.lower).coerceIn(0, span)
-                binding.tvProParamLabel.text = String.format(Locale.US, "Luminosità: %+.1f EV", evCompensation * evStep)
-            }
-            ProTab.WB -> {
-                binding.proSeekBar.max = wbModes.size - 1
-                binding.proSeekBar.progress = wbModeIndex
-                binding.tvProParamLabel.text = "Bilanciamento bianco: ${wbModes[wbModeIndex].first}"
-            }
-        }
-    }
-
-    private fun applySeekBarProgress(progress: Int) {
-        when (selectedProTab) {
-            ProTab.ISO -> {
-                manualIso = if (progress == 0) {
-                    null
-                } else {
-                    val ratio = (progress - 1) / 99f
-                    val curved = ratio * ratio
-                    val rawVal = isoRange.lower + ((isoRange.upper - isoRange.lower) * curved).roundToInt()
-                    ((rawVal + 25) / 50 * 50).coerceIn(isoRange.lower, isoRange.upper)
-                }
-                binding.tvProParamLabel.text = "ISO: ${manualIso?.toString() ?: "Auto"}"
-            }
-            ProTab.SHUTTER -> {
-                val validShutters = getValidShutterValues()
-                manualShutterNs = if (progress == 0 || validShutters.isEmpty()) {
-                    null
-                } else {
-                    validShutters[(progress - 1).coerceIn(0, validShutters.lastIndex)]
-                }
-                binding.tvProParamLabel.text = "Tempo: ${manualShutterNs?.let { formatShutter(it) } ?: "Auto"}"
-            }
-            ProTab.FOCUS -> {
-                if (progress == 0 || minFocusDistance <= 0f) {
-                    manualFocusDist = null
-                    binding.tvProParamLabel.text = "Fuoco: Auto"
-                } else {
-                    val ratio = (progress - 1) / 99f
-                    manualFocusDist = ratio * minFocusDistance
-                    val label = if (manualFocusDist!! <= 0.05f) "Infinito" else String.format(Locale.US, "%.2f D", manualFocusDist!!)
-                    binding.tvProParamLabel.text = "Fuoco: $label"
-                }
-            }
-            ProTab.EV -> {
-                evCompensation = (evRange.lower + progress).coerceIn(evRange.lower, evRange.upper)
-                binding.tvProParamLabel.text = String.format(Locale.US, "Luminosità: %+.1f EV", evCompensation * evStep)
-            }
-            ProTab.WB -> {
-                wbModeIndex = progress.coerceIn(0, wbModes.lastIndex)
-                binding.tvProParamLabel.text = "Bilanciamento bianco: ${wbModes[wbModeIndex].first}"
-            }
-        }
-        updateProTabLabels()
-        applyCamera2ProControls()
-        if (isStylesPanelVisible) {
-            updateStylesPanelUi()
-        } else {
-            updateStylesToggleButtonUi()
-        }
-    }
 
     private fun getValidShutterValues(): List<Long> {
         return shutterValuesNs.filter { it in exposureTimeRange.lower..exposureTimeRange.upper }
@@ -17371,67 +10117,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         } else {
             val denom = (1.0 / seconds).roundToInt().coerceAtLeast(1)
             "1/${denom}s"
-        }
-    }
-
-    private fun buildDefaultStatusText(
-        usedVideoFpsFallback: Boolean = false,
-        isNightVideoActive: Boolean = (isVideoMode && currentVideoSubMode == VideoSubMode.NIGHT),
-        effectiveVideoFps: Int = videoFps
-    ): String {
-        val sensorTag = if (!isFrontCamera && selectedRearSensor != RearSensorSlot.AUTO) {
-            " • Sensore ${selectedRearSensor.shortLabel}"
-        } else {
-            ""
-        }
-        val oisTag = if (supportsOis && opticalStabilizationEnabled) " • OIS" else ""
-        val codecTag = if (isVideoMode && activeVideoUsingHevc) " • H.265" else ""
-        return if (isMagicCaptureMode) {
-            val boostTag = if (magicVideoBoostEnabled) " • Boost 4K HDR" else ""
-            val stableTag = if (magicProStableEnabled) " • Pro Stable" else ""
-            "GcamPro • ✦ Magic Capture$boostTag$stableTag$sensorTag"
-        } else if (isVideoMode) {
-            // Risoluzione e fps veri della sessione, non quelli scelti nel menu
-            val res = when (videoCapture?.selectedQuality) {
-                Quality.UHD -> "4K"
-                Quality.FHD -> "1080p"
-                Quality.HD -> "720p"
-                Quality.SD -> "480p"
-                else -> if (videoTargetSize().first >= 3840) "4K" else "1080p"
-            }
-            val lockedFps = activeVideoLockedFpsRange?.upper
-            if (usedVideoFpsFallback) {
-                "GcamPro • ${currentVideoSubMode.label} $res$codecTag$sensorTag$oisTag"
-            } else if (isNightVideoActive) {
-                "GcamPro • Video Notturno $res ${effectiveVideoFps}fps$codecTag$sensorTag$oisTag"
-            } else {
-                val possibleFps = realVideoFps()
-                val why = if (lockedFps != null && lockedFps < possibleFps) " (poca luce)" else ""
-                "GcamPro • ${currentVideoSubMode.label} $res ${lockedFps ?: possibleFps}fps$why$codecTag$sensorTag$oisTag"
-            }
-        } else {
-            val highRes = shouldUseHighResPhotoCapture() && currentPhotoMode != PhotoMode.PORTRAIT && currentPhotoMode != PhotoMode.MACRO
-            val resLabel = (if (highRes) null else realPhotoMpLabel())
-                ?: if (!isFrontCamera && (currentPhotoMode == PhotoMode.PORTRAIT || currentPhotoMode == PhotoMode.MACRO)) activePixelLensProfile.rearStandardLabel else getCurrentPhotoMpLabel()
-            val rawLabel = if (rawDngEnabled && currentSensorSupportsRaw) " • RAW+JPG" else ""
-            val hdrPlusLabel = when {
-                currentPhotoMode == PhotoMode.NIGHT && activeExtensionMode == ExtensionMode.NIGHT -> " • Night Sight"
-                currentPhotoMode == PhotoMode.NIGHT -> " • OIS+"
-                (activeExtensionMode == ExtensionMode.AUTO || activeExtensionMode == ExtensionMode.HDR) && currentPhotoMode == PhotoMode.STANDARD -> " • HDR+"
-                else -> ""
-            }
-            val portraitLabel = when {
-                currentPhotoMode == PhotoMode.PORTRAIT -> " • Sfocato ${portraitBlurLevel.apertureLabel}"
-                isRearUwMacroMode() -> " • UW"
-                else -> ""
-            }
-            val uhdrActiveNow = !rawDngEnabled && ultraHdrEnabled && supportsUltraHdr && (currentPhotoMode == PhotoMode.STANDARD || currentPhotoMode == PhotoMode.PORTRAIT) && (
-                (currentPhotoMode == PhotoMode.STANDARD && shouldUseHighResPhotoCapture() && (supportsMaxResUltraHdr || activePhotoUsingUltraHdr || Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE)) ||
-                ((currentPhotoMode == PhotoMode.PORTRAIT || !shouldUseHighResPhotoCapture()) && (activePhotoUsingUltraHdr || Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE))
-            )
-            val uhdrLabel = if (uhdrActiveNow) " • Ultra HDR" else ""
-            val shadowLabel = if (pixelShadowBoostEnabled && !rawDngEnabled && currentPhotoMode != PhotoMode.LONG_EXPOSURE) " • Ombre+" else ""
-            "GcamPro • ${currentPhotoMode.label}$portraitLabel • $resLabel$hdrPlusLabel$uhdrLabel$shadowLabel$rawLabel$sensorTag$oisTag"
         }
     }
 
@@ -17559,7 +10244,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         binding.ivVideoThumbBadge.visibility = View.GONE
         binding.tvGalleryPlaceholder.visibility = View.VISIBLE
         setQuickShareDockVisible(false)
-        updateQuickShareButtonState()
+        refreshScreen()
         val curStatus = binding.tvStatus.text?.toString().orEmpty()
         if (curStatus.contains("condividere", ignoreCase = true) ||
             curStatus.contains("salvat", ignoreCase = true)
@@ -17580,7 +10265,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     lastSavedUri = nextUri
                     lastSavedMimeType = nextMime
                     setQuickShareDockVisible(false)
-                    updateQuickShareButtonState()
+                    refreshScreen()
                     if (nextMime.startsWith("video/")) {
                         loadVideoThumbnail(nextUri)
                     } else {
@@ -17599,9 +10284,4 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
-    private fun showStatus(msg: String) {
-        runOnUiThread {
-            binding.tvStatus.text = msg
-        }
-    }
 }
