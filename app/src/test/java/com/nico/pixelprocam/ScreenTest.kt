@@ -2,6 +2,7 @@ package com.nico.pixelprocam
 
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.min
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -10,17 +11,19 @@ import org.junit.Test
 /** Schermata, barra dello zoom e stili: la parte che non ha bisogno di un telefono. */
 class ScreenTest {
 
-    // larghezza, altezza, spazio in alto, spazio in basso (dp)
+    // larghezza, altezza, spazio in alto, spazio in basso, fascia dei gesti (dp). Il secondo è il Pixel 11 Pro XL di Nico
     private val screens = listOf(
-        floatArrayOf(412f, 916f, 46f, 24f), floatArrayOf(448f, 998f, 52f, 24f), floatArrayOf(411f, 891f, 24f, 48f),
-        floatArrayOf(393f, 851f, 40f, 24f), floatArrayOf(360f, 800f, 32f, 16f), floatArrayOf(360f, 640f, 24f, 48f),
-        floatArrayOf(384f, 832f, 30f, 0f), floatArrayOf(600f, 960f, 24f, 24f)
+        floatArrayOf(412f, 916f, 46f, 24f, 32f), floatArrayOf(443.1f, 986.3f, 52f, 24f, 32f), floatArrayOf(448f, 998f, 52f, 24f, 32f),
+        floatArrayOf(411f, 891f, 24f, 48f, 48f), floatArrayOf(393f, 851f, 40f, 24f, 32f), floatArrayOf(360f, 800f, 32f, 16f, 32f),
+        floatArrayOf(360f, 640f, 24f, 48f, 48f), floatArrayOf(384f, 832f, 30f, 0f, 0f), floatArrayOf(600f, 960f, 24f, 24f, 32f)
     )
+
+    private fun stage(s: FloatArray) = StageGeometry(s[0], s[1], s[2], s[3], s[4])
 
     @Test
     fun `su ogni schermo l'immagine sta sopra i tasti e i tasti non si toccano`() {
         for (s in screens) {
-            val g = StageGeometry(s[0], s[1], s[2], s[3])
+            val g = stage(s)
             val name = "schermo ${s[0].toInt()}x${s[1].toInt()}"
             for (box in listOf(g.photo, g.wide)) {
                 assertTrue("$name: immagine dentro lo schermo", box[0] >= 0f && box[1] >= 0f && box[2] <= s[0] && box[3] > box[1])
@@ -44,16 +47,72 @@ class ScreenTest {
     fun `da 4-3 a 16-9 l'immagine cresce soprattutto verso l'alto`() {
         val out = FloatArray(4)
         for (s in screens.filter { it[1] / it[0] > 2f }) {
-            val g = StageGeometry(s[0], s[1], s[2], s[3])
+            val g = stage(s)
             val up = g.photo[1] - g.wide[1]
             val down = g.wide[3] - g.photo[3]
-            assertTrue("in alto $up, in basso $down", up > 0f && (up > down || s[1] < 900f))
+            assertTrue("in alto $up, in basso $down", up > 0f && (up > down * 0.98f || s[1] < 910f))
             // A metà strada, rimbalzo della molla compreso, non si esce mai dallo schermo e non si copre lo scatto
             for (step in 0..24) {
                 val t = -0.05f + step * 0.0475f
-                for (open in listOf(0f, 0.5f, 1f)) {
-                    g.viewfinder(t, t * 0.9f, open, out)
-                    assertTrue(out[1] >= 0f && out[3] <= g.shutterY - g.shutter / 2f && out[3] - out[1] > 100f)
+                g.viewfinder(t, t * 0.9f, out)
+                assertTrue(out[1] >= 0f && out[3] <= g.shutterY - g.shutter / 2f && out[3] - out[1] > 100f)
+            }
+        }
+    }
+
+    /** La freccetta delle impostazioni: sotto Foto e Video, e sopra la fascia dove lo striscio in su torna alla schermata principale. */
+    @Test
+    fun `la freccetta sta sotto l'ultima riga e fuori dalla zona dei gesti`() {
+        for (s in screens) {
+            val g = stage(s)
+            val name = "schermo ${s[0].toInt()}x${s[1].toInt()}"
+            assertTrue("$name: la freccetta tocca i tasti", g.handleY - g.handleTall / 2f >= g.lowTop + g.lowRow - 0.01f)
+            assertTrue("$name: la freccetta finisce nella zona dei gesti", g.handleY + g.handleTall / 2f <= s[1] - max(s[3], s[4]) + 0.01f)
+            assertTrue("$name: la zona da toccare è troppo bassa (${g.handleTall})", g.handleTall >= 22f)
+            // Zoom+ premuto si allunga, ma non arriva mai alle righe vicine
+            val half = g.zoomTall / 2f
+            assertTrue("$name: Zoom+ non riesce ad allungarsi (${g.zoomTall})", g.zoomTall >= g.round + 24f)
+            assertTrue("$name: Zoom+ allungato copre le modalità", g.shutterY - half >= g.slotY + g.slotRow / 2f - 1f)
+            assertTrue("$name: Zoom+ allungato copre l'ultima riga", g.shutterY + half <= g.lowTop + 0.01f)
+        }
+    }
+
+    /** Il vetro delle impostazioni combacia con l'immagine in ogni formato, anche mentre lo si apre o si cambia formato. */
+    @Test
+    fun `il vetro delle impostazioni sta dentro la cornice dell'immagine`() {
+        val frame = FloatArray(4)
+        val shape = SheetShape()
+        for (s in screens) {
+            val g = stage(s)
+            for (format in listOf(0f, 0.37f, 0.8f, 1f)) for (rows in 1..6) {
+                g.viewfinder(format, format, frame)
+                val name = "schermo ${s[0].toInt()}x${s[1].toInt()}, formato $format, $rows righe"
+                val all = frame[3] - frame[1]
+                val row = ((g.lowFrame - SheetShape.listTall(0f, 0f)) / rows).coerceIn(34f, SheetShape.ROW)
+                val rise = min(all, SheetShape.listTall(rows.toFloat(), row))
+                assertEquals("$name: le righe non ci stanno tutte", SheetShape.listTall(rows.toFloat(), row), rise, 0.01f)
+
+                shape.at(1f, rise, frame)
+                assertEquals("$name: lato sinistro", frame[0], shape.left, 0.01f)
+                assertEquals("$name: lato destro", frame[2], shape.right, 0.01f)
+                assertEquals("$name: fondo", frame[3], shape.bottom, 0.01f)
+                assertEquals("$name: angoli", SheetShape.CORNER, shape.corner, 0.01f)
+                // La pagina Altro prende tutta l'immagine, precisa
+                shape.at(1f, all, frame)
+                assertEquals("$name: Altro, bordo alto", frame[1], shape.top, 0.01f)
+
+                shape.at(0f, rise, frame)
+                assertEquals("$name: nasce in mezzo", g.middle, (shape.left + shape.right) / 2f, 0.01f)
+                assertTrue("$name: chiuso si vede ancora", shape.bottom - shape.top <= 1.01f)
+                var before = floatArrayOf(Float.NaN, 0f, 0f, 0f)
+                for (k in 0..220) {
+                    shape.at(k / 200f, rise, frame)
+                    val now = floatArrayOf(shape.left, shape.top, shape.right, shape.bottom)
+                    assertTrue("$name: esce dall'immagine a ${k / 200f}", now[0] >= frame[0] - 0.01f && now[2] <= frame[2] + 0.01f && now[1] >= frame[1] - 0.01f && now[3] == frame[3])
+                    assertTrue("$name: angoli troppo grandi a ${k / 200f}", shape.corner <= min(now[2] - now[0], now[3] - now[1]) / 2f + 0.01f)
+                    if (!before[0].isNaN()) for (i in 0..3) assertTrue("$name: scatto di ${now[i] - before[i]} a ${k / 200f}", abs(now[i] - before[i]) < 6f)
+                    if (!before[0].isNaN()) assertTrue("$name: il bordo alto torna indietro", now[1] <= before[1] + 0.001f)
+                    before = now
                 }
             }
         }

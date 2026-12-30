@@ -36,7 +36,7 @@ SPOKEN = {
     "btnModeMacro": "Modalità Macro", "btnVideoNight": "Modalità Notturno", "btnVideoStd": "Modalità Video",
     "btnLens07x": "Zoom 0,7×", "btnLens05x": "Zoom 0,5×", "btnLens1x": "Zoom 1×", "btnLens14x": "Zoom 1,4×", "btnLens2x": "Zoom 2×",
     "btnLens5x": "Zoom 5×", "btnLens10x": "Zoom 10×",
-    "btnCloseSettings": "Fatto", "btnMore": "Altro", "btnManual": "Manuale",
+    "btnCloseSettings": "Chiudi le impostazioni", "btnMore": "Altro", "btnManual": "Manuale",
     "btnRatio43": "Formato: 4:3", "btnRatio169": "Formato: 16:9",
     "btnSettingsTimer0": "Timer: No", "btnSettingsTimer3": "Timer: 3",
     "btnSettingsFlashOn": "Flash: Sì", "btnSettingsFlashOff": "Flash: No",
@@ -525,9 +525,9 @@ def max_jpeg(p, facing="back"):
 
 
 def open_settings(p):
-    if not p.find("settingsSheet"):
+    if not (p.find("settingsList") or p.find("morePage")):
         p.tap("btnCameraSettings", settle=1.2)
-    p.wait_id("settingsSheet")
+    p.wait_id("settingsList")
 
 
 def close_settings(p):
@@ -548,7 +548,7 @@ def setting(p, rid, close=True, must=True):
     root = p.wait_id("rootLayout")
     for step in (0, 1, 1, -1, -1, -1):
         if step:
-            box = p.find("morePage") or p.find("settingsSheet")
+            box = p.find("morePage") or p.find("settingsList")
             a, b = box.t + box.h * 0.7, box.t + box.h * 0.35
             p.swipe(root.w * 0.3, a if step > 0 else b, root.w * 0.3, b if step > 0 else a, 400)
             time.sleep(0.7)
@@ -1553,22 +1553,28 @@ def t_video_front(p):
     return out
 
 
-@test("Video rapido tenendo premuto lo scatto", "video")
+def held_shot(p, ms=2500):
+    """Scatto tenuto premuto: dalla 6.19 non parte più il video, e la foto arriva quando si alza il dito."""
+    videos, photos = p.media("video"), p.media()
+    n = p.wait_id("btnShutter")
+    p.swipe(n.cx, n.cy, n.cx + 1, n.cy, ms)
+    got = p.wait_new(photos, "images", 1, 25)
+    if not got:
+        raise Fail("tenendo premuto lo scatto, alzato il dito la foto non arriva")
+    if set(p.media("video")) - set(videos):
+        raise Fail("tenendo premuto lo scatto è partito un video")
+    return got[0]
+
+
+@test("Scatto tenuto premuto: nessun video, la foto quando si alza il dito", "video")
 def t_quick(p):
     p.fresh(clear=True)
-    before = p.media("video")
-    n = p.wait_id("btnShutter")
-    p.swipe(n.cx, n.cy, n.cx + 1, n.cy, 4500)
-    got = p.wait_new(before, "video", sec=25)
-    if not got:
-        raise Fail("il video rapido non è stato salvato")
-    path, v = read_video(p, got[0])
-    video_frame_ok(p, path)
+    i = good_photo(p, held_shot(p, 4500))
     time.sleep(1.5)
     p.vf = None
-    p.check_live("dopo il video rapido", 12)
+    p.check_live("dopo lo scatto tenuto premuto", 12)
     good_photo(p, p.shoot()[0])
-    return vfmt(v)
+    return fmt(i)
 
 
 @test("Uscita dall'app durante un video", "ciclo")
@@ -1597,35 +1603,32 @@ def t_video_home(p):
     return f"video interrotto salvato {where}: " + vfmt(v)
 
 
-@test("Uscita dall'app durante un video rapido", "video")
+@test("Uscita dall'app col dito sullo scatto", "video")
 def t_quick_home(p):
-    """Il video rapido usa una sessione senza scatto: uscendo a metà, al rientro si deve poter fotografare."""
+    """Uscendo mentre lo scatto è premuto, al rientro si deve poter fotografare."""
     p.fresh(clear=True)
     n = p.wait_id("btnShutter")
     hold = subprocess.Popen(["adb", "shell", f"input swipe {n.cx} {n.cy} {n.cx + 1} {n.cy} 7000"])
-    time.sleep(4.5)
+    time.sleep(3)
     p.sh("input keyevent HOME")
     hold.wait(20)
     time.sleep(3)
     p.start(3)
     p.vf = None
-    p.check_live("rientro dopo il video rapido", 12)
+    p.check_live("rientro col dito sullo scatto", 12)
     i = good_photo(p, p.shoot(sec=25)[0])
     return "al rientro lo scatto funziona: " + fmt(i)
 
 
-@test("Autoscatto, poi di nuovo foto e video rapido", "foto")
+@test("Autoscatto, poi di nuovo foto, anche tenendo premuto", "foto")
 def t_timer(p):
     p.fresh(clear=True)
     setting(p, "btnSettingsTimer3")
     i = good_photo(p, p.shoot(sec=30)[0])
     setting(p, "btnSettingsTimer0")
     good_photo(p, p.shoot()[0])
-    before = p.media("video")
-    n = p.wait_id("btnShutter")
-    p.swipe(n.cx, n.cy, n.cx + 1, n.cy, 3500)
-    if not p.wait_new(before, "video", sec=15):
-        raise Fail("dopo un autoscatto il video rapido non parte più")
+    time.sleep(1)
+    good_photo(p, held_shot(p, 3500))
     return fmt(i)
 
 
@@ -1897,7 +1900,7 @@ def t_toggles(p):
 @test("Gesto Indietro: chiude i pannelli, non l'app", "opzioni")
 def t_back(p):
     p.fresh()
-    for opener, panel in (("btnCameraSettings", "settingsSheet"), ("btnStylesToggle", "styleScroll")):
+    for opener, panel in (("btnCameraSettings", "settingsList"), ("btnStylesToggle", "styleScroll")):
         p.tap(opener, settle=1.3)
         p.wait_id(panel, 4)
         p.sh("input keyevent BACK")

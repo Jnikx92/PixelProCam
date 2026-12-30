@@ -138,7 +138,6 @@ object Glyphs {
     val lockShut by lazy { Glyph("M8.2 10.5h7.6a3 3 0 0 1 3 3v3.5a3 3 0 0 1 -3 3h-7.6a3 3 0 0 1 -3 -3v-3.5a3 3 0 0 1 3 -3z", "M8 10.5V8a4 4 0 0 1 8 0v2.5", 2.2f) }
     val steady by lazy { Glyph(null, "M4 8.5c-1.2 1.2 -1.2 2.3 0 3.5s1.2 2.3 0 3.5M20 8.5c1.2 1.2 1.2 2.3 0 3.5s-1.2 2.3 0 3.5M10.5 5.5h3a2.5 2.5 0 0 1 2.5 2.5v8a2.5 2.5 0 0 1 -2.5 2.5h-3a2.5 2.5 0 0 1 -2.5 -2.5v-8a2.5 2.5 0 0 1 2.5 -2.5z") }
     val more by lazy { Glyph(dot(5.5f, 12f, 2f) + dot(12f, 12f, 2f) + dot(18.5f, 12f, 2f), null) }
-    val sun by lazy { Glyph(null, dot(12f, 12f, 3.6f) + "M12 3.5v1.5M12 19v1.5M3.5 12H5M19 12h1.5M6 6l1 1M17 17l1 1M6 18l1 -1M17 7l1 -1", 2.2f) }
     val play by lazy { Glyph("M8.5 6.2a1 1 0 0 1 1.5 -0.9l8.4 5.1a1.9 1.9 0 0 1 0 3.2l-8.4 5.1a1 1 0 0 1 -1.5 -0.9z", null) }
 
     // Controlli manuali
@@ -161,13 +160,20 @@ object Glyphs {
 }
 
 /** Un valore attaccato a una molla: quello che dà ai movimenti di Material 3 Expressive il loro piccolo rimbalzo. */
-class Spring(var value: Float, private val stiffness: Float, private val damping: Float, private val close: Float = 0.0015f) {
+class Spring(var value: Float, private var stiffness: Float, private var damping: Float, private val close: Float = 0.0015f) {
     var target = value
     var speed = 0f
 
     val still: Boolean get() = value == target && speed == 0f
 
     fun jump(to: Float) { target = to; value = to; speed = 0f }
+
+    /** Verso [to] con un'altra molla: chi si apre rimbalza un filo, chi si chiude no. */
+    fun aim(to: Float, stiffness: Float, damping: Float) {
+        this.stiffness = stiffness
+        this.damping = damping
+        target = to
+    }
 
     /** Un passo di [dt] secondi. Vero se si è mosso. */
     fun step(dt: Float): Boolean {

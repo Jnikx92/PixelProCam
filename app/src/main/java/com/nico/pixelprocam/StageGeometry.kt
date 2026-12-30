@@ -14,11 +14,15 @@ class StageGeometry(
     /** Spazio occupato in alto da ora, batteria e foro della fotocamera. */
     private val topInset: Float,
     /** Spazio occupato in basso dalla barra di navigazione. */
-    bottomInset: Float
+    bottomInset: Float,
+    /** Da qui in giù il dito che striscia in su è del telefono: torna alla schermata principale. */
+    gestureInset: Float = 0f
 ) {
     /** Sugli schermi bassi le distanze tra le righe si stringono, i tasti no. */
     private val tight = (height / 916f).coerceIn(0.76f, 1f)
-    private val floor = height - max(bottomInset + 14f * tight, 38f * tight)
+
+    /** Sotto l'ultima riga di tasti resta il posto per la freccetta delle impostazioni, fuori dalla zona dei gesti. */
+    private val floor = height - max(max(bottomInset, gestureInset) + 30f * tight, 38f * tight)
 
     val margin = 8f
     val middle = width / 2f
@@ -26,6 +30,10 @@ class StageGeometry(
     /** Riga in fondo: Stili, Foto e Video, Impostazioni. */
     val lowRow = 52f
     val lowTop = floor - lowRow
+
+    /** Centro della freccetta che apre le impostazioni, sotto Foto e Video, e quanto è alta la zona da toccare. */
+    val handleY = floor + 15f * tight
+    val handleTall = 30f * tight
 
     /** Riga dello scatto. */
     val shutter = 88f
@@ -42,6 +50,9 @@ class StageGeometry(
     val slotY = shutterY - 88f * tight
 
     private val bottom43 = slotY - 20f - 24f * tight
+
+    /** Quanto si allunga Zoom+ mentre lo si tiene premuto: fin dove cominciano le righe vicine. */
+    val zoomTall = min(92f, 2f * (58f * tight - 3f))
     private val bottom169 = shutterY - shutter / 2f - 12f * tight
 
     /** Bordi del mirino: sinistro, alto, destro, basso. */
@@ -67,27 +78,19 @@ class StageGeometry(
         }
     }
 
-    /** Aprendo le impostazioni il mirino si alza e il pannello prende il posto dei tasti. */
-    val sheetTop = photo[3] - 52f * tight
-    private val photoLifted = floatArrayOf(photo[0], max(min(photo[1], max(topInset, margin)), photo[1] - 56f * tight), photo[2], photo[3] - 56f * tight)
-    private val wideLifted = floatArrayOf(wide[0], wide[1], wide[2], photo[3] - 56f * tight)
+    /** Quanto è alta l'immagine nel formato in cui è più bassa: le righe delle impostazioni devono starci tutte. */
+    val lowFrame = min(photo[3] - photo[1], wide[3] - wide[1])
 
     /** Barra dello zoom: sempre alla stessa altezza rispetto ai tasti, così cambiando formato non si muove. */
     val bar = 48f
     val barTop = photo[3] - 58f
-    val barLift = 56f * tight
 
     /**
      * Il mirino a metà di un cambiamento. [tall] va da 0 (4:3) a 1 (16:9) per il bordo alto, [low] lo stesso per quello
-     * basso, [open] da 0 a 1 con le impostazioni aperte. Passano un po' 0 e 1: è il rimbalzo della molla.
+     * basso. Passano un po' 0 e 1: è il rimbalzo della molla.
      */
-    fun viewfinder(tall: Float, low: Float, open: Float, out: FloatArray) {
-        for (i in 0..3) {
-            val f = if (i == 3) low else tall
-            val at = photo[i] + (wide[i] - photo[i]) * f
-            val up = photoLifted[i] + (wideLifted[i] - photoLifted[i]) * f
-            out[i] = at + (up - at) * open
-        }
+    fun viewfinder(tall: Float, low: Float, out: FloatArray) {
+        for (i in 0..3) out[i] = photo[i] + (wide[i] - photo[i]) * (if (i == 3) low else tall)
         out[1] = max(0f, out[1])
         out[3] = min(max(out[3], out[1] + 120f), shutterY - shutter / 2f)
     }
@@ -99,5 +102,54 @@ class StageGeometry(
         val high = wide[1] + max(topInset - wide[1], 0f) + 12f
         val still = if (low >= topInset) low else photo[1] + 12f
         return still + (high - still) * tall
+    }
+}
+
+/**
+ * La forma del vetro delle impostazioni, in dp. Vive dentro la cornice dell'immagine: stessi lati, stesso fondo, stessi
+ * angoli, in 4:3, in 16:9 e mentre si passa dall'una all'altra; così non passa mai né sopra né sotto ai tasti. Un numero
+ * solo, "aperto", dice a che punto è: da 0 nasce stretto in mezzo al bordo basso, proprio sopra la freccetta, e sale.
+ */
+class SheetShape {
+    var left = 0f
+        private set
+    var top = 0f
+        private set
+    var right = 0f
+        private set
+    var bottom = 0f
+        private set
+    var corner = 0f
+        private set
+
+    /** [frame] sono i bordi dell'immagine in questo momento; [rise] quanto è alto il vetro quando è aperto del tutto. */
+    fun at(open: Float, rise: Float, frame: FloatArray) {
+        val o = max(0f, open)
+        val side = (frame[2] - frame[0]) * 0.38f * (1f - ease(o, 0f, 0.36f))
+        left = frame[0] + side
+        right = frame[2] - side
+        bottom = frame[3]
+        // Il rimbalzo della molla non lo fa mai uscire dalla cornice
+        top = max(frame[1], bottom - max(1f, rise * o))
+        corner = min(CORNER, min(right - left, bottom - top) / 2f)
+    }
+
+    private fun ease(value: Float, from: Float, to: Float): Float {
+        val x = ((value - from) / (to - from)).coerceIn(0f, 1f)
+        return x * x * (3f - 2f * x)
+    }
+
+    companion object {
+        /** Gli stessi angoli dell'immagine. */
+        const val CORNER = 40f
+
+        /** Dentro il vetro: riga, spazio in cima con la maniglia, tasti in fondo e il loro margine. */
+        const val ROW = 46f
+        const val HEAD = 20f
+        const val KEYS = 46f
+        const val EDGE = 9f
+
+        /** Altezza del vetro con [rows] righe alte [row]. Con la virgola mentre se ne aggiunge o se ne toglie una. */
+        fun listTall(rows: Float, row: Float): Float = HEAD + rows * row + 6f + KEYS + EDGE
     }
 }

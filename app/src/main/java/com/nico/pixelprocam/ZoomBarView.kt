@@ -356,16 +356,12 @@ class LevelSlider @JvmOverloads constructor(context: Context, attrs: AttributeSe
     }
 }
 
-/** Il cerchio del fuoco e, accanto, la luce: si trascina il dito in su o in giù per schiarire o scurire. */
+/** Il cerchio del fuoco. La luce la misura la fotocamera nel punto toccato: qui non c'è niente da regolare. */
 class FocusView @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null) : View(context, attrs) {
     private val density = resources.displayMetrics.density
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 2f * density; color = 0xFFFFFFFF.toInt() }
     private val shadow = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 5f * density; color = 0x26000000 }
     private val size = Spring(1f, 420f, 24f)
-    private val meter = RectF()
-    private val clip = android.graphics.Path()
-    private val glass = GlassPlate(this)
     private val motion = Motion { dt ->
         val m = size.step(dt)
         if (closing > 0f) { closing -= dt; if (closing <= 0f) { shown = false; animate().alpha(0f).setDuration(180L).start() } }
@@ -376,19 +372,12 @@ class FocusView @JvmOverloads constructor(context: Context, attrs: AttributeSet?
     private var fx = 0f
     private var fy = 0f
 
-    var colors = PhoneColors.first(context)
-    var backdrop: Backdrop?
-        get() = glass.backdrop
-        set(value) { glass.backdrop = value }
     var shown = false
         private set
     /** Fuoco e luce bloccati tenendo premuto: il cerchio resta. */
     var locked = false
         private set
-    /** Luce scelta, da -1 a 1. */
-    var light = 0f
-        set(value) { field = value; invalidate() }
-    /** Fin dove può arrivare il misuratore, in basso: sotto c'è la barra dello zoom. */
+    /** Fin dove può arrivare il cerchio, in basso: sotto c'è la barra dello zoom. */
     var floor = 0f
 
     fun aim(x: Float, y: Float, lock: Boolean) {
@@ -397,19 +386,12 @@ class FocusView @JvmOverloads constructor(context: Context, attrs: AttributeSet?
         fy = y.coerceIn(m, max(m, (if (floor > 0f) floor else height.toFloat()) - m))
         locked = lock
         shown = true
-        light = 0f
         animate().cancel()
         alpha = 1f
         closing = if (lock) 0f else 2.6f
         size.value = 1.5f
         size.target = if (lock) 0.88f else 1f
-        if (Motion.wanted) motion.start() else { size.jump(size.target); stayAwake() }
-    }
-
-    /** Si sta regolando la luce: il cerchio resta ancora un po'. */
-    fun stayAwake() {
-        if (!shown || locked) return
-        closing = 2.6f
+        if (!Motion.wanted) size.jump(size.target)
         motion.start()
     }
 
@@ -435,21 +417,5 @@ class FocusView @JvmOverloads constructor(context: Context, attrs: AttributeSet?
         if (locked) {
             Glyphs.lockShut.draw(canvas, fx, fy - r - 18f * density, 20f * density, 0xFFFFFFFF.toInt())
         }
-        val left = if (fx > width - 86f * density) fx - 82f * density else fx + 46f * density
-        val h = 120f * density
-        val most = (if (floor > 0f) floor else height.toFloat()) - h - 10f * density
-        val top = (fy - h / 2f).coerceIn(14f * density, max(14f * density, most))
-        meter.set(left, top, left + 36f * density, top + h)
-        val round = 18f * density
-        glass.draw(canvas, meter, round, density, colors.panel)
-        clip.rewind()
-        clip.addRoundRect(meter, round, round, android.graphics.Path.Direction.CW)
-        canvas.save()
-        canvas.clipPath(clip)
-        val full = h * (0.5f + 0.44f * light)
-        paint.color = colors.accent
-        canvas.drawRect(meter.left, meter.bottom - full, meter.right, meter.bottom, paint)
-        canvas.restore()
-        Glyphs.sun.draw(canvas, meter.centerX(), meter.bottom - 19f * density, 22f * density, if (light > -0.7f) colors.onAccent else 0xFFFFFFFF.toInt())
     }
 }

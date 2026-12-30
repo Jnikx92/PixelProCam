@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Parti del vetro delle impostazioni, che nasce dal codice: servono alle prove sul telefono emulato per trovarle -->
+<resources>
+    <item name="settingsList" type="id" />
+    <item name="morePage" type="id" />
+</resources>

@@ -21,7 +21,7 @@ from collaudo import Fail, Skip, asked_zoom, fmt, good_photo, read_video, run, t
 
 c.TESTS.clear()
 
-FIXED = ["btnGallery", "btnQuickShareToggle", "btnShutter", "btnOneHandZoom", "btnSwitchCamera", "btnStylesToggle", "btnCameraSettings"]
+FIXED = ["btnGallery", "btnQuickShareToggle", "btnShutter", "btnOneHandZoom", "btnSwitchCamera", "btnStylesToggle", "btnCameraSettings", "settingsHandle"]
 
 
 # ---------------------------------------------------------------------------------------------- attrezzi
@@ -84,12 +84,53 @@ def fresh(p, clear=False):
     p.check_live("avvio", 25)
 
 
+CLOSE = "Chiudi le impostazioni"
+
+
+def panel(p, nodes=None):
+    """Il vetro delle impostazioni, con le righe o con la pagina Altro."""
+    nodes = nodes if nodes is not None else p.dump()
+    return p.find("settingsList", nodes) or p.find("morePage", nodes)
+
+
+def fits(p, where, nodes=None):
+    """Il vetro delle impostazioni combacia con l'immagine: stessi lati e stesso fondo; con Altro anche lo stesso bordo alto."""
+    nodes = nodes or p.dump()
+    glass, box = panel(p, nodes), picture(p, nodes)
+    if not glass:
+        raise Fail(f"{where}: le impostazioni non sono aperte")
+    far = bool(p.find("morePage", nodes))
+    off = [abs(glass.l - box[0]), abs(glass.r - box[2]), abs(glass.b - box[3]), abs(glass.t - box[1]) if far else 0]
+    if max(off) > 6 or glass.t < box[1] - 6:
+        raise Fail(f"{where}: il vetro non combacia con l'immagine: {(glass.l, glass.t, glass.r, glass.b)} invece di {box}")
+    return glass
+
+
+def open_panel(p, settle=1.2):
+    """Apre le impostazioni dalla rotella e controlla dove si mette il vetro: dentro la cornice dell'immagine."""
+    if not panel(p):
+        p.tap("btnCameraSettings", settle=settle)
+    nodes = p.dump()
+    if not panel(p, nodes):
+        raise Fail("toccando la rotella le impostazioni non si aprono")
+    if not by_desc(p, CLOSE, nodes):
+        raise Fail("con le impostazioni aperte la rotella non dice che le chiude")
+    return fits(p, "impostazioni", nodes)
+
+
+def close_panel(p, settle=1.2):
+    if panel(p):
+        tap_desc(p, CLOSE, settle=settle)
+    if panel(p):
+        raise Fail("la rotella non chiude le impostazioni")
+
+
 def setting(p, text, done=True):
-    if not p.find("settingsSheet"):
+    if not panel(p):
         p.tap("btnCameraSettings", settle=1.0)
     tap_desc(p, text)
     if done:
-        tap_desc(p, "Fatto", settle=1.6)
+        close_panel(p, 1.4)
         p.vf = None
 
 
@@ -195,11 +236,17 @@ def t_open(p):
 @test("Impostazioni e 16:9: l'immagine cresce verso l'alto, i tasti stanno fermi", "schermata")
 def t_format(p):
     fresh(p)
-    p.tap("btnCameraSettings", settle=1.4)
+    open_panel(p, 1.4)
     pic(p, "impostazioni_foto")
+    if max(abs(a - b) for a, b in zip(picture(p), p.box43)) > 3:
+        raise Fail("aprendo le impostazioni l'immagine si sposta")
     tap_desc(p, "Formato: 16:9", settle=2.5)
     pic(p, "impostazioni_16_9")
-    tap_desc(p, "Fatto", settle=2.0)
+    fits(p, "passando a 16:9 a impostazioni aperte")
+    tap_desc(p, "Altro", settle=1.6)
+    pic(p, "impostazioni_16_9_altro")
+    fits(p, "Altro in 16:9")
+    close_panel(p, 1.6)
     p.vf = None
     p.check_live("16:9", 20)
     box = picture(p)
@@ -220,19 +267,118 @@ def t_format(p):
     return f"su {up}, giù {down} pixel; {fmt(i)}"
 
 
-@test("Stili: vetri che scorrono, niente scritte a scelta fatta, stile nella foto", "schermata")
+@test("Impostazioni: vetro dentro l'immagine, freccetta sotto Foto e Video, si chiudono solo a mano", "schermata")
+def t_sheet(p):
+    fresh(p)
+    l, t, r, b = picture(p)
+    x, d = (l + r) // 2, p.dens
+    nodes = p.dump()
+    hand, low, root = p.find("settingsHandle", nodes), p.find("primaryModeSwitch", nodes), p.find("rootLayout", nodes)
+    if not hand or hand.t < low.b - 2 or hand.b > root.b - int(24 * d):
+        raise Fail(f"la freccetta non sta tra Foto/Video (fino a {low.b}) e la barra dei gesti: {hand and (hand.t, hand.b)}, schermo {root.b}")
+    pic(p, "freccetta")
+    open_panel(p)
+    same_places(p, "impostazioni aperte", p.home)
+    if max(abs(m - n) for m, n in zip(picture(p), (l, t, r, b))) > 3:
+        raise Fail("aprendo le impostazioni l'immagine si sposta")
+    # Nessuno le chiude da solo
+    time.sleep(9)
+    if not panel(p):
+        raise Fail("le impostazioni si sono chiuse da sole")
+    # Tirato giù col dito, a metà strada e poi lasciato
+    glass = panel(p)
+    p.sh(f"input motionevent DOWN {l + int(60 * d)} {glass.t + int(40 * d)}; input motionevent MOVE {l + int(60 * d)} {glass.t + int(60 * d)}; "
+         f"input motionevent MOVE {l + int(60 * d)} {glass.t + int(110 * d)}")
+    time.sleep(0.5)
+    pic(p, "impostazioni_tirate_giu")
+    p.sh(f"input motionevent MOVE {l + int(60 * d)} {glass.t + int(190 * d)}; input motionevent UP {l + int(60 * d)} {glass.t + int(190 * d)}")
+    time.sleep(1.4)
+    if panel(p):
+        raise Fail("tirate giù col dito le impostazioni non si chiudono")
+    # Si tirano su dalla freccetta, da Foto e Video, dalle modalità e dall'immagine: il vetro sale quanto il dito
+    row = p.find("modeGroup")
+    for name, sx, sy in (("freccetta", hand.cx, hand.cy), ("foto_video", low.cx - int(30 * d), low.cy), ("modalita", row.cx - int(20 * d), row.cy), ("immagine", x, b - int(120 * d))):
+        p.sh(f"input motionevent DOWN {sx} {sy}; " + "; ".join(f"input motionevent MOVE {sx} {sy - int(k * 24 * d)}" for k in range(1, 6)))
+        time.sleep(0.5)
+        pic(p, "tirate_su_" + name)
+        p.sh(f"input motionevent MOVE {sx} {sy - int(210 * d)}; input motionevent UP {sx} {sy - int(210 * d)}")
+        time.sleep(1.4)
+        fits(p, "tirate su da " + name)
+        if not by_desc(p, "Modalità Foto").selected or not p.find("btnShutter"):
+            raise Fail(f"tirando su da {name} è cambiata anche la modalità")
+        # Un tocco sulla freccetta le chiude, e il successivo le riapre
+        p.tap_xy(hand.cx, hand.cy)
+        time.sleep(1.3)
+        if panel(p):
+            raise Fail("toccando la freccetta le impostazioni non si chiudono")
+    p.tap_xy(hand.cx, hand.cy)
+    time.sleep(1.3)
+    # La pagina Altro prende tutta l'immagine, precisa; Indietro torna alle righe
+    tap_desc(p, "Altro", settle=1.5)
+    pic(p, "impostazioni_altro")
+    fits(p, "Altro in 4:3")
+    p.sh("input keyevent BACK")
+    time.sleep(1.2)
+    if p.find("morePage") or not p.find("settingsList"):
+        raise Fail("Indietro da Altro non torna alle righe")
+    # Lo scatto le toglie e fa la foto
+    i = good_photo(p, p.shoot()[0])
+    time.sleep(1)
+    if panel(p):
+        raise Fail("scattando le impostazioni restano aperte")
+    # Un tocco sull'immagine mette a fuoco e le toglie
+    open_panel(p)
+    p.tap_xy(x, t + int(60 * d))
+    time.sleep(1.3)
+    pic(p, "impostazioni_tolte_dal_fuoco")
+    if panel(p):
+        raise Fail("toccando l'immagine le impostazioni restano aperte")
+    same_places(p, "impostazioni chiuse", p.home)
+    p.check_live("dopo le impostazioni", 20)
+    return f"dito giù, su da quattro posti, freccetta, Altro, scatto, fuoco; {fmt(i)}"
+
+
+@test("Stili: vetri che scorrono, freccette ai bordi, si applicano solo toccandoli, stile nella foto", "schermata")
 def t_styles(p):
     fresh(p)
-    p.tap("btnStylesToggle", settle=1.8)
+    p.tap("btnStylesToggle", settle=0.7)
     pic(p, "stili_aperti")
-    style(p, "Vaniglia")
-    pic(p, "stile_vaniglia")
+    time.sleep(5)
+    pic(p, "stili_fermi_nel_carosello")
+    if not p.find("styleTitles"):
+        raise Fail("lo stile si è applicato da solo")
     l, t, r, b = picture(p)
     y, d = (t + b) // 2, p.dens
+
+    def chosen():
+        return next((n.desc[6:] for n in p.dump() if n.desc.startswith("Stile ") and n.selected), None)
+
+    # Le freccette ai bordi del vetro: passano allo stile accanto, senza applicarlo
+    p.tap_xy(r - int(44 * d), y)
+    time.sleep(1.4)
+    if chosen() != "Naturale" or not p.find("styleTitles"):
+        raise Fail(f"toccando la freccetta a destra ci si aspetta Naturale nel carosello, è scelto {chosen()}")
+    pic(p, "stili_freccette")
+    p.tap_xy(l + int(44 * d), y)
+    time.sleep(1.4)
+    if chosen() != "Originale":
+        raise Fail(f"toccando la freccetta a sinistra non si torna a Originale: {chosen()}")
+    style(p, "Vaniglia")
+    time.sleep(1.5)
+    if not p.find("styleTitles"):
+        raise Fail("toccando un nome lo stile si applica da solo")
+    # Si applica toccando il vetro
+    p.tap_xy((l + r) // 2, y)
+    time.sleep(1.8)
+    pic(p, "stile_vaniglia")
+    if p.find("styleTitles"):
+        raise Fail("toccando il vetro lo stile non prende tutta l'immagine")
     p.sh(f"input motionevent DOWN {(l + r) // 2 + int(80 * d)} {y}; input motionevent MOVE {(l + r) // 2 + int(20 * d)} {y}; "
          f"input motionevent MOVE {(l + r) // 2 - int(60 * d)} {y}")
     time.sleep(0.5)
     pic(p, "vetro_a_meta")
+    if not p.find("styleTitles"):
+        raise Fail("riprendendo a scorrere il carosello non torna")
     p.sh(f"input motionevent MOVE {(l + r) // 2 - int(90 * d)} {y}; input motionevent UP {(l + r) // 2 - int(90 * d)} {y}")
     time.sleep(1.5)
     pic(p, "stile_dopo_il_dito")
@@ -240,7 +386,15 @@ def t_styles(p):
     if now and now != ["Stile Editorial"]:
         raise Fail(f"scorrendo il vetro da Vaniglia ci si aspetta Editorial, è scelto {now}")
     style(p, "Black Tie")
+    p.tap_xy((l + r) // 2, y)
+    time.sleep(1.8)
     pic(p, "stile_black_tie")
+    # A tutta immagine il tocco mette a fuoco, e accanto al cerchio non c'è niente da regolare
+    time.sleep(1.5)
+    p.tap_xy(l + (r - l) // 3, y)
+    time.sleep(0.4)
+    pic(p, "fuoco_senza_cursore")
+    time.sleep(3)
     p.tap("btnStylesToggle", settle=1.8)
     img = pic(p, "stili_chiusi_black_tie")
     seen = colours(img.crop((l + 40, t + 40, r - 40, b - int(90 * d))))
@@ -260,6 +414,7 @@ def t_styles(p):
 @test("Video: stile nel filmato, notturno, tasti fermi", "schermata")
 def t_video(p):
     fresh(p)
+    # Chiudendo dal secchiello resta lo stile che si ha davanti, anche senza averlo aperto a tutta immagine
     p.tap("btnStylesToggle", settle=1.5)
     style(p, "Black Tie")
     p.tap("btnStylesToggle", settle=1.2)
@@ -277,16 +432,13 @@ def t_video(p):
     time.sleep(1.5)
     pic(p, "video_notturno")
     # In Video il telefono emulato disegna 3 immagini al secondo: la cornice ci mette di più a fermarsi
-    p.tap("btnCameraSettings", settle=6)
+    open_panel(p, 6)
     pic(p, "impostazioni_video")
-    sheet, bar = p.find("settingsSheet"), p.find("zoomBar")
-    if bar and sheet and bar.cy > sheet.t:
-        raise Fail(f"in Video le impostazioni coprono la barra dello zoom: barra a {bar.cy}, pannello da {sheet.t}")
-    tap_desc(p, "Fatto")
+    close_panel(p, 4)
     return f"filmato {grey:.1f} (0 = grigio), {vfmt(v)}"
 
 
-@test("Davanti: Foto e Ritratto, 1x e 1,4x nei video, flash con lo schermo", "schermata")
+@test("Davanti: Notturna, Ritratto e Foto, 1x e 1,4x nei video, flash con lo schermo", "schermata")
 def t_front(p):
     p.front_lamp = False
     fresh(p)
@@ -300,20 +452,24 @@ def t_front(p):
         if not by_desc(p, z, nodes):
             raise Fail(f"davanti in Foto manca «{z}»")
     out = []
-    # Notturna e Macro servono solo dietro (richiesta del 30/12)
-    for name in ("Notturna", "Macro"):
-        if by_desc(p, f"Modalità {name}", nodes):
-            raise Fail(f"davanti in Foto c'è ancora {name}")
-    for name in ("Ritratto", "Foto"):
+    # La Macro serve solo dietro (richiesta del 30/12)
+    if by_desc(p, "Modalità Macro", nodes):
+        raise Fail("davanti in Foto c'è ancora la Macro")
+    for name in ("Notturna", "Ritratto", "Foto"):
         mode(p, name)
         pic(p, f"davanti_{name.lower()}")
         if name != "Foto":
             out.append(f"{name}: {fmt(good_photo(p, p.shoot(sec=45)[0]))}")
-    p.tap("btnCameraSettings", settle=1.2)
+    open_panel(p)
     pic(p, "davanti_impostazioni")
+    tap_desc(p, "Altro", settle=1.5)
+    pic(p, "davanti_altro")
+    fits(p, "Altro davanti")
+    p.sh("input keyevent BACK")
+    time.sleep(1.2)
     if by_desc(p, "Flash: Sì") and not by_desc(p, "Flash: Torcia"):
         tap_desc(p, "Flash: Sì")
-        tap_desc(p, "Fatto", settle=1.5)
+        close_panel(p, 1.5)
         before = p.media()
         n = p.wait_id("btnShutter")
         p.tap_xy(n.cx, n.cy)
@@ -332,7 +488,7 @@ def t_front(p):
         out.append(f"flash a schermo {light:.0f}, poi {after:.0f}")
         setting(p, "Flash: No")
     else:
-        tap_desc(p, "Fatto")
+        close_panel(p)
         out.append("flash: questa fotocamera ha la sua lampada")
     go(p, "Video")
     nodes = p.dump()
@@ -395,61 +551,57 @@ def t_modes(p):
     pic(p, "zoom_col_dito")
     p.sh(f"input motionevent UP {(a.cx + b.cx) // 2 - 10} {bar.cy}")
     time.sleep(1)
-    # Zoom+: un tocco va al numero dopo, trascinando si ingrandisce
+    # Zoom+: un tocco va al numero dopo; premuto e trascinato ingrandisce, ma solo in su e in giù
     n = p.wait_id("btnOneHandZoom")
     p.tap_xy(n.cx, n.cy)
     time.sleep(1.4)
     d = p.dens
-    p.sh(f"input motionevent DOWN {n.cx} {n.cy}; input motionevent MOVE {n.cx} {n.cy - int(20 * d)}; input motionevent MOVE {n.cx} {n.cy - int(60 * d)}")
+    still = asked_zoom(p)
+    p.sh(f"input motionevent DOWN {n.cx} {n.cy}; " + "; ".join(f"input motionevent MOVE {n.cx - int(k * 16 * d)} {n.cy}" for k in range(1, 6)) + f"; input motionevent UP {n.cx - int(80 * d)} {n.cy}")
+    time.sleep(1.4)
+    side = asked_zoom(p)
+    if still and side and abs(still - side) > 0.02:
+        raise Fail(f"Zoom+ trascinato di lato cambia lo zoom: da {still} a {side}")
+    p.sh(f"input motionevent DOWN {n.cx} {n.cy}; " + "; ".join(f"input motionevent MOVE {n.cx} {n.cy - int(k * 15 * d)}" for k in range(1, 5)))
     time.sleep(0.4)
     pic(p, "zoom_piu")
     p.sh(f"input motionevent UP {n.cx} {n.cy - int(60 * d)}")
     time.sleep(1)
+    up = asked_zoom(p)
+    if still and up and up < still * 1.1:
+        raise Fail(f"Zoom+ trascinato in su non ingrandisce: da {still} a {up}")
     p.check_live("dopo lo zoom", 15, flat=True)
     return "; ".join(out) + "; zoom " + ", ".join(asked)
 
 
-@test("Video tenendo premuto lo scatto: zoom in su, lucchetto a sinistra", "schermata")
+@test("Scatto tenuto premuto: niente video, né zoom; la foto quando si alza il dito", "schermata")
 def t_hold(p):
     fresh(p)
-    before = p.media("video")
+    videos, photos = p.media("video"), p.media()
     n = p.wait_id("btnShutter")
     x, y, d = n.cx, n.cy, p.dens
+    before = asked_zoom(p)
     p.sh(f"input motionevent DOWN {x} {y}")
-    if not wait_recorded(p, 0, time.time() + 25):
-        p.sh(f"input motionevent UP {x} {y}")
-        raise Fail("tenendo premuto il video non parte")
-    pic(p, "rapido_tenuto")
-    start = asked_zoom(p)
-    p.sh("; ".join(f"input motionevent MOVE {x} {y - int(k * 24 * d)}" for k in range(1, 5)))
-    time.sleep(0.8)
-    pic(p, "rapido_zoom")
-    zoomed = asked_zoom(p)
-    p.sh("; ".join(f"input motionevent MOVE {x} {y - int(k * 24 * d)}" for k in (3, 2, 1, 0)))
-    p.sh("; ".join(f"input motionevent MOVE {x - int(k * 13 * d)} {y}" for k in range(1, 6)) + f"; input motionevent UP {x - int(65 * d)} {y}")
-    time.sleep(0.2)
-    pic(p, "rapido_lucchetto")
     time.sleep(2.5)
-    if not p.find("tvRecTimer"):
-        raise Fail("con il lucchetto la registrazione si ferma alzando il dito")
-    pic(p, "rapido_senza_mani")
-    p.tap_xy(x, y)
-    got = p.wait_new(before, "video", sec=30)
+    pic(p, "scatto_tenuto")
+    p.sh("; ".join(f"input motionevent MOVE {x} {y - int(k * 20 * d)}" for k in range(1, 5)))
+    time.sleep(0.8)
+    zoomed = asked_zoom(p)
+    if p.find("tvRecTimer") or p.find("quickVideoLockPill"):
+        raise Fail("tenendo premuto lo scatto parte ancora il video")
+    if set(p.media()) - set(photos):
+        raise Fail("la foto è partita prima di alzare il dito")
+    p.sh(f"input motionevent UP {x} {y}")
+    got = p.wait_new(photos, "images", 1, 25)
     if not got:
-        raise Fail("il video rapido non è stato salvato")
-    path, v = read_video(p, got[0])
-    video_frame_ok(p, path)
-    time.sleep(3)
-    p.vf = None
-    p.check_live("dopo il video rapido", 20)
-    same_places(p, "dopo il video rapido", p.home)
-    good_photo(p, p.shoot()[0])
-    # E la forma semplice: si lascia il dito e il video finisce
-    before = p.media("video")
-    p.swipe(x, y, x + 1, y, 4500)
-    if not p.wait_new(before, "video", sec=30):
-        raise Fail("lasciando il dito il video non viene salvato")
-    return f"zoom {start} -> {zoomed}; {vfmt(v)}"
+        raise Fail("alzato il dito la foto non arriva")
+    if set(p.media("video")) - set(videos):
+        raise Fail("è stato salvato un video")
+    if before and zoomed and abs(before - zoomed) > 0.02:
+        raise Fail(f"con lo scatto premuto il dito muove lo zoom: da {before} a {zoomed}")
+    i = good_photo(p, got[0])
+    same_places(p, "dopo lo scatto tenuto premuto", p.home)
+    return fmt(i)
 
 
 @test("Controlli manuali, Altro, timer, volume, Indietro", "schermata")
@@ -479,10 +631,10 @@ def t_rest(p):
     tap_desc(p, "Griglia")
     p.sh("input keyevent BACK")
     time.sleep(1.2)
-    if p.find("morePage") or not p.find("settingsSheet"):
+    if p.find("morePage") or not p.find("settingsList"):
         raise Fail("Indietro da Altro non torna alle impostazioni")
     setting(p, "Timer: 3")
-    p.sh("input keyevent BACK") if p.find("settingsSheet") else None
+    p.sh("input keyevent BACK") if panel(p) else None
     pic(p, "griglia_timer")
     before = p.media()
     p.sh("input keyevent VOLUME_DOWN")

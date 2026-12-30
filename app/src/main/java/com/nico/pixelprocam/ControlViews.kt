@@ -38,7 +38,22 @@ class RoundButton @JvmOverloads constructor(context: Context, attrs: AttributeSe
     private val shape = Spring.quick()
     private val light = Spring(0f, 700f, 52f)
     private val spin = Spring(0f, 210f, 20f, 0.05f)
-    private val motion = Motion { dt -> val a = shape.step(dt); val b = light.step(dt); val c = spin.step(dt); invalidate(); a || b || c }
+    /** Il passaggio da un'icona all'altra. */
+    private val swap = Spring(1f, 260f, 26f)
+    private var past: Glyph? = null
+    private var pastSize = 0f
+    /** Quanto il tasto con le freccette si è allungato, e da che parte pendono: 1 in su, -1 in giù. */
+    private val stretch = Spring(0f, 420f, 26f)
+    private val lean = Spring(0f, 520f, 40f)
+    private val tip = Path()
+    private val tipLine = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
+    private val motion = Motion { dt ->
+        val a = shape.step(dt); val b = light.step(dt); val c = spin.step(dt); val d = swap.step(dt)
+        val e = stretch.step(dt); val f = lean.step(dt)
+        if (swap.still) past = null
+        invalidate()
+        a || b || c || d || e || f
+    }
 
     var colors = PhoneColors.first(context)
         set(value) { field = value; invalidate() }
@@ -54,6 +69,18 @@ class RoundButton @JvmOverloads constructor(context: Context, attrs: AttributeSe
     /** Fondo trasparente, per i tasti che stanno sopra l'immagine. */
     var clear = false
         set(value) { field = value; invalidate() }
+    /** Dentro il vetro delle impostazioni: il fondo è solo un velo più chiaro. */
+    var onGlass = false
+        set(value) { field = value; invalidate() }
+    /**
+     * Una freccetta sopra e una sotto: dicono che il tasto si può tenere premuto e scorrere. Premuto si allunga fino a
+     * prenderle dentro, e si accende quella dalla parte del dito.
+     */
+    var arrows = false
+        set(value) { field = value; invalidate() }
+    /** Da che parte va il dito: 1 in su, -1 in giù, 0 ancora fermo. */
+    var heading = 0
+        set(value) { if (field != value) { field = value; lean.target = value.toFloat(); run() } }
     /** Di quanto è girato il telefono: le icone restano dritte per chi guarda. */
     var turn = 0f
         set(value) { if (field != value) { field = value; invalidate() } }
@@ -77,6 +104,18 @@ class RoundButton @JvmOverloads constructor(context: Context, attrs: AttributeSe
     /** Mezzo giro in più dell'icona: il cambio di fotocamera. */
     fun spinBy(degrees: Float) { spin.target += degrees; run() }
 
+    /** Un'altra icona al posto di questa: girando, la prima se ne va mentre arriva la seconda. */
+    fun morphTo(next: Glyph, size: Float) {
+        if (glyph === next) return
+        past = glyph
+        pastSize = glyphSize
+        glyph = next
+        glyphSize = size
+        swap.jump(0f)
+        swap.target = 1f
+        run()
+    }
+
     override fun getAccessibilityClassName(): CharSequence = Button::class.java.name
 
     override fun drawableStateChanged() {
@@ -89,39 +128,56 @@ class RoundButton @JvmOverloads constructor(context: Context, attrs: AttributeSe
         if (!ready) return
         shape.target = if (on || isPressed) 1f else 0f
         light.target = if (on) 1f else 0f
+        stretch.target = if (arrows) shape.target else 0f
         run()
     }
 
     private fun run() {
         if (isAttachedToWindow && Motion.wanted) motion.start()
-        else { shape.jump(shape.target); light.jump(light.target); spin.jump(spin.target); invalidate() }
+        else rest()
+    }
+
+    private fun rest() {
+        shape.jump(shape.target); light.jump(light.target); spin.jump(spin.target); swap.jump(1f)
+        stretch.jump(stretch.target); lean.jump(lean.target)
+        past = null
+        invalidate()
     }
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         motion.stop()
-        shape.jump(shape.target); light.jump(light.target); spin.jump(spin.target)
+        rest()
     }
 
     override fun onDraw(canvas: Canvas) {
         val w = width.toFloat()
         val h = height.toFloat()
         val lit = light.value.coerceIn(0f, 1f)
-        box.set(0f, 0f, w, h)
-        val round = min(w, h) / 2f
-        val soft = round * 0.63f
+        // Con le freccette la vista è più alta del tasto: a riposo è tondo, premuto diventa una capsula
+        val tall = if (arrows) w + (h - 8f * density - w) * stretch.value else h
+        box.set(0f, (h - tall) / 2f, w, (h + tall) / 2f)
+        val round = min(w, tall) / 2f
+        val soft = if (arrows) round else round * 0.63f
         val r = max(0f, round + (soft - round) * shape.value)
         path.rewind()
         path.addRoundRect(box, r, r, Path.Direction.CW)
-        paint.color = ColorUtils.blendARGB(if (clear) colors.veil else colors.key, colors.accent, lit)
+        paint.color = ColorUtils.blendARGB(if (onGlass) GLASS_KEY else if (clear) colors.veil else colors.key, colors.accent, lit)
         canvas.drawPath(path, paint)
         sheen.draw(canvas, path, box, density, on)
         // Di colpo a metà: sfumando, per un attimo l'icona avrebbe lo stesso grigio del fondo
         val ink = if (lit > 0.5f) colors.onAccent else colors.text
         val word = caption
+        val old = past
         canvas.save()
         if (turn != 0f) canvas.rotate(turn, w / 2f, h / 2f)
-        if (word == null) {
+        if (old != null) {
+            val k = swap.value.coerceIn(0f, 1f)
+            val gone = 1f - min(1f, k * 2.2f)
+            val come = min(1f, k * 1.8f)
+            if (gone > 0f) old.draw(canvas, w / 2f, h / 2f, pastSize * density * (1f - 0.5f * k), fade(ink, gone), 130f * k)
+            glyph?.draw(canvas, w / 2f, h / 2f, glyphSize * density * (0.5f + 0.5f * swap.value), fade(ink, come), 90f * (swap.value - 1f))
+        } else if (word == null) {
             glyph?.draw(canvas, w / 2f, h / 2f, glyphSize * density, ink, spin.value)
         } else {
             glyph?.draw(canvas, w / 2f, h / 2f - 6.5f * density, glyphSize * density, ink)
@@ -129,12 +185,35 @@ class RoundButton @JvmOverloads constructor(context: Context, attrs: AttributeSe
             canvas.drawText(word, w / 2f, h / 2f + 15.5f * density, label)
         }
         canvas.restore()
+        if (arrows) {
+            drawTip(canvas, w / 2f, h / 2f, 1, lit)
+            drawTip(canvas, w / 2f, h / 2f, -1, lit)
+        }
         if (dot) {
             paint.color = colors.accent
             canvas.drawCircle(w * 0.80f, h * 0.20f, 4.5f * density, paint)
         }
     }
+
+    /** La freccetta sopra ([side] 1) o sotto (-1): fuori dal tondo a riposo, dentro la capsula quando è premuto. */
+    private fun drawTip(canvas: Canvas, x: Float, y: Float, side: Int, lit: Float) {
+        val mine = max(0f, lean.value * side)
+        val other = max(0f, -lean.value * side)
+        val far = 38.5f - 5f * stretch.value.coerceIn(0f, 1f) + 2f * mine
+        val size = (1f + 0.2f * mine) * density
+        val cy = y - far * side * density
+        tip.rewind()
+        tip.moveTo(x - 6.5f * size, cy + 2.4f * size * side)
+        tip.lineTo(x, cy - 2.4f * size * side)
+        tip.lineTo(x + 6.5f * size, cy + 2.4f * size * side)
+        tipLine.strokeWidth = 2.4f * density
+        tipLine.color = if (lit > 0.5f) fade(colors.onAccent, 0.55f + 0.45f * mine - 0.27f * other) else fade(colors.faint, 0.72f)
+        canvas.drawPath(tip, tipLine)
+    }
 }
+
+/** Il fondo dei tasti spenti dentro il vetro delle impostazioni: bianco, quasi trasparente. */
+private const val GLASS_KEY = 0x21FFFFFF
 
 /**
  * Gruppo di tasti collegati di Material 3 Expressive: quello scelto si stacca con la sua forma tonda, quello premuto si
@@ -176,8 +255,13 @@ class ConnectedGroup @JvmOverloads constructor(context: Context, attrs: Attribut
     private val sheens = ArrayList<Sheen>()
     private val label = Fonts.paint(15f * density, 600)
     private val glass = GlassPlate(this)
+    /** L'ultimo tasto si vede (1) o si è ritirato (0). */
+    private val tail = Spring(1f, 420f, 37f)
+    /** Il colpetto del tasto scelto, quando ciò che rappresenta si applica. */
+    private val pop = Spring(0f, 340f, 17f)
     private val motion = Motion { dt ->
-        var moving = false
+        var moving = tail.step(dt)
+        moving = pop.step(dt) || moving
         for (s in spots) { moving = s.press.step(dt) or s.pick.step(dt) or s.shape.step(dt) or moving }
         arrange()
         invalidate()
@@ -192,10 +276,14 @@ class ConnectedGroup @JvmOverloads constructor(context: Context, attrs: Attribut
     var pad = 17f
     var least = 0f
     var inner = 13f
+    /** Angolo in basso dei due tasti di fuori, in dp: serve quando la fila sta nell'angolo tondo di un vetro. */
+    var cradle = 0f
     var textSize = 15f
         set(value) { field = value; label.textSize = value * density; measureText() }
     /** Colore di fondo dei tasti spenti: quello dei tasti, o quello più chiaro dentro le righe dei pannelli. */
     var onPanel = false
+    /** Dentro il vetro delle impostazioni: tasti spenti trasparenti. */
+    var onGlass = false
     var turn = 0f
         set(value) { if (field != value) { field = value; invalidate() } }
     /** Con l'immagine dietro (16:9 e video) i tasti spenti diventano di vetro. */
@@ -220,6 +308,7 @@ class ConnectedGroup @JvmOverloads constructor(context: Context, attrs: Attribut
             return
         }
         items = list
+        tail.jump(tail.target)
         removeAllViews()
         spots.clear(); sheens.clear()
         list.forEachIndexed { i, item ->
@@ -234,8 +323,32 @@ class ConnectedGroup @JvmOverloads constructor(context: Context, attrs: Attribut
             s.pick.jump(if (i == pick) 1f else 0f); s.shape.jump(s.pick.value)
         }
         measureText()
+        syncTail()
         requestLayout()
         invalidate()
+    }
+
+    /**
+     * Mostra o ritira l'ultimo tasto. Gli altri restano gli stessi e si spostano soltanto: rifarli tutti, girando la
+     * fotocamera, farebbe comparire per un attimo acceso quello sbagliato.
+     */
+    fun showLast(shown: Boolean) {
+        val goal = if (shown) 1f else 0f
+        if (tail.target == goal) return
+        tail.target = goal
+        syncTail()
+        if (isAttachedToWindow && Motion.wanted) motion.start() else settle()
+    }
+
+    fun nudge() {
+        if (!Motion.wanted || !isAttachedToWindow) return
+        pop.speed = 3.4f
+        motion.start()
+    }
+
+    private fun syncTail() {
+        val last = spots.lastOrNull() ?: return
+        last.visibility = if (tail.target > 0.5f) VISIBLE else INVISIBLE
     }
 
     fun choose(index: Int) {
@@ -265,6 +378,8 @@ class ConnectedGroup @JvmOverloads constructor(context: Context, attrs: Attribut
     }
 
     private fun settle() {
+        tail.jump(tail.target)
+        pop.jump(0f)
         for (s in spots) { s.press.jump(s.press.target); s.pick.jump(s.pick.target); s.shape.jump(s.shape.target) }
         arrange()
         invalidate()
@@ -279,8 +394,12 @@ class ConnectedGroup @JvmOverloads constructor(context: Context, attrs: Attribut
     private fun widthOf(i: Int): Float {
         val it = items[i]
         val s = spots[i]
-        return if (it.wide > 0f) (it.narrow + (it.wide - it.narrow) * s.shape.value) * density else s.natural
+        val w = if (it.wide > 0f) (it.narrow + (it.wide - it.narrow) * s.shape.value) * density else s.natural
+        return if (i == items.lastIndex) w * max(0f, tail.value) else w
     }
+
+    /** Spazio dopo il tasto [i]: quello prima dell'ultimo si chiude con lui. */
+    private fun gapAfter(i: Int): Float = if (i == items.lastIndex - 1) gap * max(0f, tail.value) else gap
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         var w = 0f
@@ -304,8 +423,8 @@ class ConnectedGroup @JvmOverloads constructor(context: Context, attrs: Attribut
     /** Posto di ogni tasto: tutti di seguito, centrati; quello premuto prende qualche punto ai vicini. */
     private fun arrange() {
         if (items.isEmpty() || width == 0) return
-        var sum = gap * (items.size - 1)
-        for (i in items.indices) sum += widthOf(i)
+        var sum = 0f
+        for (i in items.indices) sum += widthOf(i) + if (i < items.lastIndex) gapAfter(i) else 0f
         val free = (width - paddingLeft - paddingRight).toFloat()
         val squeeze = if (sum > free) free / sum else 1f
         var x = paddingLeft + (free - sum * squeeze) / 2f
@@ -314,7 +433,7 @@ class ConnectedGroup @JvmOverloads constructor(context: Context, attrs: Attribut
         for (i in items.indices) {
             val w = widthOf(i) * squeeze
             spots[i].rect.set(x, y, x + w, y + h)
-            x += w + gap * squeeze
+            x += w + gapAfter(i) * squeeze
         }
         val grow = 4f * density
         for (i in items.indices) {
@@ -337,9 +456,20 @@ class ConnectedGroup @JvmOverloads constructor(context: Context, attrs: Attribut
         val small = min(inner * density, outer)
         val free = small + (outer - small) * max(0f, s.shape.value)
         val left = if (i == 0) outer else free
-        val right = if (i == items.lastIndex) outer else free
+        val right = when (i) {
+            items.lastIndex -> outer
+            // Ritirato l'ultimo, il penultimo chiude lui la fila
+            items.lastIndex - 1 -> free + (outer - free) * (1f - tail.value.coerceIn(0f, 1f))
+            else -> free
+        }
         corners[0] = left; corners[1] = left; corners[6] = left; corners[7] = left
         corners[2] = right; corners[3] = right; corners[4] = right; corners[5] = right
+        if (cradle > 0f) {
+            val deep = min(cradle * density, r.height())
+            val high = min(outer, r.height() - deep)
+            if (i == 0) { corners[0] = high; corners[1] = high; corners[6] = deep; corners[7] = deep }
+            if (i == items.lastIndex) { corners[2] = high; corners[3] = high; corners[4] = deep; corners[5] = deep }
+        }
         into.addRoundRect(r, corners, Path.Direction.CW)
     }
 
@@ -357,23 +487,30 @@ class ConnectedGroup @JvmOverloads constructor(context: Context, attrs: Attribut
         }
         for (i in items.indices) {
             val s = spots[i]
+            val seen = if (i == items.lastIndex) ((tail.value - 0.4f) / 0.6f).coerceIn(0f, 1f) else 1f
+            if (seen == 0f) continue
             val lit = s.pick.value.coerceIn(0f, 1f)
             path.rewind()
             shape(i, path)
-            val rest = when { overImage -> fade(colors.panel, 0.18f); onPanel -> colors.raised; else -> colors.key }
+            val rest = when { overImage -> fade(colors.panel, 0.18f); onGlass -> GLASS_KEY; onPanel -> colors.raised; else -> colors.key }
             paint.color = ColorUtils.blendARGB(rest, colors.accent, lit)
             if (!faded) paint.color = fade(paint.color, 0.45f)
+            if (seen < 1f) paint.color = fade(paint.color, seen)
+            val pops = i == chosen && pop.value != 0f
+            if (pops) { canvas.save(); canvas.scale(1f + pop.value, 1f + pop.value, s.rect.centerX(), s.rect.centerY()) }
             canvas.drawPath(path, paint)
-            sheens[i].draw(canvas, path, s.rect, density, lit > 0.5f)
+            if (seen > 0.6f) sheens[i].draw(canvas, path, s.rect, density, lit > 0.5f)
             // Il colore della scritta cambia di colpo a metà: sfumando, per un attimo sarebbe uguale al fondo
             var ink = if (lit > 0.5f) colors.onAccent else colors.text
             if (!faded) ink = fade(ink, 0.45f)
+            if (seen < 1f) ink = fade(ink, seen * seen)
             val item = items[i]
             if (item.glyph != null) item.glyph.draw(canvas, s.rect.centerX(), s.rect.centerY(), 27f * density, ink, turn)
             else {
                 label.color = ink
                 canvas.drawText(item.text ?: "", s.rect.centerX(), Fonts.baseline(label, s.rect.centerY()), label)
             }
+            if (pops) canvas.restore()
         }
     }
 
@@ -664,29 +801,138 @@ class StyleTitlesView @JvmOverloads constructor(context: Context, attrs: Attribu
         color = Color.WHITE
         setShadowLayer(7f * density, 0f, 1f * density, 0xE6000000.toInt())
     }
+    private val hint = Fonts.paint(13f * density, 600).apply {
+        color = Color.WHITE
+        setShadowLayer(5f * density, 0f, 1f * density, 0xD9000000.toInt())
+    }
     private var open = 0f
     private var place = 0f
     private var pitch = 0f
+    private var wide = 0f
 
-    fun show(open: Float, place: Float, pitch: Float) {
+    /** Quanto si vede "Tocca per applicare": finché non lo si è fatto una volta, e mai mentre si scorre. */
+    var ask = 0f
+        set(value) { if (field != value) { field = value; invalidate() } }
+
+    /** [wide]: da 0 a 1 mentre lo stile prende tutta l'immagine; il nome cresce e svanisce. */
+    fun show(open: Float, place: Float, pitch: Float, wide: Float) {
         this.open = open.coerceIn(0f, 1f)
         this.place = place
         this.pitch = pitch
-        visibility = if (this.open > 0.001f) VISIBLE else INVISIBLE
+        this.wide = max(0f, wide)
+        visibility = if (this.open > 0.001f && this.wide < 0.999f) VISIBLE else INVISIBLE
         invalidate()
     }
 
     override fun onDraw(canvas: Canvas) {
         if (open <= 0f) return
+        val left = open * max(0f, 1f - wide)
         for (look in Look.entries) {
             val d = look.ordinal - place
-            val seen = max(0f, 1f - abs(d) * 1.15f) * open
+            val seen = max(0f, 1f - abs(d) * 1.15f) * left
             if (seen <= 0.01f) continue
             words.alpha = (255 * seen).toInt()
-            val x = width / 2f + d * pitch * density
-            val y = height / 2f - (1f - open) * 16f * density - (words.ascent() + words.descent()) / 2f
+            val x = width / 2f + d * (480f + (pitch - 480f) * left) * density
+            val centre = height / 2f - (1f - open) * 16f * density + 10f * wide * density
+            val y = centre - (words.ascent() + words.descent()) / 2f
+            canvas.save()
+            canvas.scale(1f + 0.55f * wide, 1f + 0.55f * wide, x, centre)
             // Due volte: l'ombra deve bastare anche su un cielo bianco
             repeat(2) { canvas.drawText(look.label, x, y, words) }
+            canvas.restore()
         }
+        if (ask > 0.01f) {
+            hint.alpha = (235f * ask).toInt()
+            canvas.drawText("Tocca per applicare", width / 2f, height / 2f + 29f * density, hint)
+        }
+    }
+}
+
+/**
+ * Ai due bordi del vetro in uso, due freccette che spingono piano verso l'esterno: dicono che gli stili si scorrono. Ci sono
+ * solo dalla parte dove c'è un altro stile, mai mentre si scorre o quando quello scelto ha preso tutta l'immagine.
+ */
+class StyleArrowsView @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null) : View(context, attrs) {
+    private val density = resources.displayMetrics.density
+    private val box = RectF()
+    private val path = Path()
+    private val tip = Path()
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x5C14141A }
+    private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2.7f * density
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        color = Color.WHITE
+    }
+    private val sheens = arrayOf(Sheen(), Sheen())
+    private val sides = arrayOf(Spring(0f, 520f, 45f), Spring(0f, 520f, 45f))
+    private var seen = 0f
+    private var reach = 0f
+    private var beat = 0f
+    private val motion = Motion { dt ->
+        val moving = sides[0].step(dt) or sides[1].step(dt)
+        beat = (beat + dt / BEAT) % 1f
+        // Tra una spinta e l'altra non c'è niente da ridisegnare
+        if (moving || beat < REST + 0.05f) invalidate()
+        moving || seen > 0f
+    }
+
+    /** [seen] da 0 a 1; [reach] è la distanza dal centro alle freccette, in dp; [left] e [right] se di là c'è un altro stile. */
+    fun show(seen: Float, reach: Float, left: Boolean, right: Boolean) {
+        val before = this.seen
+        this.seen = seen.coerceIn(0f, 1f)
+        this.reach = reach
+        sides[0].target = if (left) 1f else 0f
+        sides[1].target = if (right) 1f else 0f
+        if (this.seen <= 0f) {
+            if (before > 0f) { motion.stop(); beat = 0f; sides.forEach { it.jump(it.target) }; visibility = INVISIBLE }
+            return
+        }
+        if (visibility != VISIBLE) visibility = VISIBLE
+        if (Motion.wanted && isAttachedToWindow) motion.start() else sides.forEach { it.jump(it.target) }
+        invalidate()
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        motion.stop()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        if (seen <= 0f) return
+        val push = if (Motion.wanted) push(beat) else 0f
+        for (i in 0..1) {
+            val a = seen * sides[i].value.coerceIn(0f, 1f)
+            if (a <= 0.01f) continue
+            val way = if (i == 0) -1f else 1f
+            val x = width / 2f + way * (reach + 5f * push) * density
+            val y = height / 2f
+            box.set(x - 14f * density, y - 26f * density, x + 14f * density, y + 26f * density)
+            val layer = if (a < 1f) canvas.saveLayerAlpha(box, (255f * a).toInt()) else -1
+            path.rewind()
+            path.addRoundRect(box, 14f * density, 14f * density, Path.Direction.CW)
+            canvas.drawPath(path, fill)
+            sheens[i].draw(canvas, path, box, density, false)
+            // La punta va un filo più lontano della sua pastiglia
+            val p = x + way * 3f * push * density
+            tip.rewind()
+            tip.moveTo(p - way * 2.5f * density, y - 6.5f * density)
+            tip.lineTo(p + way * 2.5f * density, y)
+            tip.lineTo(p - way * 2.5f * density, y + 6.5f * density)
+            canvas.drawPath(tip, line)
+            if (layer >= 0) canvas.restoreToCount(layer)
+        }
+    }
+
+    /** Una spinta verso l'esterno, un filo di ritorno, e poi ferma: [t] va da 0 a 1 in un giro. */
+    private fun push(t: Float): Float {
+        fun ease(from: Float, to: Float): Float { val x = ((t - from) / (to - from)).coerceIn(0f, 1f); return x * x * (3f - 2f * x) }
+        return ease(0f, 0.2f) - 1.2f * ease(0.2f, 0.4f) + 0.2f * ease(0.4f, REST)
+    }
+
+    private companion object {
+        const val BEAT = 1.9f
+        const val REST = 0.58f
     }
 }
