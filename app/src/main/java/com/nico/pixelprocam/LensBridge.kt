@@ -134,6 +134,23 @@ class LensBridge {
         oldY += dy
     }
 
+    /** Il telefono corre: vecchia immagine e spostamento se ne vanno subito, solo la luce continua a rientrare piano. */
+    fun rush() {
+        offsetX = 0.0
+        offsetY = 0.0
+        speedX = 0.0
+        speedY = 0.0
+        visibleX = 0.0
+        visibleY = 0.0
+        roomX = 0.0
+        roomY = 0.0
+        carryX = 0.0
+        carryY = 0.0
+        oldValid = false
+        oldAlpha = 0f
+        fade = 1.0
+    }
+
     /**
      * Fa avanzare il passaggio verso la posizione [restX], [restY]. [withinS] = secondi in cui arrivarci; 0 = decide da
      * sé in base a quanto manca; negativo = per ora fermo (lente di passaggio, posizione finale ancora ignota).
@@ -235,19 +252,7 @@ class LensBridge {
     }
 
     fun clear() {
-        offsetX = 0.0
-        offsetY = 0.0
-        speedX = 0.0
-        speedY = 0.0
-        visibleX = 0.0
-        visibleY = 0.0
-        roomX = 0.0
-        roomY = 0.0
-        carryX = 0.0
-        carryY = 0.0
-        oldValid = false
-        oldAlpha = 0f
-        fade = 1.0
+        rush()
         gainClock = 1.0
         for (c in 0..2) {
             gain[c] = 1f

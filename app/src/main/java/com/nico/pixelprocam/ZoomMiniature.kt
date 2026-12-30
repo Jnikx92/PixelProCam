@@ -362,17 +362,30 @@ class MotionTrack {
     private val times = LongArray(SIZE)
     private val turns = Array(SIZE) { FloatArray(9) }
     private var count = 0
+    private var heardNs = 0L
+
+    /** Quanto l'orologio del sensore è avanti rispetto a quello della fotocamera, se non è lo stesso. */
+    private var clockAheadNs = 0L
+    /** La fotocamera guarda dalla parte dello schermo. */
+    private var front = false
 
     /** Da rotazione del telefono (tangenti verso destra e verso l'alto) a spostamento nel fotogramma, in campi a 1x. */
     private val field = FloatArray(4)
 
     /**
      * [longSide], [shortSide] = quanto è largo il campo a 1x, in tangenti; [sensorDegrees] = come è girato il sensore
-     * rispetto al telefono. Tutto a zero = il movimento non si usa.
+     * rispetto al telefono; [faces] = è la fotocamera frontale; [aheadNs] = differenza tra i due orologi. Tutto a zero =
+     * il movimento non si usa.
      */
     @Synchronized
-    fun setField(longSide: Float, shortSide: Float, sensorDegrees: Int) {
+    fun setField(longSide: Float, shortSide: Float, sensorDegrees: Int, faces: Boolean = false, aheadNs: Long = 0L) {
         field.fill(0f)
+        front = faces
+        // Meno di un decimo di secondo di differenza è solo il tempo passato tra una lettura e l'altra dei due orologi
+        if (abs(aheadNs - clockAheadNs) > 100_000_000L) {
+            clockAheadNs = aheadNs
+            count = 0
+        }
         if (longSide <= 0f || shortSide <= 0f) return
         when (((sensorDegrees % 360) + 360) % 360) {
             0 -> {
@@ -394,13 +407,15 @@ class MotionTrack {
         }
     }
 
-    /** [turn] = matrice 3x3 per righe che porta dagli assi del telefono a quelli del mondo. */
+    /** [turn] = matrice 3x3 per righe che porta dagli assi del telefono a quelli del mondo; [nowNs] = quando è arrivata. */
     @Synchronized
-    fun add(timeNs: Long, turn: FloatArray) {
+    fun add(sensorNs: Long, turn: FloatArray, nowNs: Long = System.nanoTime()) {
+        val timeNs = sensorNs - clockAheadNs
         if (count > 0 && timeNs <= times[(count - 1) % SIZE]) return
         val i = count % SIZE
         times[i] = timeNs
         turn.copyInto(turns[i], 0, 0, 9)
+        heardNs = nowNs
         count++
     }
 
@@ -424,9 +439,8 @@ class MotionTrack {
     /** Quanto corre la scena nel fotogramma adesso, in campi a 1x al secondo. NaN = il sensore non c'è o tace. */
     @Synchronized
     fun speed(nowNs: Long): Double {
-        if (count < 2) return Double.NaN
+        if (count < 2 || nowNs - heardNs > STALE_NS) return Double.NaN
         val last = times[(count - 1) % SIZE]
-        if (nowNs - last > STALE_NS) return Double.NaN
         var k = count - 1
         while (k > max(0, count - SIZE) && last - times[k % SIZE] < SPEED_NS) k--
         val span = last - times[k % SIZE]
@@ -442,19 +456,21 @@ class MotionTrack {
         if (count == 0 || (field[0] == 0f && field[1] == 0f)) return false
         val p = at(fromNs) ?: return false
         val q = at(toNs) ?: return false
-        // Direzione in cui si guarda adesso (-z), vista dal telefono di prima
+        // Direzione in cui si guarda adesso (-z, o z con la frontale), vista dal telefono di prima
+        val look = if (front) 1f else -1f
         var x = 0f
         var y = 0f
         var z = 0f
         for (r in 0..2) {
-            val w = -q[r * 3 + 2]
+            val w = look * q[r * 3 + 2]
             x += p[r * 3] * w
             y += p[r * 3 + 1] * w
             z += p[r * 3 + 2] * w
         }
-        if (z > -0.3f) return false
-        val u = x / -z
-        val v = y / -z
+        if (z * look < 0.3f) return false
+        // Verso destra e verso l'alto per chi guarda da quella fotocamera
+        val u = -look * x / abs(z)
+        val v = y / abs(z)
         out[0] = (field[0] * u + field[1] * v).toDouble()
         out[1] = (field[2] * u + field[3] * v).toDouble()
         return true
