@@ -118,6 +118,24 @@ class ScreenTest {
         }
     }
 
+    /** Con una riga sola, come nei video dove non c'è altro da scegliere, il vetro è più basso della barra dello zoom. */
+    @Test
+    fun `la barra dello zoom non spunta da sopra le impostazioni`() {
+        for (s in screens) {
+            val g = stage(s)
+            for (tallFrame in listOf(false, true)) for (rows in 1..6) {
+                val row = ((g.lowFrame - SheetShape.listTall(0f, 0f)) / rows).coerceIn(34f, SheetShape.ROW)
+                val tall = SheetShape.listTall(rows.toFloat(), row)
+                val edge = (if (tallFrame) g.wide else g.photo)[3] - tall
+                if (edge > g.barTop) assertTrue("schermo ${s[0].toInt()}x${s[1].toInt()}, $rows righe: spunta di ${edge - g.barTop}", g.barPeeks(tallFrame, tall))
+            }
+        }
+        val pixel = stage(screens[1])
+        assertTrue("una riga in 16:9", pixel.barPeeks(true, SheetShape.listTall(1f, SheetShape.ROW)))
+        assertFalse("tre righe in 16:9: la barra è già coperta", pixel.barPeeks(true, SheetShape.listTall(3f, SheetShape.ROW)))
+        assertFalse("tre righe in 4:3: la barra è già coperta", pixel.barPeeks(false, SheetShape.listTall(3f, SheetShape.ROW)))
+    }
+
     @Test
     fun `la barra dello zoom porta ogni punto allo zoom giusto e ritorno`() {
         val rear = ZoomScale(floatArrayOf(0.5f, 1f, 2f, 5f, 10f), 120f)

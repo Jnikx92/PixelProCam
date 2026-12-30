@@ -93,17 +93,33 @@ def panel(p, nodes=None):
     return p.find("settingsList", nodes) or p.find("morePage", nodes)
 
 
-def fits(p, where, nodes=None):
-    """Il vetro delle impostazioni combacia con l'immagine: stessi lati e stesso fondo; con Altro anche lo stesso bordo alto."""
-    nodes = nodes or p.dump()
-    glass, box = panel(p, nodes), picture(p, nodes)
-    if not glass:
-        raise Fail(f"{where}: le impostazioni non sono aperte")
-    far = bool(p.find("morePage", nodes))
-    off = [abs(glass.l - box[0]), abs(glass.r - box[2]), abs(glass.b - box[3]), abs(glass.t - box[1]) if far else 0]
-    if max(off) > 6 or glass.t < box[1] - 6:
-        raise Fail(f"{where}: il vetro non combacia con l'immagine: {(glass.l, glass.t, glass.r, glass.b)} invece di {box}")
-    return glass
+def fits(p, where, nodes=None, sec=9):
+    """
+    Il vetro delle impostazioni combacia con l'immagine: stessi lati e stesso fondo; con Altro anche lo stesso bordo alto. Il
+    telefono emulato disegna pochi fotogrammi al secondo e il vetro ci mette di più ad arrivare: si aspetta che si fermi.
+    """
+    end = time.time() + sec
+    while True:
+        nodes = nodes or p.dump()
+        glass, box = panel(p, nodes), picture(p, nodes)
+        if glass:
+            far = bool(p.find("morePage", nodes))
+            off = [abs(glass.l - box[0]), abs(glass.r - box[2]), abs(glass.b - box[3]), abs(glass.t - box[1]) if far else 0]
+            if max(off) <= 6 and glass.t >= box[1] - 6:
+                return glass
+        if time.time() > end:
+            raise Fail(f"{where}: il vetro non combacia con l'immagine: {(glass.l, glass.t, glass.r, glass.b)} invece di {box}" if glass else f"{where}: le impostazioni non sono aperte")
+        nodes = None
+        time.sleep(0.6)
+
+
+def gone(p, rid, what, sec=9):
+    """Aspetta che [rid] sparisca."""
+    end = time.time() + sec
+    while p.find(rid):
+        if time.time() > end:
+            raise Fail(what)
+        time.sleep(0.6)
 
 
 def open_panel(p, settle=1.2):
@@ -259,13 +275,12 @@ def t_tour(p):
     def glass(where, far=True):
         """Dalla rotella: le righe, poi Altro. Il vetro deve combaciare con l'immagine tutte e due le volte."""
         tap(gear)
-        now = p.dump()
+        fits(p, where)
         pic(p, f"giro_{where}_impostazioni")
-        fits(p, where, now)
         if far:
-            tap(node("Altro", now), 1.5)
-            pic(p, f"giro_{where}_altro")
+            tap(node("Altro", p.dump()), 1.5)
             fits(p, where + ", Altro")
+            pic(p, f"giro_{where}_altro")
 
     step("4:3", lambda: glass("4_3"))
 
@@ -291,14 +306,14 @@ def t_tour(p):
             now = p.dump()
         before = picture(p, now)
         tap(node("Formato: 16:9", now), 2.6)
+        fits(p, "16:9")
         now = p.dump()
         pic(p, "giro_16_9_impostazioni")
         if picture(p, now)[1] > before[1] - 40:
             raise Fail(f"l'immagine non sale: da {before} a {picture(p, now)}")
-        fits(p, "16:9", now)
         tap(node("Altro", now), 1.5)
-        pic(p, "giro_16_9_altro")
         fits(p, "16:9, Altro")
+        pic(p, "giro_16_9_altro")
     step("16:9", wide)
     step("X", lambda: shut("16:9"))
 
@@ -350,11 +365,8 @@ def t_tour(p):
         p.tap_xy((l + r) // 2, (t + b) // 2)
         time.sleep(0.3)
         pic(p, "giro_stili_onda")
-        time.sleep(1.6)
-        now = p.dump()
+        gone(p, "styleTitles", "toccando il vetro lo stile non prende tutta l'immagine")
         pic(p, "giro_stili_applicato")
-        if p.find("styleTitles", now):
-            raise Fail("toccando il vetro lo stile non prende tutta l'immagine")
         p.tap("btnStylesToggle", settle=1.0)
     step("stili", styles)
 

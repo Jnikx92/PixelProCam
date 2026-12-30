@@ -797,14 +797,8 @@ class RoundFrame @JvmOverloads constructor(context: Context, attrs: AttributeSet
 /** I nomi degli stili scritti in cima ai loro vetri, mentre si scelgono. Chiusa la scelta non resta scritto niente. */
 class StyleTitlesView @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null) : View(context, attrs) {
     private val density = resources.displayMetrics.density
-    private val words = Fonts.paint(22f * density, 700).apply {
-        color = Color.WHITE
-        setShadowLayer(7f * density, 0f, 1f * density, 0xE6000000.toInt())
-    }
-    private val hint = Fonts.paint(13f * density, 600).apply {
-        color = Color.WHITE
-        setShadowLayer(5f * density, 0f, 1f * density, 0xD9000000.toInt())
-    }
+    private val words = Fonts.paint(22f * density, 700)
+    private val hint = Fonts.paint(13f * density, 600)
     private var open = 0f
     private var place = 0f
     private var pitch = 0f
@@ -831,7 +825,7 @@ class StyleTitlesView @JvmOverloads constructor(context: Context, attrs: Attribu
             val d = look.ordinal - place
             val seen = max(0f, 1f - abs(d) * 1.15f) * left
             if (seen <= 0.01f) continue
-            words.alpha = (255 * seen).toInt()
+            words.write(seen, 7f, 0xE6000000.toInt())
             val x = width / 2f + d * (480f + (pitch - 480f) * left) * density
             val centre = height / 2f - (1f - open) * 16f * density + 10f * wide * density
             val y = centre - (words.ascent() + words.descent()) / 2f
@@ -842,9 +836,18 @@ class StyleTitlesView @JvmOverloads constructor(context: Context, attrs: Attribu
             canvas.restore()
         }
         if (ask > 0.01f) {
-            hint.alpha = (235f * ask).toInt()
+            hint.write(0.92f * ask, 5f, 0xD9000000.toInt())
             canvas.drawText("Tocca per applicare", width / 2f, height / 2f + 29f * density, hint)
         }
+    }
+
+    /**
+     * Bianco visibile per [seen], da 0 a 1, con la sua ombra. Android non sfuma da sé un'ombra già trasparente: mentre la
+     * scritta svanisce, al suo posto resterebbe una macchia scura.
+     */
+    private fun Paint.write(seen: Float, spread: Float, shadow: Int) {
+        color = fade(Color.WHITE, seen)
+        setShadowLayer(spread * density, 0f, density, fade(shadow, seen * seen))
     }
 }
 

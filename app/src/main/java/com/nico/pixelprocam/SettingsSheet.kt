@@ -206,6 +206,9 @@ class SettingsSheet @JvmOverloads constructor(context: Context, attrs: Attribute
         return min(all, list + (all - list) * more.value)
     }
 
+    /** Quanto sarà alto con le righe di adesso, in dp, quando avrà finito di aprirsi. */
+    val restTall: Float get() = SheetShape.listTall(count.target, rowTall)
+
     private fun dress() {
         keys.colors = colors
         page.colors = colors

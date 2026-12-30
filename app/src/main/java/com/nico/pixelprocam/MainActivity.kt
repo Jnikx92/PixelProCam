@@ -6587,8 +6587,15 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             view.importantForAccessibility = if (under) View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
         }
         cover(b.zoomBar, isSettingsPanelVisible)
+        syncBarUnder()
         cover(b.btnZoomStabilization, isSettingsPanelVisible)
         cover(b.modeGroup, isSettingsPanelVisible && isWide16x9ViewfinderActive())
+    }
+
+    /** Con una riga sola il vetro è basso, e la barra dello zoom spunterebbe da sopra il suo bordo: finché è aperto si toglie. */
+    private fun syncBarUnder() {
+        val g = stage ?: return
+        fadeTo(binding.zoomBar, !(isSettingsPanelVisible && g.barPeeks(isWide16x9ViewfinderActive(), binding.settingsSheet.restTall)))
     }
 
     /** La riga che cambia: modalità, nomi degli stili, cursore manuale o social. Una cosa alla volta. */
@@ -7376,6 +7383,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             }
         }
         binding.settingsSheet.show(rows)
+        syncBarUnder()
     }
 
     private fun tapped() = haptics.tick(binding.settingsSheet)

@@ -85,6 +85,9 @@ class StageGeometry(
     val bar = 48f
     val barTop = photo[3] - 58f
 
+    /** Vero se la barra dello zoom spunta da sopra un vetro alto [tall] appoggiato al fondo dell'immagine. */
+    fun barPeeks(tallFrame: Boolean, tall: Float): Boolean = (if (tallFrame) wide else photo)[3] - tall > barTop - 4f
+
     /**
      * Il mirino a metà di un cambiamento. [tall] va da 0 (4:3) a 1 (16:9) per il bordo alto, [low] lo stesso per quello
      * basso. Passano un po' 0 e 1: è il rimbalzo della molla.
