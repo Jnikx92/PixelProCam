@@ -45,6 +45,20 @@ class ZoomScale(val stops: FloatArray, val most: Float) {
     override fun hashCode() = all.contentHashCode()
 
     companion object {
+        /** Mezza larghezza della pillola ferma, e quanto il vetro sporge oltre il primo e l'ultimo numero, in dp. */
+        const val PILL_HALF = 26f
+        const val EDGE = 30f
+
+        /**
+         * Quanto si vede un puntino in [at] (misure in dp): svanisce prima che la pillola, in [pill], lo tocchi e prima del
+         * bordo destro del vetro, in [edge]. Oltre l'ultimo numero, verso lo zoom massimo, non ne esce nessuno.
+         */
+        fun dotSeen(at: Float, pill: Float, edge: Float): Float =
+            min((abs(at - pill) - 34f) / 8f, (edge - at - 14f) / 6f).coerceIn(0f, 1f)
+
+        /** Lo stesso per un numero: più largo di un puntino, svanisce un po' prima. */
+        fun numberSeen(at: Float, pill: Float): Float = ((abs(at - pill) - 42f) / 9f).coerceIn(0f, 1f)
+
         /** Un modo solo di scrivere lo zoom, ovunque: "0,5×", "1×", "4,6×", "23×". */
         fun label(zoom: Float): String {
             if (zoom >= 9.95f) return "${zoom.roundToInt()}×"

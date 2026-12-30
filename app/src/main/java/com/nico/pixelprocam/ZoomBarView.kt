@@ -135,7 +135,7 @@ class ZoomBarView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         val y = height / 2f
         val x = xOf(scale.positionOf(zoom.coerceIn(scale.first, scale.last)))
         val n = scale.stops.size
-        cap.set(xOf(0f) - 30f * density, y - half, max(xOf(n - 1f), x) + 30f * density, y + half)
+        cap.set(xOf(0f) - ZoomScale.EDGE * density, y - half, max(xOf(n - 1f), x) + ZoomScale.EDGE * density, y + half)
         glass.draw(canvas, cap, half, density, colors.panel)
         val hold = held.value.coerceIn(0f, 1f)
 
@@ -143,7 +143,7 @@ class ZoomBarView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         if (hold > 0f) {
             for (i in 0 until scale.length.roundToInt()) for (f in DOTS) {
                 val at = xOf(i + f)
-                val seen = min((abs(at - x) / density - 34f) / 8f, ((cap.right - at) / density - 14f) / 6f).coerceIn(0f, 1f)
+                val seen = ZoomScale.dotSeen(at / density, x / density, cap.right / density)
                 if (seen == 0f) continue
                 paint.color = fade(0xFFFFFFFF.toInt(), 0.75f * hold * seen)
                 canvas.drawCircle(at, y, 1.5f * density, paint)
@@ -151,7 +151,7 @@ class ZoomBarView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         }
         scale.stops.forEachIndexed { i, z ->
             val at = xOf(i.toFloat())
-            val seen = ((abs(at - x) / density - 40f) / 10f).coerceIn(0f, 1f)
+            val seen = ZoomScale.numberSeen(at / density, x / density)
             if (seen > 0f) {
                 number.alpha = (255 * seen).toInt()
                 write(canvas, ZoomScale.label(z).dropLast(1), at, y, number)
@@ -159,7 +159,8 @@ class ZoomBarView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         }
 
         val s = 1f + 0.16f * held.value
-        pill.set(x - 26f * density * s, y - 20f * density * s, x + 26f * density * s, y + 20f * density * s)
+        val wide = ZoomScale.PILL_HALF * density * s
+        pill.set(x - wide, y - 20f * density * s, x + wide, y + 20f * density * s)
         val r = pill.height() / 2f
         paint.color = ColorUtils.blendARGB(colors.accent, 0x33FFFFFF, hold)
         canvas.drawRoundRect(pill, r, r, paint)

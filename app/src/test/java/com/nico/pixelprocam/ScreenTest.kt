@@ -1,11 +1,11 @@
 package com.nico.pixelprocam
 
+import kotlin.math.abs
+import kotlin.math.max
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import kotlin.math.abs
-import kotlin.math.max
 
 /** Schermata, barra dello zoom e stili: la parte che non ha bisogno di un telefono. */
 class ScreenTest {
@@ -87,6 +87,35 @@ class ScreenTest {
         val fixed = ZoomScale(floatArrayOf(1f), 1f)
         assertEquals(1f, fixed.zoomAt(fixed.positionOf(1f)), 0f)
         assertEquals(1f, fixed.after(1f), 0f)
+    }
+
+    /** Trascinando fino a 120x nessun puntino esce dal vetro e niente resta sotto la pillola ingrandita. */
+    @Test
+    fun zoomBarKeepsItsDotsInside() {
+        val scale = ZoomScale(floatArrayOf(0.5f, 1f, 2f, 5f, 10f), 120f)
+        val step = 54f
+        val swollen = ZoomScale.PILL_HALF * 1.19f
+        var dots = 0
+        for (k in 0..1000) {
+            val zoom = scale.first * Math.pow((scale.last / scale.first).toDouble(), k / 1000.0).toFloat()
+            val pill = scale.positionOf(zoom) * step
+            val edge = max((scale.stops.size - 1) * step, pill) + ZoomScale.EDGE
+            for (i in 0 until scale.length.toInt()) for (f in floatArrayOf(0.36f, 0.5f, 0.64f)) {
+                val at = (i + f) * step
+                if (ZoomScale.dotSeen(at, pill, edge) == 0f) continue
+                dots++
+                assertTrue("a $zoom un puntino è a ${edge - at} dal bordo", at + 1.5f < edge - 10f)
+                assertTrue("a $zoom un puntino tocca la pillola", abs(at - pill) - 1.5f > swollen)
+            }
+            scale.stops.forEachIndexed { i, z ->
+                val half = if (z == 0.5f) 11.5f else if (z == 10f) 10f else 5f
+                val gap = abs(i * step - pill) - half - swollen
+                assertTrue("a $zoom il numero $z è sotto la pillola", gap > 0f || ZoomScale.numberSeen(i * step, pill) < 0.1f)
+            }
+        }
+        assertTrue("trascinando i puntini tra i numeri ci devono essere", dots > 2000)
+        // Da fermi sul numero accanto un numero si legge per intero
+        assertEquals(1f, ZoomScale.numberSeen(step, 0f), 0f)
     }
 
     @Test
