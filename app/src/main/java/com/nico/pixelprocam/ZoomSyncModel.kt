@@ -616,6 +616,11 @@ class ZoomSyncModel {
     /** True se qualcuno comunica zoom desiderato e dati dei fotogrammi: altrimenti non c'è niente da seguire. */
     fun isFed(): Boolean = synchronized(lock) { wantCount > 0 && frameCount > 0 }
 
+    /** Nessuno sta cambiando zoom, né l'ha fatto nell'ultimo istante. */
+    fun isSteady(nowNs: Long): Boolean = synchronized(lock) {
+        ramp == null && residual == 0.0 && nowNs - lastWantChangeNs > STEADY_NS && !held && !gliding()
+    }
+
     /** True quando non serve più ridisegnare a ogni vsync. */
     fun isIdle(nowNs: Long): Boolean = synchronized(lock) {
         ramp == null && residual == 0.0 && lastScaleLog < 0.0008 + beyondTop() && !hasWaiting &&

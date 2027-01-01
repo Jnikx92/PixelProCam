@@ -457,6 +457,12 @@ class ZoomCompositor(
             field = value
         }
 
+    /** Sguardo largo per il riquadro: [mayGlance] = si può adesso; [onGlance] = chiedere il campo largo, o tornare allo zoom scelto. */
+    @Volatile var mayGlance = false
+    var onGlance: ((Boolean) -> Unit)? = null
+    private val glance = WideGlance()
+    val glances: Int get() = glance.count
+
     val animating: Boolean get() = bridge.active || comparison?.aside == false
     /** C'è un confronto da avviare: vedi [compare]. */
     val comparing: Boolean get() = comparison != null
@@ -523,6 +529,7 @@ class ZoomCompositor(
         bridge.clear()
         rushing = false
         model.rushing = false
+        glance.reset()
         handUntilNs = 0L
         motionTrust = 0.0
         motionGain = 1.0
@@ -644,6 +651,7 @@ class ZoomCompositor(
     fun prepare(nowNs: Long): Boolean {
         if (slots.isEmpty()) return false
         feelRush(nowNs)
+        lookWider(nowNs)
         place(nowNs)
         settle(nowNs)
 
@@ -721,7 +729,20 @@ class ZoomCompositor(
             calmSinceNs == 0L -> calmSinceNs = nowNs
             nowNs - calmSinceNs > RUSH_CALM_NS -> rushing = false
         }
-        model.rushing = rushing
+        model.rushing = rushing || glance.active
+    }
+
+    /** Con il riquadro sullo schermo: se il telefono si sposta serve un'immagine larga di adesso. Vedi [WideGlance]. */
+    private fun lookWider(nowNs: Long) {
+        val before = glance.active
+        val slot = look.slot
+        val allowed = mayGlance && showsMiniature && keepsWide && !guesses && slot != null && plan.known && !plan.toTarget && model.isSteady(nowNs)
+        val speed = motion.speed(nowNs).let { if (it.isNaN()) 0.0 else it } * exp(mini.windowLog)
+        val wideNow = plan.frameZoom < plan.shownZoom - 0.25
+        glance.update(nowNs, mini.margin, (slot?.ts ?: 0L) - mini.wideTs, speed, rushing, wideNow, allowed)
+        if (glance.active == before) return
+        model.rushing = rushing || glance.active
+        onGlance?.invoke(glance.active)
     }
 
     /** L'immagine preparata è andata sullo schermo. */
@@ -929,7 +950,7 @@ class ZoomCompositor(
                     fresh.y += moved[1] * motionGain
                 }
                 if (keepsWide) {
-                    keep(fresh, moving = false)
+                    keep(fresh, moving = glance.active)
                     if (showsMiniature && comparison == null) lookAround(fresh, old, nowNs)
                 }
                 continue

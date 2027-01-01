@@ -141,6 +141,15 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
         private set
     /** Le immagini hanno lo zoom chiesto (solo con [guessesZoom]). Chiamato dal thread di disegno. */
     @Volatile var onZoomSeen: ((Float) -> Unit)? = null
+    /** Il riquadro può chiedere alla fotocamera un campo più largo mentre il telefono si muove: vedi [WideGlance]. */
+    var mayGlance: Boolean
+        get() = compositor.mayGlance
+        set(value) {
+            compositor.mayGlance = value
+        }
+    /** Chiamato dal thread di disegno: true = serve il campo largo, false = si torna allo zoom scelto. */
+    @Volatile var onGlance: ((Boolean) -> Unit)? = null
+    val glances: Int get() = compositor.glances
     /** La miniatura è sullo schermo: vedi [openMiniature]. */
     var showsMiniature: Boolean
         get() = compositor.showsMiniature
@@ -168,7 +177,10 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
             // Durante uno zoom disegna solo il vsync, ma il prossimo confronto può cominciare subito
             if (!isLoopRunning) tick(System.nanoTime(), force = false) else if (guessesZoom) compare()
         }
-    }, onCrossing = { diary.lens(it) }).also { c -> c.onZoomSeen = { onZoomSeen?.invoke(exp(it).toFloat()) } }
+    }, onCrossing = { diary.lens(it) }).also { c ->
+        c.onZoomSeen = { onZoomSeen?.invoke(exp(it).toFloat()) }
+        c.onGlance = { onGlance?.invoke(it) }
+    }
     private val drawMatrix = FloatArray(16)
     /**
      * Fotogramma (ora dello scatto) che il filmato aspetta di sapere dove mettere. Si scrive appena il confronto finisce, al

@@ -13,8 +13,8 @@ import kotlin.math.roundToInt
  *
  * Fino alla 6.13 per averla si chiudeva la fotocamera e la si riapriva con due flussi: nel video girato sul Pixel 11 Pro
  * XL il mirino restava fermo quasi mezzo secondo, poi buio, poi sfocato, sia entrando sia uscendo. Ora la fotocamera non
- * si tocca: il contorno è l'ultima immagine ampia passata durante lo zoom, che scorre con i movimenti del telefono; al
- * centro c'è, dal vivo, ciò che la fotocamera inquadra adesso.
+ * si riapre: il contorno è l'ultima immagine ampia vista, che scorre con i movimenti del telefono; al centro c'è, dal vivo,
+ * ciò che la fotocamera inquadra adesso. Quando ci si sposta le si chiede per un attimo un campo più largo: vedi [WideGlance].
  *
  * Va usata dal thread OpenGL. Posizioni e ingrandimenti sono quelli di [ZoomCompositor].
  */
@@ -22,7 +22,8 @@ class ZoomMiniature {
 
     companion object {
         /** Zoom inquadrato dal riquadro, quando c'è un'immagine abbastanza ampia. */
-        private val WINDOW_LOG = ln(5.0)
+        private val WINDOW_LOG = ln(8.0)
+        private const val WINDOW_S = 0.09
         // Tre immagini, ognuna l'ultima della sua fascia di zoom. La prima lascia margine per spostarsi, la seconda è più
         // nitida, la terza serve a chi era fermo a 10x da un pezzo: allora il riquadro parte da lì
         private val TOPS = doubleArrayOf(ln(2.2), ln(5.6), ln(14.0))
@@ -65,12 +66,25 @@ class ZoomMiniature {
                     texture2D(image, p + tap * vec2(-0.5, 0.5)).rgb + texture2D(image, p + tap * vec2(0.5, 0.5)).rgb) * 0.25;
             }
 
+            // La luce di ciò che si inquadra, sfocatissima: si vede dove manca ancora un'immagine ampia, al posto del nero
+            vec3 glow(vec2 at) {
+                vec4 s = vec4(0.0);
+                for (int j = 0; j < 4; j++) {
+                    for (int i = 0; i < 4; i++) {
+                        vec2 q = (vec2(float(i), float(j)) + 0.5) * 0.25;
+                        vec2 d = (at - q) * 2.6;
+                        s += vec4(texture2D(uNow, q).rgb, 1.0) * exp(-dot(d, d));
+                    }
+                }
+                return s.rgb / s.a;
+            }
+
             vec3 miniature(vec2 at) {
                 vec2 c = at - 0.5;
                 vec2 w = c * uWideMap.z + uWideMap.xy;
-                vec3 color = around(uWide, clamp(w, 0.0, 1.0), uTap * uWideMap.z * 0.5).rgb * uWideGain.rgb * uWideGain.a;
-                // Fuori da ciò che si è visto l'immagine si spegne piano
-                color *= mix(0.18, 1.0, inside(w, 0.05));
+                float seen = uWideGain.a * inside(w, 0.05);
+                vec3 color = seen < 1.0 ? glow(at) * 0.6 : vec3(0.0);
+                if (seen > 0.0) color = mix(color, around(uWide, w, uTap * uWideMap.z * 0.5) * uWideGain.rgb, seen);
                 vec2 m = c * uMediumMap.z + uMediumMap.xy;
                 float hasMedium = uMediumGain.a * inside(m, 0.05);
                 if (hasMedium > 0.0) color = mix(color, around(uMedium, m, uTap * uMediumMap.z * 0.5) * uMediumGain.rgb, hasMedium);
@@ -135,6 +149,14 @@ class ZoomMiniature {
     private var keepNow = 0
     private var keepSpan = 0
     private var plain: Pass? = null
+    /** Quanto avanza dell'immagine ampia oltre il bordo del riquadro, in parti di riquadro; negativo = manca. */
+    var margin = -1.0
+        private set
+    /** Quando è stata ripresa l'immagine ampia più recente tra quelle che si vedono. */
+    var wideTs = 0L
+        private set
+    private var windowShown = WINDOW_LOG
+    private var drawnNs = 0L
     private val kept = arrayOfNulls<Kept>(TOPS.size)
     private val nowMap = FloatArray(3)
 
@@ -288,11 +310,21 @@ class ZoomMiniature {
             if (ts - k.goodTs > OLD_NS) k.filled = false
             // Più lontana di così non si vedrebbe
             if (!k.filled || max(abs(k.map[0] - 0.5f), abs(k.map[1] - 0.5f)) > 0.5 + exp(k.log - usual) * 0.5) continue
-            if (wide == null) wide = k else if (medium == null) medium = k
+            // Se sono tre contano le due più strette: sono le più nitide, e di solito le più recenti
+            if (wide == null) wide = k else {
+                if (medium != null) wide = medium
+                medium = k
+            }
         }
         hasWide = kept.any { it?.filled == true }
         // Senza niente da mettere attorno il riquadro si riempie con ciò che si inquadra: meglio che un bordo nero
-        val window = if (!hasWide) log + 0.035 else max(usual + shift, min(wide?.log ?: usual, log - 0.2))
+        val goal = max(usual + shift, min(wide?.log ?: usual, log - 0.2)).coerceAtMost(log + 0.035)
+        val nowNs = System.nanoTime()
+        val dt = (nowNs - drawnNs) / 1e9
+        drawnNs = nowNs
+        // Il riquadro non cambia misura di scatto quando arriva un'immagine più larga o più stretta
+        windowShown = if (dt > 0.4) goal else windowShown + (goal - windowShown) * (1.0 - exp(-dt / WINDOW_S))
+        val window = min(windowShown, log + 0.035)
         windowLog = window - shift + unitLog
         val zoom = exp(log)
         nowMap[0] = (0.5 + centerX * zoom).toFloat()
@@ -303,6 +335,12 @@ class ZoomMiniature {
             // L'esposizione intanto è cambiata: il contorno segue quella di adesso, come farebbe un'immagine dal vivo
             for (c in 0..2) k.gain[c] = exp((tone[c] - k.tone[c]).coerceIn(-1.1, 1.1)).toFloat()
             k.gain[3] = 1f
+        }
+        margin = spare(nowMap)
+        wideTs = if (margin >= 0.0) ts else 0L
+        for (k in arrayOf(wide, medium)) if (k != null) {
+            margin = max(margin, spare(k.map))
+            wideTs = max(wideTs, k.ts)
         }
         if (custom == null) GLES20.glUseProgram(pass.program)
         bind(0, now, pass.now)
@@ -318,6 +356,13 @@ class ZoomMiniature {
         GLES20.glUniform2f(pass.tap, 1f / max(w, h), 1f / min(w, h))
         ZoomCompositor.quad(pass.position, pass.texCoord)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+    }
+
+    /** Quanto l'immagine sporge oltre il riquadro, dal lato dove sporge meno. */
+    private fun spare(map: FloatArray): Double {
+        val half = map[2] / 2f
+        val side = min(min(map[0] - half, 1f - map[0] - half), min(map[1] - half, 1f - map[1] - half))
+        return (side / max(1e-4f, map[2])).toDouble()
     }
 
     private val NOTHING = FloatArray(4)

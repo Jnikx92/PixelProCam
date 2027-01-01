@@ -4621,6 +4621,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         follower.model.topLog = if (viewfinderMagnifies()) ln(cameraZoomLimit().toDouble()) else Double.POSITIVE_INFINITY
         follower.keepsWide = !isFrontCamera && !secondCameraMiniature && getEffectiveMaxDisplayZoom() >= 15f
         follower.zoomUnit = if (isBoundDirectlyToPhysicalSensor) directSensorOpticalFactor.coerceAtLeast(0.1f) else 1f
+        follower.mayGlance = photo && follower.keepsWide && !isBoundDirectlyToPhysicalSensor
+        follower.onGlance = { wide -> mainHandler.post { glanceWide(follower, wide) } }
         tuneMotionTrack(follower)
         val stored = if (photo) lensMemory.ifEmpty { LensMemory.measuredOn(Build.MODEL) } else lensMemoryVideo
         if (stored.isNotEmpty() && follower.lensMemory.save().isEmpty()) {
@@ -5610,9 +5612,17 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun updateZoomMinimapUi(zoom: Float) {
         val threshold = if (isZoomMinimapVisible) 14.5f else 15.0f
+        // Nei video niente riquadro, come nella Fotocamera Pixel: mentre si registra non si può chiedere un campo più largo
         val shouldShow = !isFrontCamera && zoom >= threshold
+        val showsBox = shouldShow && !isVideoMode
 
-        if (shouldShow) {
+        if (shouldShow && !showsBox) {
+            val newlyActivatedStab = !isZoomStabilizationActive
+            isZoomStabilizationActive = true
+            if (isZoomMinimapVisible) hideZoomBox()
+            updateZoomStabilizationButtonUi()
+            if (newlyActivatedStab && highZoomChangesCamera()) applyCamera2ProControls()
+        } else if (shouldShow) {
             val newlyActivatedStab = !isZoomStabilizationActive
             isZoomStabilizationActive = true
             val drawn = viewfinderDrawsMiniature()
@@ -5679,38 +5689,63 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 applyCamera2ProControls()
             }
         } else if (isZoomMinimapVisible || isZoomStabilizationActive) {
-            isZoomMinimapVisible = false
-            stopMinimapLiveFeed()
-            dualStreamPendingEnterRunnable?.let { mainHandler.removeCallbacks(it) }
-            dualStreamPendingEnterRunnable = null
-            if ((isDualStreamZoomActive || dualStreamController?.isOpening == true) && !isDualStreamVideoRecording) {
-                leaveDualStreamWhenShotIsSafe(SystemClock.elapsedRealtime() + 2_500L)
-            }
             val cameraWasChanged = isZoomStabilizationActive && (isZoomStabilizationLocked || highZoomChangesCamera())
             isZoomStabilizationActive = false
             resetZoomStabilizationLock(animate = true)
-            if (isSensorHighRate) {
-                registerOrientationSensor(highRate = false)
-            }
-            binding.zoomMinimapView.animate().cancel()
-            binding.zoomMinimapView.animate()
-                .alpha(0f)
-                .scaleX(0.86f)
-                .scaleY(0.86f)
-                .setDuration(165L)
-                .setInterpolator(iosInterpolator)
-                .withEndAction {
-                    if (!isZoomMinimapVisible) {
-                        binding.zoomMinimapView.visibility = View.GONE
-                        binding.zoomMinimapView.follow(null)
-                    }
-                }
-                .start()
+            hideZoomBox()
             if (cameraWasChanged) {
                 applyCamera2ProControls()
             }
         }
     }
+
+    private fun hideZoomBox() {
+        isZoomMinimapVisible = false
+        stopMinimapLiveFeed()
+        dualStreamPendingEnterRunnable?.let { mainHandler.removeCallbacks(it) }
+        dualStreamPendingEnterRunnable = null
+        if ((isDualStreamZoomActive || dualStreamController?.isOpening == true) && !isDualStreamVideoRecording) {
+            leaveDualStreamWhenShotIsSafe(SystemClock.elapsedRealtime() + 2_500L)
+        }
+        if (isSensorHighRate) {
+            registerOrientationSensor(highRate = false)
+        }
+        binding.zoomMinimapView.animate().cancel()
+        binding.zoomMinimapView.animate()
+            .alpha(0f)
+            .scaleX(0.86f)
+            .scaleY(0.86f)
+            .setDuration(165L)
+            .setInterpolator(iosInterpolator)
+            .withEndAction {
+                if (!isZoomMinimapVisible) {
+                    binding.zoomMinimapView.visibility = View.GONE
+                    binding.zoomMinimapView.follow(null)
+                }
+            }
+            .start()
+    }
+
+    /**
+     * Il riquadro ha bisogno di un'immagine larga di adesso: la fotocamera si allarga finché il telefono si muove, poi torna
+     * allo zoom scelto. Lo zoom sullo schermo non cambia. Mai durante uno scatto, un filmato o un altro zoom.
+     */
+    private fun glanceWide(follower: ZoomViewfinder, wide: Boolean) {
+        if (zoomFollower !== follower || isFrontCamera || isBoundDirectlyToPhysicalSensor || lastSentRearHwZoom <= 0f) return
+        val busy = zoomAnimator?.isRunning == true || isSmoothZoomLoopRunning || follower.model.held
+        if (!wide) {
+            if (!busy && abs(lastSentRearHwZoom - lastDesiredHwZoom) > 0.0015f) sendAnticipatedZoom(lastDesiredHwZoom)
+            return
+        }
+        if (busy || !glanceAllowed()) return
+        // Mai cambiando lente: sarebbe lento, e si vedrebbe
+        val lens = lensStarts().lastOrNull { it <= ln(lastDesiredHwZoom.toDouble()) + 0.003 }?.let { exp(it).toFloat() * 1.004f } ?: 0f
+        val zoom = max(WideGlance.ZOOM.toFloat(), lens)
+        if (zoom < lastDesiredHwZoom * 0.8f) sendAnticipatedZoom(zoom)
+    }
+
+    private fun glanceAllowed(): Boolean = !isVideoMode && !isCapturing && activeRecording == null && activeCountdown == null &&
+        !isDualStreamZoomActive && manualShutterNs == null && !isZoomStabilizationLocked
 
     /**
      * True se passare i 15x cambia qualcosa nella fotocamera. Con il mirino a zoom fluido no, a meno che lo stabilizzatore
