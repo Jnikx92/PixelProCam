@@ -311,6 +311,18 @@ class ModeChoicesTest {
     }
 
     @org.junit.Test
+    fun `stabilizzazione e fuoco della Notturna restano, e ciò che era salvato prima vale ancora`() {
+        val a = ModeChoices()
+        a["dietro video STANDARD"] = ModeChoices.Choice(steady = false)
+        a["dietro foto NIGHT"] = ModeChoices.Choice(far = true)
+        val b = ModeChoices().also { it.restore(a.save(torch)) }
+        org.junit.Assert.assertEquals(ModeChoices.Choice(steady = false), b["dietro video STANDARD"])
+        org.junit.Assert.assertEquals(ModeChoices.Choice(far = true), b["dietro foto NIGHT"])
+        val old = ModeChoices().also { it.restore("dietro foto NIGHT;0;10;1;1;60;0") }
+        org.junit.Assert.assertEquals(ModeChoices.Choice(timer = 10, wide = true), old["dietro foto NIGHT"])
+    }
+
+    @org.junit.Test
     fun `un testo rovinato non fa danni`() {
         val b = ModeChoices()
         b.restore("x|dietro foto STANDARD;1;zz;0;1;60;0|;;;|davanti foto NIGHT;0;5;1;1;30;0|dietro video NIGHT;-4;0;0;1;30;0")

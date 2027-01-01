@@ -810,6 +810,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var manualIso: Int? = null
     private var manualShutterNs: Long? = null
     private var manualFocusDist: Float? = null
+    /** Notturna su "Paesaggio": al buio la ricerca automatica sbaglia spesso, e per ciò che è lontano il fuoco giusto si sa già. */
+    private var nightFar = false
+    private val farFocus: Boolean get() = nightFar && !isVideoMode && currentPhotoMode == PhotoMode.NIGHT && nightFocusOffered()
+    /** Dove sta fermo il fuoco: messo a mano, o all'infinito per il paesaggio. Null = ci pensa la fotocamera. */
+    private val heldFocus: Float? get() = manualFocusDist ?: if (farFocus) 0f else null
     private var evCompensation: Int = 0
     private var wbModeIndex: Int = 0
 
@@ -1534,7 +1539,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         if (abs(nextZoom - baseZ) < 0.005f) return
         setSmoothZoomTarget(nextZoom, isScrubbing = false)
         haptics.tick(binding.previewView)
-        if (continuousAutoFocusEnabled && manualFocusDist == null && !isAfAeLocked) {
+        if (continuousAutoFocusEnabled && heldFocus == null && !isAfAeLocked) {
             scheduleAutoRefocus(280L)
         }
     }
@@ -2171,7 +2176,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun macroPossible(zoom: Float = desiredZoomRatio): Boolean =
-        macroOffered() && zoom <= MACRO_MOST_ZOOM && manualFocusDist == null && (!isVideoMode || isVideoGlEffectActive)
+        macroOffered() && zoom <= MACRO_MOST_ZOOM && heldFocus == null && (!isVideoMode || isVideoGlEffectActive)
 
     private fun macroOnAt(zoom: Float): Boolean =
         (macroChoice == MacroChoice.ON || macroChoice == MacroChoice.AUTO && macroWatch.near) && macroPossible(zoom)
@@ -2790,14 +2795,16 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         // Chiedere una stabilizzazione che la fotocamera non ha può far fallire la sessione. Dove manca non va
         // nemmeno detto "no": CameraX spegnerebbe anche quella del video.
-        val stabilizeVideo = !simpleSession && videoLimits?.stabilization == true
+        val steady = videoSteady || !isVideoMode
+        val stabilizeVideo = !simpleSession && steady && videoLimits?.stabilization == true
         // Con la stabilizzazione del mirino CameraX si ferma a 1440p: il 4K scelto nelle impostazioni diventava Full HD senza dirlo
         val wants4k = isVideoMode && videoTargetSize().first > 1920
-        val stabilizePreview = isVideoPipeline && !simpleSession && !wants4k && facts?.previewStabilization == true
+        val stabilizePreview = isVideoPipeline && !simpleSession && steady && !wants4k && facts?.previewStabilization == true
         steadyMode = when {
             !isVideoPipeline || simpleSession -> null
             stabilizePreview -> CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_PREVIEW_STABILIZATION
             stabilizeVideo -> CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON
+            !steady && steadyOffered(facts) -> CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF
             else -> null
         }
         if (isVideoPipeline) {
@@ -3198,8 +3205,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             boundCamera.cameraControl.enableTorch(flashMode == FlashMode.TORCH)
 
             isAfAeLocked = false
+            nightFocusHeld = false
+            if (activeExtensionMode == ExtensionMode.NIGHT && !isVideoMode) Camera2CameraInfo.from(boundCamera.cameraInfo).cameraId.let { askNightFocus(it) }
             applyCamera2ProControls()
-            if (continuousAutoFocusEnabled && manualFocusDist == null) {
+            if (continuousAutoFocusEnabled && heldFocus == null) {
                 scheduleAutoRefocus(350L)
             }
             syncZoomBar()
@@ -3516,7 +3525,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 val now = SystemClock.elapsedRealtime()
                 val waited = now - started
                 val fresh = activeExtensionMode == ExtensionMode.NONE && now - lastTelemetryMs < 400L
-                val focusing = fresh && lensMoving && continuousAutoFocusEnabled && manualFocusDist == null && minFocusDistance > 0f &&
+                val focusing = fresh && lensMoving && continuousAutoFocusEnabled && heldFocus == null && minFocusDistance > 0f &&
                     (lastAfState == CaptureResult.CONTROL_AF_STATE_PASSIVE_SCAN ||
                         lastAfState == CaptureResult.CONTROL_AF_STATE_ACTIVE_SCAN)
                 val metering = fresh && manualIso == null && manualShutterNs == null &&
@@ -4546,7 +4555,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 usePredictiveGpuBridge = false,
                 skipCameraDispatch = false
             )
-            if (!isFrontCamera && clampedTarget >= 4.2f && continuousAutoFocusEnabled && manualFocusDist == null && !isAfAeLocked) {
+            if (!isFrontCamera && clampedTarget >= 4.2f && continuousAutoFocusEnabled && heldFocus == null && !isAfAeLocked) {
                 scheduleTeleAutoRefocus(80L)
             }
             return
@@ -4687,7 +4696,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         )
                         // In Ritratto 5x aggancia subito l'AF ravvicinato (160ms); in Foto mantiene debounce 420ms sui cambi rapidi 0.5x<->10x
                         if (!isFrontCamera && clampedTarget >= 4.2f &&
-                            continuousAutoFocusEnabled && manualFocusDist == null && !isAfAeLocked
+                            continuousAutoFocusEnabled && heldFocus == null && !isAfAeLocked
                         ) {
                             val afDelayMs = if (!isVideoMode && currentPhotoMode == PhotoMode.PORTRAIT) 160L else 420L
                             scheduleTeleAutoRefocus(afDelayMs)
@@ -4801,7 +4810,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             evCompensation = effEv,
             manualIso = manualExposureNow()?.iso,
             manualShutterNs = manualExposureNow()?.ns,
-            manualFocusDist = manualFocusDist,
+            manualFocusDist = heldFocus,
             wbMode = wbModes[wbModeIndex].second,
             continuousAf = continuousAutoFocusEnabled,
             oisEnabled = opticalStabilizationEnabled || isZoomStabilizationActive,
@@ -5458,6 +5467,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         if (!isVideoLikeSession && activeExtensionMode != ExtensionMode.NONE) {
             // Con Google Night Sight / HDR+ Extensions NON toccare Camera2CameraControl:
             // lascia 100% del controllo di esposizione multi-frame, OIS e NR all'ISP Google Tensor!
+            holdNightFocus(boundCamera)
             return
         }
 
@@ -5465,7 +5475,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             val c2Control = Camera2CameraControl.from(boundCamera.cameraControl)
             val isLongExposureMode = !isVideoMode && currentPhotoMode == PhotoMode.LONG_EXPOSURE
             val isNightFallbackMode = !isVideoMode && currentPhotoMode == PhotoMode.NIGHT && activeExtensionMode == ExtensionMode.NONE
-            val hasManualOverride = isManualExposure || manualFocusDist != null || wbModeIndex != 0 || isLongExposureMode || isNightFallbackMode || isNightVideoMode
+            val hasManualOverride = isManualExposure || heldFocus != null || wbModeIndex != 0 || isLongExposureMode || isNightFallbackMode || isNightVideoMode
 
             // Solo modi che questa fotocamera dichiara: una frontale a fuoco fisso, per esempio, non ha il fuoco continuo
             val facts = activeFacts
@@ -5502,12 +5512,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 }
             }
 
-            if (manualFocusDist != null && minFocusDistance > 0f) {
+            val held = heldFocus
+            if (held != null && minFocusDistance > 0f) {
                 opts.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
-                opts.setCaptureRequestOption(
-                    CaptureRequest.LENS_FOCUS_DISTANCE,
-                    manualFocusDist!!.coerceIn(0f, max(0f, minFocusDistance))
-                )
+                opts.setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, held.coerceIn(0f, minFocusDistance))
             } else {
                 preferredAfMode?.let { opts.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, it) }
             }
@@ -6442,7 +6450,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         endLensAnticipation()
         finishSmoothZoomScrub()
         binding.zoomBar.dragging = false
-        if (continuousAutoFocusEnabled && manualFocusDist == null && !isAfAeLocked) scheduleAutoRefocus(240L)
+        if (continuousAutoFocusEnabled && heldFocus == null && !isAfAeLocked) scheduleAutoRefocus(240L)
     }
 
     /**
@@ -7094,6 +7102,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             })
             val rates = getEffectiveSupportedFpsForCurrentCamera()
             if (rates.size > 1) rows.add(SettingRow("f/s", rates.map { it.toString() }, max(0, rates.indexOfLast { it <= wantedVideoFps })) { tapped(); setVideoFps(rates[it]) })
+            if (!isFrontCamera && currentVideoSubMode == VideoSubMode.STANDARD && steadyOffered()) {
+                rows.add(SettingRow("Stabilizzazione", listOf("Off", "On"), if (videoSteady) 1 else 0) { tapped(); setVideoSteady(it == 1) })
+            }
             macro()
             if (supportsHevc10Bit) rows.add(SettingRow("HDR", listOf("Off", "On"), if (hevcVideoEnabled) 1 else 0) { tapped(); setHevcVideoEnabled(it == 1) })
             if (currentVideoSubMode == VideoSubMode.NIGHT) {
@@ -7106,7 +7117,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 rows.add(SettingRow("Sfocato", listOf("Auto", "Poco", "Medio", "Molto"), levels.indexOf(portraitBlurLevel)) { tapped(); setPortraitBlurLevel(levels[it]) })
                 flash(); timer(); ratio()
             }
-            PhotoMode.NIGHT -> { if (flashIsScreen()) flash(); timer(); macro(); ratio() }
+            PhotoMode.NIGHT -> {
+                if (flashIsScreen()) flash()
+                timer(); macro(); ratio()
+                if (nightFocusOffered()) rows.add(SettingRow("Messa a fuoco", listOf("Auto", "Paesaggio"), if (nightFar) 1 else 0) { tapped(); setNightFar(it == 1) })
+            }
             else -> {
                 flash(); timer(); macro(); ratio()
                 if (highResAvailable()) {
@@ -7606,7 +7621,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
      * vede andare avanti e indietro.
      */
     private fun triggerCenterAutoFocus() {
-        if (!continuousAutoFocusEnabled || manualFocusDist != null || isAfAeLocked) return
+        if (!continuousAutoFocusEnabled || heldFocus != null || isAfAeLocked) return
         if (isVideoMode || isQuickVideoRebindSession || activeRecording != null) return
         if (isDualStreamZoomActive) {
             dualStreamController?.triggerAfAe(0.5f, 0.5f, lockAfAe = false)
@@ -7645,8 +7660,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         // La luce la misura la fotocamera nel punto toccato: non c'è niente da regolare
         binding.focusView.aim(x, y, lockAfAe)
 
-        if (manualFocusDist != null) {
+        if (heldFocus != null) {
             manualFocusDist = null
+            nightFar = false
+            savePreferences()
             applyCamera2ProControls()
             refreshScreen()
         }
@@ -7979,7 +7996,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             opticalStabilizationEnabled = opticalStabilizationEnabled,
             manualIso = manualExposureNow()?.iso,
             manualShutterNs = manualExposureNow()?.ns,
-            manualFocusDist = manualFocusDist,
+            manualFocusDist = heldFocus,
             evCompensation = evCompensation.coerceIn(evRange.lower, evRange.upper),
             awbMode = wbModes[wbModeIndex].second,
             flashMode = flashMode.ordinal,
@@ -8093,7 +8110,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             opticalStabilizationEnabled = opticalStabilizationEnabled,
             manualIso = manualExposureNow()?.iso,
             manualShutterNs = manualExposureNow()?.ns,
-            manualFocusDist = manualFocusDist,
+            manualFocusDist = heldFocus,
             evCompensation = evCompensation.coerceIn(evRange.lower, evRange.upper),
             awbMode = wbModes[wbModeIndex].second,
             flashMode = flashMode.ordinal
@@ -8399,7 +8416,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             !alreadySharp &&
             !isFrontCamera &&
             continuousAutoFocusEnabled &&
-            manualFocusDist == null &&
+            heldFocus == null &&
             !isAfAeLocked &&
             boundCam != null &&
             binding.previewView.width > 0 &&
@@ -9605,6 +9622,73 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         refreshScreen()
     }
 
+    /** Stabilizzazione del video, su sì o no: si sceglie quando nasce la sessione, cambiarla al volo fermerebbe l'immagine. */
+    private var videoSteady = true
+
+    private fun steadyOffered(facts: CameraFacts? = activeFacts): Boolean =
+        facts != null && (facts.previewStabilization || facts.video?.stabilization == true)
+
+    private fun setVideoSteady(on: Boolean) {
+        if (activeRecording != null || videoSteady == on) return
+        videoSteady = on
+        savePreferences()
+        refreshScreen()
+        if (isVideoMode) bindCameraUseCases(animateTransition = true)
+    }
+
+    /** La Notturna del telefono accetta di tenere fermo il fuoco? Null finché non si sa: chiederglielo è lento. */
+    @Volatile private var nightTakesFocus: Boolean? = null
+    private var nightFocusHeld = false
+
+    private fun nightFocusOffered(): Boolean =
+        !isFrontCamera && minFocusDistance > 0f && (activeExtensionMode == ExtensionMode.NONE || nightTakesFocus == true)
+
+    private fun setNightFar(on: Boolean) {
+        if (nightFar == on) return
+        nightFar = on
+        savePreferences()
+        applyCamera2ProControls()
+        refreshScreen()
+        if (!on) scheduleAutoRefocus(120L)
+    }
+
+    /** L'unico comando che si dà alla Notturna del telefono, e solo se dichiara di accettarlo: il fuoco fermo all'infinito. */
+    private fun holdNightFocus(boundCamera: Camera) {
+        val far = farFocus
+        if (far == nightFocusHeld) return
+        nightFocusHeld = far
+        try {
+            val control = Camera2CameraControl.from(boundCamera.cameraControl)
+            if (far) {
+                control.setCaptureRequestOptions(
+                    CaptureRequestOptions.Builder()
+                        .setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
+                        .setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, 0f)
+                        .build()
+                )
+            } else {
+                control.clearCaptureRequestOptions()
+            }
+        } catch (e: Exception) {
+            shotLog.event("fuoco fermo in Notturna rifiutato: ${e.message.orEmpty().take(80)}")
+        }
+    }
+
+    /** Una volta sola, e da un altro thread: la risposta arriva da un altro programma del telefono. */
+    private fun askNightFocus(cameraId: String) {
+        if (nightTakesFocus != null) return
+        nightTakesFocus = false
+        Thread({
+            val takes = CameraFacts.nightTakesFocus(applicationContext, cameraId)
+            runOnUiThread {
+                nightTakesFocus = takes
+                if (!takes || isDestroyed) return@runOnUiThread
+                applyCamera2ProControls()
+                if (isSettingsPanelVisible) syncRows()
+            }
+        }, "GcamPro-Notturna").start()
+    }
+
     private fun setNightVideoEvBoost(steps: Int) {
         nightVideoEvBoostSteps = steps
         savePreferences()
@@ -9616,7 +9700,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun choicesNow() = ModeChoices.Choice(
         flashMode.ordinal, timerSeconds, photoAspectRatio == PhotoAspectRatio.RATIO_16_9, videoResolution == VideoResolution.UHD_4K,
-        wantedVideoFps, hevcVideoEnabled, macroChoice.ordinal
+        wantedVideoFps, hevcVideoEnabled, macroChoice.ordinal, videoSteady, nightFar
     )
 
     /**
@@ -9644,6 +9728,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             videoResolution = if (c.uhd) VideoResolution.UHD_4K else VideoResolution.FHD_1080P
             if (c.fps in VideoResolution.UHD_4K.supportedFps) { if (night) nightVideoFps = c.fps else videoFps = c.fps }
             hevcVideoEnabled = c.hdr
+            videoSteady = c.steady
+        } else {
+            nightFar = c.far
         }
         val ratio = if (c.wide) PhotoAspectRatio.RATIO_16_9 else PhotoAspectRatio.RATIO_4_3
         val changes = !isVideoMode && ratio != photoAspectRatio

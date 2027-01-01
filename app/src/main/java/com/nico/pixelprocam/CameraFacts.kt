@@ -4,6 +4,10 @@ import android.content.Context
 import android.graphics.ImageFormat
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraExtensionCharacteristics
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
+import android.os.Build
 import android.telephony.TelephonyManager
 import android.util.Range
 import android.util.Size
@@ -172,6 +176,18 @@ class CameraFacts private constructor(private val info: CameraInfo) {
                 null
             }
             return CameraChoices.antiFlicker(modes, country)
+        }
+
+        /** La Notturna del telefono accetta un fuoco fermo? Interrogarla può voler dire avviare un altro programma: mai dal thread principale. */
+        fun nightTakesFocus(context: Context, cameraId: String): Boolean {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
+            return try {
+                val keys = context.getSystemService(CameraManager::class.java).getCameraExtensionCharacteristics(cameraId)
+                    .getAvailableCaptureRequestKeys(CameraExtensionCharacteristics.EXTENSION_NIGHT)
+                CaptureRequest.LENS_FOCUS_DISTANCE in keys && CaptureRequest.CONTROL_AF_MODE in keys
+            } catch (_: Throwable) {
+                false
+            }
         }
 
         fun of(info: CameraInfo): CameraFacts? = try {

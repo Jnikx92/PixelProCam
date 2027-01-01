@@ -231,7 +231,8 @@ def colours(img):
 
 def style(p, name):
     """Sceglie uno stile toccandone il nome; se non è in vista fa scorrere la riga."""
-    for _ in range(6):
+    before, calm = None, False
+    for _ in range(9):
         nodes = p.dump()
         n = by_desc(p, f"Stile {name}", nodes)
         wide = p.find("rootLayout", nodes)
@@ -242,9 +243,16 @@ def style(p, name):
         row = p.find("styleScroll", nodes)
         if not row:
             raise Fail("riga degli stili non presente")
-        to_right = not n or n.cx >= wide.r - 20
-        a, b = (row.r - 60, row.l + 60) if to_right else (row.l + 60, row.r - 60)
-        p.swipe(a, row.cy, b, row.cy, 350)
+        # Chi non è in vista non si legge: da che parte stia lo dicono i nomi che si vedono
+        seen = [SHOWN.index(m.desc[6:]) for m in nodes if m.desc.startswith("Stile ") and m.desc[6:] in SHOWN]
+        to_right = n.cx >= wide.r - 20 if n else not seen or not name in SHOWN or max(seen) < SHOWN.index(name)
+        # Superato il nome, la riga si sposta piano e di poco: su un telefono emulato lento la spinta la porta in fondo
+        calm = calm or (before is not None and to_right != before)
+        before = to_right
+        reach = (row.r - row.l - 120) // (3 if calm else 1)
+        mid = (row.l + row.r) // 2
+        a, b = (mid + reach // 2, mid - reach // 2) if to_right else (mid - reach // 2, mid + reach // 2)
+        p.swipe(a, row.cy, b, row.cy, 1400 if calm else 350)
         time.sleep(0.9)
     raise Fail(f"stile {name} non trovato")
 
@@ -906,6 +914,37 @@ def t_own(p):
     p.start()
     p.check_live("riaperta", 30)
     timer("Ritratto", "10")
+
+    # Le voci che ha una sezione sola: il fuoco della Notturna e la stabilizzazione del video. Non tutti i telefoni le offrono
+    def own(go_there, name, off, on):
+        go_there()
+        open_panel(p)
+        pic(p, f"voci_{name}".replace(" ", "_"))
+        if not by_desc(p, off):
+            close_panel(p)
+            return f"{name}: voce non offerta"
+        chosen(off, name)
+        tap_desc(p, on, settle=2.0)
+        close_panel(p)
+        p.vf = None
+        p.check_live(f"{name}, {on}", 30)
+        return f"{name}: {on}"
+
+    said = [own(lambda: mode(p, "Notturna"), "Notturna", "Messa a fuoco: Auto", "Messa a fuoco: Paesaggio")]
+    said.append(own(lambda: (go(p, "Video"), time.sleep(2)), "Video", "Stabilizzazione: On", "Stabilizzazione: Off"))
+    mode(p, "Notturno")
+    open_panel(p)
+    pic(p, "voci_Notturno")
+    if by_desc(p, "Stabilizzazione: On"):
+        raise Fail("la stabilizzazione non è tra le voci del Notturno")
+    close_panel(p)
+    go(p, "Foto")
+    time.sleep(2)
+    if "Paesaggio" in said[0]:
+        mode(p, "Notturna")
+        until(lambda: chosen("Messa a fuoco: Paesaggio", "Notturna"))
+        close_panel(p)
+    return "; ".join(said)
 
 
 @test("Dietro: Notturna, Ritratto, voci della Macro e zoom", "schermata")

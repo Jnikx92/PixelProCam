@@ -24,6 +24,9 @@ import java.util.Locale
  */
 object CameraDiagnostics {
 
+    /** CameraExtensionCharacteristics.EXTENSION_EYES_FREE_VIDEOGRAPHY, da Android 15: un video tenuto fermo dal telefono. */
+    private const val STEADY_VIDEO = 5
+
     fun buildReport(context: Context, session: List<Pair<String, String>>): String {
         val sb = StringBuilder(16_384)
         sb.appendLine("GcamPro - diagnostica fotocamera")
@@ -239,6 +242,16 @@ object CameraDiagnostics {
                     .joinToString { extensionName(it) }
                     .ifEmpty { "nessuna" }
             }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) for (type in listOf(CameraExtensionCharacteristics.EXTENSION_NIGHT, STEADY_VIDEO)) {
+                line("estensione ${extensionName(type)}") {
+                    val ext = manager.getCameraExtensionCharacteristics(id)
+                    if (type !in ext.supportedExtensions) return@line null
+                    val live = topSizes(ext.getExtensionSupportedSizes(type, SurfaceTexture::class.java).toTypedArray(), 4)
+                    val stills = topSizes(ext.getExtensionSupportedSizes(type, ImageFormat.JPEG).toTypedArray(), 2)
+                    val keys = ext.getAvailableCaptureRequestKeys(type).map { it.name.removePrefix("android.") }.sorted()
+                    "mirino $live; foto $stills; comandi ${keys.joinToString()}"
+                }
+            }
         }
     }
 
@@ -248,6 +261,7 @@ object CameraDiagnostics {
         CameraExtensionCharacteristics.EXTENSION_BOKEH -> "BOKEH"
         CameraExtensionCharacteristics.EXTENSION_HDR -> "HDR"
         CameraExtensionCharacteristics.EXTENSION_NIGHT -> "NOTTURNA"
+        STEADY_VIDEO -> "VIDEO STABILE"
         else -> "tipo $type"
     }
 
