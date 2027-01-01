@@ -137,6 +137,18 @@ def until(fn, sec=26):
             time.sleep(0.8)
 
 
+def comes(p, rid, what, sec=22):
+    """Aspetta che [rid] compaia e ritorna ciò che c'è sullo schermo in quel momento."""
+    end = time.time() + sec
+    while True:
+        nodes = p.dump()
+        if p.find(rid, nodes):
+            return nodes
+        if time.time() > end:
+            raise Fail(what)
+        time.sleep(0.7)
+
+
 def names_ok(p, where, nodes=None):
     """I nomi degli stili: quello scelto in mezzo. In 16:9 e nei video la riga sta dentro il vetro e non ne tocca il bordo."""
     nodes = nodes or p.dump()
@@ -486,9 +498,8 @@ def t_open(p):
     i = good_photo(p, p.shoot()[0])
     time.sleep(1.0)
     pic(p, "dopo_lo_scatto_social")
-    nodes = p.dump()
-    if not p.find("quickShareDock", nodes):
-        raise Fail("dopo lo scatto i social non compaiono")
+    # Su un telefono emulato la foto può arrivare anche dopo parecchi secondi, e i social compaiono con lei
+    nodes = comes(p, "quickShareDock", "dopo lo scatto i social non compaiono")
     time.sleep(6.5)
     if p.find("quickShareDock"):
         raise Fail("i social non se ne vanno da soli")
@@ -1016,6 +1027,7 @@ def t_rest(p):
     if p.find("styleScroll") or not p.focused():
         raise Fail("Indietro con gli stili aperti deve chiudere solo quelli")
     p.tap("btnQuickShareToggle", settle=1.0)
+    comes(p, "quickShareDock", "i social non si aprono")
     pic(p, "social")
     tap_desc(p, "Altre app", settle=3)
     if p.focused():
@@ -1207,6 +1219,8 @@ def main():
     p_start = c.Phone.start
 
     def start(self, wait=4.0, extra=""):
+        # La finestra «Condividi con» rimasta aperta da una prova prima sta nella stessa pila dell'app, e le resterebbe davanti
+        self.sh("am force-stop com.android.intentresolver")
         self.started = p_start(self, wait, extra)
         return self.started
     c.Phone.start = start
