@@ -7350,7 +7350,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
             ManualTool.TIME -> {
                 val valid = getValidShutterValues()
                 val ns = manualShutterNs
-                Triple(valid.size.coerceAtLeast(1), if (ns == null) 0 else valid.indices.minByOrNull { abs(valid[it] - ns) }!! + 1, if (manualExposureMissing()) "Solo automatico" else ns?.let { formatShutter(it) } ?: "Auto")
+                Triple(valid.size.coerceAtLeast(1), if (ns == null) 0 else (valid.indices.minByOrNull { abs(valid[it] - ns) } ?: -1) + 1, if (manualExposureMissing()) "Solo automatico" else ns?.let { formatShutter(it) } ?: "Auto")
             }
             ManualTool.ISO -> {
                 val iso = manualIso
