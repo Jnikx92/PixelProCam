@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.Bundle
+import android.os.PowerManager
 import androidx.core.content.ContextCompat
 
 /** Aperta da un'altra app che vuole una foto o un video: sta sopra a quell'app, e quando ha finito si chiude. */
@@ -25,7 +26,9 @@ class LockedActivity : MainActivity() {
      */
     private val screenOff = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (!isShooting) finish()
+            // Ad app ferma l'avviso arriva solo quando la si riapre, a schermo già acceso: ascoltandolo si chiuderebbe la fotocamera appena aperta
+            val lit = (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isInteractive == true
+            if (!lit && !isShooting) finish()
         }
     }
 
