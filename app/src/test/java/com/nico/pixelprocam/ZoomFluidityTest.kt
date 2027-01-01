@@ -134,7 +134,7 @@ class ZoomFluidityTest {
             for (f in images.filter { it.arrives <= t }) {
                 images.remove(f)
                 model.onFrameLatched(ns(f.ts), ns(f.arrives))
-                film.add(f.arrives to exp(model.recordedLog(ns(f.ts))))
+                film.add(f.arrives to exp(model.film.next(model.screenTime(ns(f.ts)), ln(f.zoom), 0.0)))
                 if (ring.size >= 6) {
                     val now = showing
                     val old = ring.filter { it !== now && (now == null || it.ts < now.ts) }.minByOrNull { it.ts }
@@ -979,10 +979,10 @@ class ZoomFluidityTest {
         val zoom = ln(5.0)
         // La lente nuova vede tutto spostato del 25% dello schermo e più scuro del 20%
         val move = 0.25 / 5
-        bridge.begin(1_000_000_000L, 0.0, 0.0, move, 0.0, floatArrayOf(1.25f, 1.25f, 1.25f), zoom, LensBridge.FADE_S)
+        bridge.begin(1_000_000_000L, 0.0, 0.0, move, 0.0, zoom, LensBridge.FADE_S)
         assertEquals("parte esattamente dov'era", move, bridge.offsetX, 1e-9)
         assertEquals(1f, bridge.oldAlpha, 0f)
-        assertEquals(1.25f, bridge.gain[1], 0.001f)
+        assertEquals("con la luce di prima", 1.0, bridge.lightLeft, 1e-9)
         var before = bridge.offsetX
         var fastest = 0.0
         var t = 1_000_000_000L
@@ -994,18 +994,17 @@ class ZoomFluidityTest {
         }
         assertTrue("al massimo ${fastest * 100}% di schermo per immagine", fastest < 0.025)
         assertEquals(0.0, bridge.offsetX, 1e-6)
-        assertEquals(1f, bridge.gain[1], 0.001f)
+        assertEquals(0.0, bridge.lightLeft, 1e-9)
         assertFalse(bridge.active)
     }
 
     @Test
     fun `senza margine lo spostamento non scopre mai i bordi`() {
         val bridge = LensBridge()
-        assertEquals("fotogramma grande quanto lo schermo", 0.0, bridge.limited(0.1, 0.0, ln(5.0), ln(5.0)), 1e-9)
+        assertEquals("fotogramma grande quanto lo schermo", 0.0, bridge.room(0.1, 0.0, ln(5.0), ln(5.0)), 1e-9)
         // Fotogramma largo il doppio: avanza metà schermo per parte
         val free = (1 / 2.5 - 1 / 5.0) / 2
-        assertEquals(free, bridge.limited(0.5, 0.0, ln(5.0), ln(2.5)), 1e-9)
-        assertEquals(-0.01, bridge.limited(-0.01, 0.0, ln(5.0), ln(2.5)), 1e-9)
+        assertEquals(free, bridge.room(0.5, 0.0, ln(5.0), ln(2.5)), 1e-9)
     }
 
     @Test
@@ -1017,7 +1016,7 @@ class ZoomFluidityTest {
             var shown = ln(12.0)
             val move = side * screenMove / 12.0
             var t = 1_000_000_000L
-            bridge.begin(t, 0.0, 0.0, move, 0.0, null, shown, LensBridge.FADE_WIDER_S)
+            bridge.begin(t, 0.0, 0.0, move, 0.0, shown, LensBridge.FADE_WIDER_S)
             repeat(90) {
                 t += 16_666_667L
                 shown = max(ln(0.6), shown + speed / 60)

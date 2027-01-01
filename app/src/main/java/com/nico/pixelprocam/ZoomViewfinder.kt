@@ -34,8 +34,11 @@ interface ZoomPainter {
     /** Fa girare una volta a vuoto un programma dello zoom, [step] da 0 a 2: il primo uso è lento. */
     fun warm(step: Int, compositor: ZoomCompositor, camera: Int)
 
-    /** Il fotogramma della fotocamera, intero e senza passaggi in corso. [recording]: va nel filmato, non nel mirino. */
-    fun paintCamera(camera: Int, width: Int, height: Int, matrix: FloatArray, recording: Boolean)
+    /**
+     * Il fotogramma della fotocamera, intero e senza passaggi in corso. [gain] = correzione di luce e colori di questa lente (rosso,
+     * verde, blu); [recording]: va nel filmato, non nel mirino.
+     */
+    fun paintCamera(camera: Int, width: Int, height: Int, matrix: FloatArray, gain: FloatArray, recording: Boolean)
 
     /** Ciò che si vede nel mirino durante uno zoom. */
     fun paintViewfinder(compositor: ZoomCompositor, matrix: FloatArray)
@@ -190,6 +193,7 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
     }, onCrossing = { diary.lens(it) }).also { c ->
         c.onZoomSeen = { onZoomSeen?.invoke(exp(it).toFloat()) }
         c.onGlance = { onGlance?.invoke(it) }
+        c.films = painter != null
     }
     private val drawMatrix = FloatArray(16)
     /**
@@ -626,8 +630,8 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
     }
 
     /**
-     * Video: ogni fotogramma va subito nel filmato, prima di tutto il resto. A zoom fermo filmato e mirino usano
-     * l'immagine della fotocamera così com'è; durante uno zoom passano dal compositore.
+     * Video: ogni fotogramma va subito nel filmato, prima di tutto il resto. A zoom fermo filmato e mirino usano l'immagine della
+     * fotocamera così com'è; durante uno zoom passano dal compositore, e il filmato può finire il movimento un po' dopo il mirino.
      */
     private fun onVideoFrame(input: Input, painter: ZoomPainter) {
         val count = input.pending
@@ -648,7 +652,8 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
                     // Con la Macro l'immagine è ingrandita anche a zoom fermo, e il filmato con lei
                     compositor.known && (compositor.animating || !model.isIdle(now) || compositor.upscale > 1.003)
                 }
-                if (moving && compositor.isWaiting(input.ts)) filmTs = input.ts else film(input, painter, moving)
+                val films = moving || compositor.filming
+                if (films && compositor.isWaiting(input.ts)) filmTs = input.ts else film(input, painter, films)
                 if (moving) {
                     startLoop()
                     compare()
@@ -656,7 +661,7 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
                     for (output in outputs) {
                         if (output.recording || output.miniature) continue
                         paint(output, input.matrix, input.ts) { matrix ->
-                            painter.paintCamera(input.textureId, input.width, input.height, matrix, false)
+                            painter.paintCamera(input.textureId, input.width, input.height, matrix, compositor.restGain, false)
                         }
                     }
                     log?.shown(input.ts, System.nanoTime(), exp(compositor.shownLog), compositor.pace, compositor.inRush, wide = false)
@@ -675,12 +680,13 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
     private fun film(input: Input, painter: ZoomPainter, moving: Boolean) {
         filmTs = 0L
         if (input.released || outputs.none { it.recording }) return
+        if (!moving) compositor.filmStill()
         val direct = !moving || compositor.prepareRecording(input.ts)
         for (output in outputs) {
             if (!output.recording) continue
             paint(output, input.matrix, input.ts) { matrix ->
                 if (moving) painter.paintRecording(compositor, matrix, if (direct) input.textureId else 0)
-                else painter.paintCamera(input.textureId, input.width, input.height, matrix, true)
+                else painter.paintCamera(input.textureId, input.width, input.height, matrix, compositor.restGain, true)
             }
         }
     }

@@ -52,10 +52,15 @@ class ZoomCompositor(
         private const val RUSH_CALM_NS = 140_000_000L
         // Una dissolvenza già cominciata si porta a termine: ricominciandola a ogni fotogramma l'immagine vecchia non se ne va mai
         private const val FADE_BUSY = 0.10f
+        /** Nel filmato, a lente appena cambiata: quanto può mancare ai bordi, che intanto copre l'immagine di prima (ln). */
+        private const val FILM_COVER = 0.15
         // Finito uno sguardo largo, per quanto possono ancora arrivare immagini di quello zoom
         private const val GLANCE_TAIL_NS = 700_000_000L
         // Dopo l'ultimo cambio di zoom si continua a guardare per un po': la lente nuova può arrivare in ritardo
         private const val WATCH_NS = 700_000_000L
+        // Dopo quanto la lente nuova ha assestato esposizione e colori, e si può dire quanto è diversa dall'altra
+        private const val TINT_NS = 560_000_000L
+        private const val TINT_LATEST_NS = 690_000_000L
         private const val CROSSING_NS = 600_000_000L
         private const val HELD_NS = 90_000_000L
         private const val SHARP_SPAN = 0.85f
@@ -380,15 +385,30 @@ class ZoomCompositor(
         val backGain = floatArrayOf(1f, 1f, 1f, -1f)
     }
 
-    private val bridge = LensBridge()
+    /** Una vista che va avanti per conto suo, con il suo passaggio tra lenti: lo schermo, o il filmato. */
+    private class Scene {
+        val bridge = LensBridge()
+        val look = Look()
+        /** L'immagine che si dissolve sopra quella nuova. Due: una può servire a disegnare l'altra. */
+        val old = arrayOfNulls<Picture>(2)
+        var oldIndex = 0
+        var frozenX = 0.0
+        var frozenY = 0.0
+        /** Luminosità (ln, rosso verde blu) che si vedeva quando è cominciato il passaggio: vedi [lightOf]. */
+        val light = DoubleArray(3)
+        val oldTexture: Int get() = old[oldIndex]?.texture ?: 0
+    }
+
+    private val screen = Scene()
+    private val film = Scene()
+    private val bridge = screen.bridge
+    private val look = screen.look
     private val around = ZoomMiniature.Back()
     /** Da quando lo sfondo si vede; 0 = non si vede. */
     private var backedNs = 0L
     val memory = LensMemory()
     private var stillSinceNs = 0L
     private val plan = ZoomSyncModel.Plan()
-    private val look = Look()
-    private val recording = Look()
     private val slots = ArrayList<Slot>()
     private var bufferW = 0
     private var bufferH = 0
@@ -408,8 +428,6 @@ class ZoomCompositor(
     private var thumbCenter = 0
     private var thumbTap = 0
     private var plain: Pass? = null
-    private var oldPictures = arrayOfNulls<Picture>(2)
-    private var oldIndex = 0
     private var thumb: Picture? = null
     private var aligner: LensAligner? = null
     private var thumbBuffer: ByteBuffer? = null
@@ -526,8 +544,6 @@ class ZoomCompositor(
     /** Con chi si confrontano i fotogrammi mentre si tiene fermo: sempre lo stesso, così gli errori non si sommano. */
     private var anchor: Slot? = null
     private var anchorTs = 0L
-    private var frozenX = 0.0
-    private var frozenY = 0.0
     private val seenTs = LongArray(64)
     private val seenAt = Array(64) { FloatArray(3) }
     private var seenCount = 0
@@ -570,7 +586,10 @@ class ZoomCompositor(
         width = (w * shrink).roundToInt().coerceAtLeast(1)
         height = (h * shrink).roundToInt().coerceAtLeast(1)
         repeat(RING) { slots.add(Slot(picture(width, height))) }
-        for (i in 0..1) oldPictures[i] = picture(width, height)
+        for (i in 0..1) {
+            screen.old[i] = picture(width, height)
+            if (films) film.old[i] = picture(width, height)
+        }
         val a = newAligner()
         thumb = picture(a.canvasW, a.canvasH + a.windowH)
         thumbBuffer = ByteBuffer.allocateDirect(a.canvasW * (a.canvasH + a.windowH) * 4).order(ByteOrder.nativeOrder())
@@ -596,6 +615,10 @@ class ZoomCompositor(
         crossingUntil = 0L
         usualMove = 0.01
         bridge.clear()
+        film.bridge.clear()
+        film.look.slot = null
+        filmedTs = 0L
+        lensStep = null
         rushing = false
         model.rushing = false
         glance.reset()
@@ -676,7 +699,7 @@ class ZoomCompositor(
     /** Disegna una volta la miniatura dove non si vede: il primo uso di un programma è lento. */
     fun warmMiniature(custom: ZoomMiniature.Pass?) {
         val slot = look.slot ?: return
-        val target = oldPictures[1 - oldIndex] ?: return
+        val target = screen.old[1 - screen.oldIndex] ?: return
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, target.fbo)
         GLES20.glViewport(0, 0, 64, 64)
         custom?.let { GLES20.glUseProgram(it.program) }
@@ -691,10 +714,10 @@ class ZoomCompositor(
     /** Lo stesso per un programma altrui. [camera] > 0 = legge dalla texture della fotocamera. */
     fun warm(pass: Pass, camera: Int) {
         if (look.slot == null) return
-        val target = oldPictures[1 - oldIndex] ?: return
+        val target = screen.old[1 - screen.oldIndex] ?: return
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, target.fbo)
         GLES20.glViewport(0, 0, 64, 64)
-        bind(pass, IDENTITY, look, camera)
+        bind(pass, IDENTITY, screen, camera)
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
     }
 
@@ -754,8 +777,10 @@ class ZoomCompositor(
 
         val before = look.slot
         val backed = plan.known && model.backLog < plan.frameLog && plan.frameLog > plan.shownLog + BACK_GAP
-        if (rushing) bridge.rush()
-        else if (before != null && before !== slot && slot.view == before.view) bridge.carry(slot.x - before.x, slot.y - before.y)
+        if (rushing) {
+            bridge.rush()
+            if (before != null && plan.known && slot.view != before.view) relight(screen, before)
+        } else if (before != null && before !== slot && slot.view == before.view) bridge.carry(slot.x - before.x, slot.y - before.y)
         if (before != null && before !== slot && plan.known && !rushing) {
             val span = exp(plan.frameLog - plan.shownLog)
             val free = bridge.oldAlpha < 0.02f
@@ -765,21 +790,21 @@ class ZoomCompositor(
                     bridge.carry(slot.x - before.x - slot.lensX + before.lensX, slot.y - before.y - slot.lensY + before.lensY)
                 }
                 slot.view != before.view -> crossTo(
-                    slot, nowNs,
+                    screen, slot, nowNs,
                     // Se le due immagini non combaciano, sovrapposte a lungo si vedrebbero doppie
                     if (slot.doubtful) LensBridge.FADE_DOUBTFUL_S
                     else if (plan.frameLog < look.shownLog - 0.10) LensBridge.FADE_WIDER_S else LensBridge.FADE_S
                 )
                 // È arrivata l'immagine larga dal vivo: prende il posto dello sfondo sfumando
-                !backed && backedNs != 0L && free -> crossTo(slot, nowNs, BACK_FADE_S)
+                !backed && backedNs != 0L && free -> crossTo(screen, slot, nowNs, BACK_FADE_S)
                 // Stessa lente ma campo molto più largo: la nuova immagine, ingrandita, è di colpo più morbida. Quella
                 // nitida di prima resta sopra un attimo e si dissolve mentre lo zoom prende velocità
-                free && look.nowMap[2] > SHARP_SPAN && span < SOFT_SPAN -> crossTo(slot, nowNs, LensBridge.FADE_WIDER_S)
+                free && look.nowMap[2] > SHARP_SPAN && span < SOFT_SPAN -> crossTo(screen, slot, nowNs, LensBridge.FADE_WIDER_S)
                 // Stessa lente, ma misurata un po' più stretta: il bordo lo copre ciò che si vedeva fino a un attimo fa
-                !backed && !bridge.oldValid && plan.frameLog > plan.shownLog + 0.002 -> crossTo(slot, nowNs, LensBridge.FADE_SHARPER_S)
+                !backed && !bridge.oldValid && plan.frameLog > plan.shownLog + 0.002 -> crossTo(screen, slot, nowNs, LensBridge.FADE_SHARPER_S)
                 // Il contrario: per un po' si è ingrandita la stessa immagine, e quella nuova è di colpo più nitida
                 free && span > look.nowMap[2] * 1.22f && (slot.ts - before.ts > HELD_NS || span > look.nowMap[2] * 1.6f) ->
-                    crossTo(slot, nowNs, LensBridge.FADE_SHARPER_S)
+                    crossTo(screen, slot, nowNs, LensBridge.FADE_SHARPER_S)
             }
         }
         bridge.covering = !backed && plan.known && plan.frameLog > plan.shownLog + 0.0008
@@ -791,7 +816,7 @@ class ZoomCompositor(
         hold.update(nowNs, slot.x - slot.lensX, slot.y - slot.lensY, plan.shownLog, frame, mini.unitLog, holding && plan.known)
         look.heldX = hold.x
         look.heldY = hold.y
-        compose(look, slot, plan.shownLog, plan.frameLog, bridge.visibleX + hold.x, bridge.visibleY + hold.y)
+        compose(screen, slot, plan.shownLog, plan.frameLog, bridge.visibleX + hold.x, bridge.visibleY + hold.y)
         dressBack(slot, nowNs, backed)
         remember(slot.ts)
 
@@ -914,12 +939,28 @@ class ZoomCompositor(
     /** Immagine ferma e passaggi finiti: la scala vera riparte da quella dichiarata. */
     private fun settle(nowNs: Long) {
         learnTrip()
+        learnTint()
         if (bridge.oldValid || comparison != null || nowNs < lastSettleNs + 100_000_000L) return
         lastSettleNs = nowNs
         if (model.drift == 0.0 || !model.isIdle(nowNs) || newest { true }?.let { it.placed && it.ts >= watchUntil } != true) return
         val d = model.settle()
         for (s in slots) s.shift -= d
         mini.rebase(d)
+    }
+
+    /** Un cambio di lente appena misurato: con che luce e colori si è partiti. */
+    private class LensStep(val from: String, val to: String, val tone: DoubleArray, val ts: Long)
+    private var lensStep: LensStep? = null
+
+    /** La lente nuova si è assestata, e i confronti l'hanno seguita fin qui: si impara quanto la sua resa è diversa. */
+    private fun learnTint() {
+        val c = lensStep ?: return
+        val s = newest { it.placed } ?: return
+        if (rushing || s.label != c.to || s.ts - c.ts > TINT_LATEST_NS) lensStep = null
+        else if (s.ts - c.ts >= TINT_NS) {
+            lensStep = null
+            memory.learnTint(c.from, c.to, DoubleArray(3) { s.tone[it] - c.tone[it] })
+        }
     }
 
     /** Arrivati a un pulsante, e con la stessa vista da qualche fotogramma: si impara di quanto il dichiarato sbagliava. */
@@ -1455,6 +1496,7 @@ class ZoomCompositor(
             if (changed) {
                 enter(fresh)
                 lensAligned++
+                if (old.label != fresh.label) lensStep = LensStep(old.label, fresh.label, old.tone.copyOf(), fresh.ts)
                 if (old.label != fresh.label && m.whole) memory.learn(old.label, fresh.label, moveX - handX, moveY - handY, System.nanoTime())
                 onCrossing(
                     "%.1fx scala %+.1f%% spostata %+.0f%% %+.0f%% luce %+.0f%% (%.2f)".format(
@@ -1652,39 +1694,94 @@ class ZoomCompositor(
 
     /** Disegna nella superficie attiva. [matrix] porta dalle coordinate dello schermo a quelle del fotogramma. */
     fun draw(matrix: FloatArray) {
-        plain?.let { bind(it, matrix, look) }
+        plain?.let { bind(it, matrix, screen) }
     }
 
     /** Come [draw], ma con un programma proprio, già attivo e con le sue variabili impostate. */
-    fun drawWith(pass: Pass, matrix: FloatArray) = bind(pass, matrix, look)
+    fun drawWith(pass: Pass, matrix: FloatArray) = bind(pass, matrix, screen)
 
-    /**
-     * Prepara l'immagine per il filmato: il fotogramma [ts], appena arrivato, con lo zoom che gli spetta. Ritorna true se
-     * si può prendere dalla fotocamera a piena risoluzione; false se quel fotogramma non va ancora mostrato (inquadra
-     * troppo poco, è di una lente nuova, o di colpo molto più largo): allora il filmato ripete quello del mirino, che al
-     * prossimo aggiornamento comincia il passaggio.
-     */
-    fun prepareRecording(ts: Long): Boolean {
-        val shown = model.recordedLog(ts)
-        val wanted = if (shown.isNaN()) look.shownLog else shown + model.drift
-        val fresh = slots.firstOrNull { it.filled && it.ts == ts && it.known && it.placed }
-        val zoom = if (fresh != null) fresh.zoom + fresh.shift else Double.NaN
-        val sudden = look.nowMap[2] > SHARP_SPAN && exp(zoom - wanted) < SOFT_SPAN && bridge.oldAlpha < 0.02f
-        if (fresh != null && fresh.view == look.slot?.view && zoom <= wanted + 0.004 && !sudden) {
-            film(fresh, if (abs(wanted - zoom) < 0.0004) zoom else max(wanted, zoom), zoom)
-            return true
-        }
-        val covered = bridge.oldValid && plan.frameLog > plan.shownLog
-        look.slot?.let { film(it, if (covered) plan.shownLog else max(wanted, plan.frameLog), plan.frameLog) }
-        return false
+    /** C'è un filmato da scrivere: il suo passaggio tra lenti ha bisogno di due immagini in più. */
+    var films = false
+
+    /** Il filmato sta finendo un movimento che il mirino ha già fatto, o un passaggio tra lenti. */
+    val filming: Boolean get() = filmedTs != 0L && (model.film.behind || film.bridge.active || film.look.nowMap[2] < 0.997f)
+    private var filmedTs = 0L
+
+    /** Il filmato torna all'immagine della fotocamera così com'è. */
+    fun filmStill() {
+        filmedTs = 0L
+        film.look.slot = null
+        film.bridge.clear()
     }
 
-    private fun film(slot: Slot, shown: Double, frameLog: Double) = compose(
-        recording, slot, shown, frameLog, bridge.limitedX(shown, frameLog), bridge.limitedY(shown, frameLog)
-    )
+    /**
+     * Prepara l'immagine per il filmato: il fotogramma [ts], appena arrivato, con lo zoom che gli spetta ([FilmZoom]). Il filmato ha
+     * i suoi passaggi tra lenti, perché nel mirino possono essere già finiti. Ritorna true se si può prendere dalla fotocamera a
+     * piena risoluzione; false se di quel fotogramma non si sa ancora abbastanza: allora si ripete quello di prima.
+     */
+    fun prepareRecording(ts: Long): Boolean {
+        val l = film.look
+        val b = film.bridge
+        val clock = model.screenTime(ts)
+        if (filmedTs == 0L || l.slot?.filled != true) {
+            // Comincia adesso a muoversi: fino al fotogramma di prima era l'immagine della fotocamera così com'è
+            b.clear()
+            (newest { it.placed && it.ts < ts } ?: newest { it.placed })?.let { compose(film, it, it.zoom + it.shift, it.zoom + it.shift, 0.0, 0.0) }
+        }
+        filmedTs = ts
+        val before = l.slot
+        val fresh = slots.firstOrNull { it.filled && it.ts == ts && it.known && it.placed }
+        if (fresh == null) {
+            val same = before ?: look.slot ?: return false
+            val wall = same.zoom + same.shift
+            compose(film, same, max(wall, model.film.next(clock, wall, same.shift)), wall, b.visibleX, b.visibleY)
+            return false
+        }
+        val wall = fresh.zoom + fresh.shift
+        val changed = before != null && fresh.view != before.view
+        val shown = model.film.next(clock, wall, fresh.shift, if ((changed || b.oldValid) && !rushing) FILM_COVER else 0.0)
+        val span = exp(wall - shown)
+        val free = b.oldAlpha < 0.02f
+        when {
+            before == null -> Unit
+            rushing -> {
+                b.rush()
+                if (changed) relight(film, before)
+            }
+            changed && b.oldValid && b.oldAlpha > FADE_BUSY -> {
+                b.retarget(fresh.lensX - before.lensX, fresh.lensY - before.lensY)
+                b.carry(fresh.x - before.x - fresh.lensX + before.lensX, fresh.y - before.y - fresh.lensY + before.lensY)
+            }
+            changed -> crossTo(
+                film, fresh, clock,
+                if (fresh.doubtful) LensBridge.FADE_DOUBTFUL_S else if (wall < l.shownLog - 0.10) LensBridge.FADE_WIDER_S else LensBridge.FADE_S
+            )
+            // Stessa lente, ma l'immagine diventa di colpo più morbida, o più nitida: vedi [prepare]
+            free && l.nowMap[2] > SHARP_SPAN && span < SOFT_SPAN -> crossTo(film, fresh, clock, LensBridge.FADE_WIDER_S)
+            free && span > l.nowMap[2] * 1.6f -> crossTo(film, fresh, clock, LensBridge.FADE_SHARPER_S)
+            else -> b.carry(fresh.x - before.x, fresh.y - before.y)
+        }
+        b.covering = wall > shown + 0.0008
+        steerFilm(clock, fresh, shown)
+        b.fit(shown, wall)
+        compose(film, fresh, if (abs(shown - wall) < 0.0004) wall else shown, wall, b.visibleX, b.visibleY)
+        return true
+    }
+
+    /** Come [steer], per il filmato: dove sta andando si sa già, perché il mirino c'è passato poco fa. */
+    private fun steerFilm(nowNs: Long, slot: Slot, shown: Double) {
+        val b = film.bridge
+        val going = model.film.behind || plan.toTarget
+        val zone = zoneOf(plan.shownZoom)
+        val home = if (!going || model.lensStarts.isEmpty()) null else if (declared.size > 1) memory.home(zone) else "fascia$zone"
+        val within = if (going) max(0.26, plan.remainingS) else 0.0
+        if (!going || home == slot.label || (home == null && zoneOf(slot.zoom) == zone)) return b.update(nowNs, 0.0, 0.0, within, shown)
+        val ahead = home?.let { memory.expected(slot.label, it, System.nanoTime()) }
+        if (ahead == null) b.update(nowNs, 0.0, 0.0, -1.0, shown) else b.update(nowNs, -ahead[0], -ahead[1], within, shown)
+    }
 
     /** Disegna l'immagine preparata da [prepareRecording]. [camera] > 0 = texture della fotocamera da usare al posto della copia. */
-    fun drawRecording(pass: Pass, matrix: FloatArray, camera: Int) = bind(pass, matrix, recording, camera)
+    fun drawRecording(pass: Pass, matrix: FloatArray, camera: Int) = bind(pass, matrix, film, camera)
 
     /** Libera la memoria video dei fotogrammi: si ricrea da sola al prossimo [setUp]. */
     fun trim() {
@@ -1706,36 +1803,66 @@ class ZoomCompositor(
     }
 
     /** Congela ciò che si vede adesso e passa a [slot], già al posto giusto: la vecchia immagine si dissolve sopra. */
-    private fun crossTo(slot: Slot, nowNs: Long, seconds: Double) {
-        val target = oldPictures[1 - oldIndex] ?: return
+    private fun crossTo(scene: Scene, slot: Slot, nowNs: Long, seconds: Double) {
+        val bridge = scene.bridge
+        val look = scene.look
+        val target = scene.old[1 - scene.oldIndex] ?: return
         val pass = plain ?: return
         val before = look.slot ?: return
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, target.fbo)
         GLES20.glViewport(0, 0, width, height)
-        bind(pass, IDENTITY, look)
+        bind(pass, IDENTITY, scene)
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
-        oldIndex = 1 - oldIndex
-        frozenX = look.heldX
-        frozenY = look.heldY
+        scene.oldIndex = 1 - scene.oldIndex
+        scene.frozenX = look.heldX
+        scene.frozenY = look.heldY
+        relight(scene, before)
         // Troppo lontane per combaciare: il telefono si è mosso, oppure la misura è sbagliata. Si dissolvono e basta
         val apart = max(abs(look.x + slot.x - before.x), abs(look.y + slot.y - before.y)) * exp(look.shownLog) > LensBridge.TOO_FAR
-        if (apart) bridge.begin(
-            nowNs, 0.0, 0.0, 0.0, 0.0, FloatArray(3) { k -> exp(before.tone[k] - slot.tone[k]).toFloat() }, look.shownLog,
-            LensBridge.FADE_DOUBTFUL_S
-        ) else {
+        if (apart) bridge.begin(nowNs, 0.0, 0.0, 0.0, 0.0, look.shownLog, LensBridge.FADE_DOUBTFUL_S) else {
             // Si raccorda solo ciò che ha spostato la lente; quello che ha fatto la mano si deve vedere subito
             val lensX = slot.lensX - before.lensX
             val lensY = slot.lensY - before.lensY
-            bridge.begin(
-                nowNs, look.x - look.heldX, look.y - look.heldY, lensX, lensY,
-                FloatArray(3) { k -> exp(before.tone[k] - slot.tone[k]).toFloat() }, look.shownLog, seconds
-            )
+            bridge.begin(nowNs, look.x - look.heldX, look.y - look.heldY, lensX, lensY, look.shownLog, seconds)
             bridge.carry(slot.x - before.x - lensX, slot.y - before.y - lensY)
         }
     }
 
-    private fun compose(l: Look, slot: Slot, shown: Double, frameLog: Double, x: Double, y: Double) {
-        val b = bridge
+    /** La luce che si vede adesso diventa quella di partenza del nuovo passaggio. */
+    private fun relight(scene: Scene, before: Slot) {
+        val even = lift(before.label)
+        for (c in 0..2) scene.light[c] = lightOf(scene, before, even, c)
+        scene.bridge.light()
+    }
+
+    /**
+     * Luminosità (ln) con cui va mostrato [slot]. Appena cambiata lente è quella che si vedeva prima, qualunque cosa faccia intanto
+     * l'esposizione automatica della lente nuova, che i confronti tra immagini seguono; poi va piano verso la sua.
+     */
+    private fun lightOf(scene: Scene, slot: Slot, even: DoubleArray?, c: Int): Double {
+        val own = slot.tone[c] + (even?.get(c) ?: 0.0)
+        return own + (scene.light[c] - own) * scene.bridge.lightLeft
+    }
+
+    /** Di quanto correggere (ln) una lente perché abbia la luce e i colori della principale: l'hanno detto i passaggi di prima. */
+    private fun lift(label: String): DoubleArray? {
+        val zone = zoneOf(0.0)
+        val main = (if (declared.size > 1) memory.home(zone) else "fascia$zone") ?: return null
+        return if (label == main) null else memory.evenOut(main, label)
+    }
+
+    /** Correzione di luce e colori per l'immagine della fotocamera così com'è, a zoom fermo. */
+    val restGain: FloatArray
+        get() {
+            val even = look.slot?.let { lift(it.label) }
+            for (c in 0..2) restGains[c] = if (even == null) 1f else exp(even[c]).toFloat()
+            return restGains
+        }
+    private val restGains = floatArrayOf(1f, 1f, 1f)
+
+    private fun compose(scene: Scene, slot: Slot, shown: Double, frameLog: Double, x: Double, y: Double) {
+        val b = scene.bridge
+        val l = scene.look
         val zoom = exp(frameLog)
         l.slot = slot
         l.shownLog = shown
@@ -1745,9 +1872,11 @@ class ZoomCompositor(
         l.nowMap[0] = (0.5 + x * zoom).toFloat()
         l.nowMap[1] = (0.5 + y * zoom).toFloat()
         l.nowMap[2] = exp(frameLog - shown).toFloat()
+        val even = lift(slot.label)
         for (c in 0..2) {
-            l.nowGain[c] = b.gain[c]
-            l.oldGain[c] = b.oldGain[c]
+            val light = lightOf(scene, slot, even, c)
+            l.nowGain[c] = exp((light - slot.tone[c]).coerceIn(-0.6, 0.6)).toFloat()
+            l.oldGain[c] = exp((light - scene.light[c]).coerceIn(-0.6, 0.6)).toFloat()
         }
         l.backGain[3] = -1f
         if (!b.oldValid) {
@@ -1756,8 +1885,8 @@ class ZoomCompositor(
         }
         val oldZoom = exp(b.oldZoomLog)
         val span = exp(b.oldZoomLog - shown)
-        l.oldMap[0] = (0.5 + (x - frozenX - b.oldX - b.carryX) * oldZoom).toFloat()
-        l.oldMap[1] = (0.5 + (y - frozenY - b.oldY - b.carryY) * oldZoom).toFloat()
+        l.oldMap[0] = (0.5 + (x - scene.frozenX - b.oldX - b.carryX) * oldZoom).toFloat()
+        l.oldMap[1] = (0.5 + (y - scene.frozenY - b.oldY - b.carryY) * oldZoom).toFloat()
         l.oldMap[2] = span.toFloat()
         l.blend[0] = b.oldAlpha
         // Bordi sfumati solo dove una delle due immagini finisce dentro lo schermo
@@ -1765,7 +1894,8 @@ class ZoomCompositor(
         l.blend[2] = ((span - 1.0) * 0.5).coerceIn(0.0005, 0.12).toFloat()
     }
 
-    private fun bind(pass: Pass, matrix: FloatArray, l: Look, camera: Int = 0) {
+    private fun bind(pass: Pass, matrix: FloatArray, scene: Scene, camera: Int = 0) {
+        val l = scene.look
         val now = l.slot ?: return
         GLES20.glUseProgram(pass.program)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
@@ -1773,7 +1903,7 @@ class ZoomCompositor(
         else GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, now.picture.texture)
         GLES20.glUniform1i(pass.now, 0)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, oldPictures[oldIndex]?.texture ?: 0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, scene.oldTexture)
         GLES20.glUniform1i(pass.old, 1)
         GLES20.glUniformMatrix4fv(pass.texMatrix, 1, false, matrix, 0)
         GLES20.glUniform3fv(pass.nowMap, 1, l.nowMap, 0)
@@ -1782,7 +1912,7 @@ class ZoomCompositor(
         GLES20.glUniform3fv(pass.oldGain, 1, l.oldGain, 0)
         GLES20.glUniform3fv(pass.blend, 1, l.blend, 0)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, if (l.backGain[3] >= 0f) l.back else oldPictures[oldIndex]?.texture ?: 0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, if (l.backGain[3] >= 0f) l.back else scene.oldTexture)
         GLES20.glUniform1i(pass.back, 2)
         GLES20.glUniform4fv(pass.backMap, 1, l.backMap, 0)
         GLES20.glUniform4fv(pass.backGain, 1, l.backGain, 0)
@@ -1919,7 +2049,7 @@ class ZoomCompositor(
         val shown = look.slot
         val c = comparison
         // Chi è sotto confronto non si tocca: su un telefono lento ogni nuovo arrivo farebbe ricominciare tutto da capo
-        fun busy(s: Slot) = s === shown || s === c?.fresh || s === c?.old || (holding && s === anchor && s.ts == anchorTs)
+        fun busy(s: Slot) = s === shown || (s === film.look.slot && filmedTs != 0L) || s === c?.fresh || s === c?.old || (holding && s === anchor && s.ts == anchorTs)
         slots.firstOrNull { !it.filled && !busy(it) }?.let { return it }
         val past = shown?.let { s -> slots.filter { !busy(it) && it.ts < s.ts }.minByOrNull { it.ts } }
         if (past != null) return past
@@ -1953,13 +2083,13 @@ class ZoomCompositor(
     private fun freePictures() {
         dropReading()
         freeReadBuffer()
-        val all = slots.map { it.picture } + oldPictures.filterNotNull() + listOfNotNull(thumb)
+        val all = slots.map { it.picture } + screen.old.filterNotNull() + film.old.filterNotNull() + listOfNotNull(thumb)
         for (p in all) {
             GLES20.glDeleteFramebuffers(1, intArrayOf(p.fbo), 0)
             GLES20.glDeleteTextures(1, intArrayOf(p.texture), 0)
         }
         slots.clear()
-        oldPictures = arrayOfNulls(2)
+        for (scene in listOf(screen, film)) scene.old.fill(null)
         thumb = null
         look.slot = null
     }

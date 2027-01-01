@@ -137,6 +137,7 @@ class VideoGradePainter : ZoomPainter {
             uniform samplerExternalOES uCameraTex;
             uniform vec2 uTexelSize;
             uniform float uChromaDenoise;
+            uniform vec3 uLens;
         """ + GRADE_UNIFORMS + GRADE_FUNCTIONS + """
             void main() {
                 vec3 centerRgb = texture2D(uCameraTex, vTexCoord).rgb;
@@ -173,7 +174,7 @@ class VideoGradePainter : ZoomPainter {
 
                 vec3 rgb = yCbCrToRgb(vec3(centerYcc.x, finalChroma));
 
-                gl_FragColor = vec4(styled(grade(rgb)), 1.0);
+                gl_FragColor = vec4(styled(grade(min(rgb * uLens, 1.0))), 1.0);
             }
         """
 
@@ -210,6 +211,7 @@ class VideoGradePainter : ZoomPainter {
     private var locCameraTex = -1
     private var locTexelSize = -1
     private var locChromaDenoise = -1
+    private var locLens = -1
     private var zoomPass: ZoomCompositor.Pass? = null
     private var zoomGrade: Grade? = null
     private var recordPass: ZoomCompositor.Pass? = null
@@ -275,6 +277,7 @@ class VideoGradePainter : ZoomPainter {
         locCameraTex = GLES20.glGetUniformLocation(cameraProgram, "uCameraTex")
         locTexelSize = GLES20.glGetUniformLocation(cameraProgram, "uTexelSize")
         locChromaDenoise = GLES20.glGetUniformLocation(cameraProgram, "uChromaDenoise")
+        locLens = GLES20.glGetUniformLocation(cameraProgram, "uLens")
         zoomPass = ZoomCompositor.Pass(ZoomCompositor.buildProgram(ZoomCompositor.VERTEX, ZOOM_FRAGMENT))
             .also { zoomGrade = Grade(it.program) }
         recordPass = ZoomCompositor.Pass(ZoomCompositor.buildProgram(ZoomCompositor.VERTEX, ZoomCompositor.fromCamera(ZOOM_FRAGMENT)))
@@ -361,7 +364,7 @@ class VideoGradePainter : ZoomPainter {
         GLES20.glUniform1f(g.lowLightFactor, shown[18])
     }
 
-    override fun paintCamera(camera: Int, width: Int, height: Int, matrix: FloatArray, recording: Boolean) {
+    override fun paintCamera(camera: Int, width: Int, height: Int, matrix: FloatArray, gain: FloatArray, recording: Boolean) {
         GLES20.glUseProgram(cameraProgram)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, camera)
@@ -369,6 +372,7 @@ class VideoGradePainter : ZoomPainter {
         GLES20.glUniformMatrix4fv(locTexMatrix, 1, false, matrix, 0)
         GLES20.glUniform2f(locTexelSize, 1.0f / width, 1.0f / height)
         GLES20.glUniform1f(locChromaDenoise, chromaDenoise)
+        GLES20.glUniform3f(locLens, gain[0], gain[1], gain[2])
         apply(cameraGrade, recording)
         ZoomCompositor.quad(locPosition, locTexCoord)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0)

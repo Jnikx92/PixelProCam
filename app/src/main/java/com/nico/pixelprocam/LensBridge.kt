@@ -5,13 +5,12 @@ import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.pow
 
 /**
  * Passaggio da una lente all'altra senza che si veda (Kotlin puro).
  *
  * Al cambio la nuova immagine parte spostata e con la stessa luminosità di quella vecchia, così combaciano; la vecchia
- * si dissolve sopra la nuova, poi spostamento e luminosità rientrano piano al valore vero.
+ * si dissolve sopra la nuova, poi spostamento e luminosità rientrano piano al valore vero ([lightLeft]).
  *
  * Quando si sa già di quanto è spostata la lente di arrivo (l'ha misurato un cambio precedente), il mirino ci va
  * incontro durante lo zoom: al momento del cambio è già al posto giusto e a zoom fermo non scivola più nulla.
@@ -30,7 +29,8 @@ class LensBridge {
         const val FADE_DOUBTFUL_S = 0.08
         /** Oltre questa distanza, in schermi, due immagini non si raccordano: nessuna delle due coprirebbe il vuoto in mezzo. */
         const val TOO_FAR = 0.60
-        private const val GAIN_S = 0.50
+        /** Luce e colori rientrano così piano che non si vede: in mezzo secondo, come prima, sembrava un cambio di esposizione. */
+        private const val LIGHT_S = 1.30
         private const val SETTLE_S = 0.34
         private const val SETTLE_PER_SCREEN_S = 0.55
         private const val SETTLE_MAX_S = 0.80
@@ -44,7 +44,9 @@ class LensBridge {
         private set
     var offsetY = 0.0
         private set
-    val gain = floatArrayOf(1f, 1f, 1f)
+    /** Quanto resta della luce di prima del cambio: 1 = tutta, 0 = quella della lente nuova. */
+    var lightLeft = 0.0
+        private set
 
     // Ultima immagine della vecchia lente, congelata al momento del cambio
     var oldValid = false
@@ -62,13 +64,12 @@ class LensBridge {
         private set
     var carryY = 0.0
         private set
-    val oldGain = floatArrayOf(1f, 1f, 1f)
     /** La vecchia immagine sta coprendo il bordo di un fotogramma più stretto dello schermo: non la si può togliere. */
     var covering = false
 
     val active: Boolean get() = oldValid || moving
     private val moving: Boolean
-        get() = abs(offsetX) + abs(offsetY) > STILL || hypot(speedX, speedY) > STILL || gainClock < 1.0
+        get() = abs(offsetX) + abs(offsetY) > STILL || hypot(speedX, speedY) > STILL || lightClock < 1.0
 
     /** Parte dello spostamento che si vede davvero: vedi [fit]. */
     var visibleX = 0.0
@@ -80,30 +81,20 @@ class LensBridge {
     private var stepS = 0.0
     private var speedX = 0.0
     private var speedY = 0.0
-    private val startGain = doubleArrayOf(1.0, 1.0, 1.0)
     private var fadeS = FADE_S
     private var fade = 1.0
-    private var gainClock = 1.0
+    private var lightClock = 1.0
     private var age = 0.0
     private var lastNs = 0L
 
     /**
      * Comincia il passaggio. [baseX], [baseY] = punto al centro del mirino adesso, nelle coordinate della vecchia lente;
-     * [moveX], [moveY] = quanto lo stesso punto si trova più in là nella nuova; [ratio] = luminosità vecchia / nuova per
-     * rosso, verde, blu; [shownLog] = zoom mostrato in questo istante; [seconds] = durata della dissolvenza.
+     * [moveX], [moveY] = quanto lo stesso punto si trova più in là nella nuova; [shownLog] = zoom mostrato in questo istante;
+     * [seconds] = durata della dissolvenza.
      */
-    fun begin(
-        nowNs: Long, baseX: Double, baseY: Double, moveX: Double, moveY: Double,
-        ratio: FloatArray?, shownLog: Double, seconds: Double
-    ) {
+    fun begin(nowNs: Long, baseX: Double, baseY: Double, moveX: Double, moveY: Double, shownLog: Double, seconds: Double) {
         offsetX = baseX + moveX
         offsetY = baseY + moveY
-        for (c in 0..2) {
-            val r = (ratio?.get(c) ?: 1f).toDouble()
-            startGain[c] = (gain[c] * (if (r.isFinite()) r else 1.0)).coerceIn(0.60, 1.70)
-            gain[c] = startGain[c].toFloat()
-            oldGain[c] = 1f
-        }
         oldX = offsetX
         oldY = offsetY
         carryX = 0.0
@@ -116,9 +107,15 @@ class LensBridge {
         roomY = 1.0
         fadeS = seconds
         fade = 0.0
-        gainClock = 0.0
         age = 0.0
         lastNs = nowNs
+        light()
+    }
+
+    /** La luce riparte da quella che si vede adesso: basta questo quando il telefono corre e sovrapporre non serve. */
+    fun light() {
+        lightClock = 0.0
+        lightLeft = 1.0
     }
 
     /** La mano ha spostato la scena di tanto: la vecchia immagine che si dissolve le va dietro, o si vedrebbe doppio. */
@@ -196,13 +193,9 @@ class LensBridge {
                 speedY = 0.0
             }
         }
-        if (gainClock < 1.0) {
-            gainClock = min(1.0, gainClock + dt / GAIN_S)
-            val g = 1.0 - smooth(gainClock)
-            for (c in 0..2) {
-                gain[c] = startGain[c].pow(g).toFloat()
-                oldGain[c] = startGain[c].pow(g - 1.0).toFloat()
-            }
+        if (lightClock < 1.0) {
+            lightClock = min(1.0, lightClock + dt / LIGHT_S)
+            lightLeft = 1.0 - smooth(lightClock)
         }
         if (!oldValid) return
         age += dt
@@ -229,15 +222,6 @@ class LensBridge {
         visibleY = offsetY.coerceIn(-roomY, roomY)
     }
 
-    /** Lo stesso spostamento per un altro fotogramma (quello del filmato), senza scoprirne i bordi. */
-    fun limitedX(shownLog: Double, frameLog: Double): Double = limited(visibleX, oldX, shownLog, frameLog)
-    fun limitedY(shownLog: Double, frameLog: Double): Double = limited(visibleY, oldY, shownLog, frameLog)
-
-    fun limited(visible: Double, old: Double, shownLog: Double, frameLog: Double): Double {
-        val free = room(visible, old, shownLog, frameLog)
-        return visible.coerceIn(-free, free)
-    }
-
     /**
      * Spostamento che si può mostrare senza bordi scoperti: quello coperto dal margine del fotogramma, o quello a cui il
      * bordo lo riempie la vecchia immagine, congelata in [old]. [frameLog] = zoom del fotogramma mostrato.
@@ -256,11 +240,8 @@ class LensBridge {
 
     fun clear() {
         rush()
-        gainClock = 1.0
-        for (c in 0..2) {
-            gain[c] = 1f
-            oldGain[c] = 1f
-        }
+        lightClock = 1.0
+        lightLeft = 0.0
     }
 
     private fun smooth(x: Double): Double = x * x * (3.0 - 2.0 * x)
@@ -287,6 +268,44 @@ class LensMemory {
     }
 
     private class Move(var x: Double, var y: Double, var seen: Int, var atNs: Long = 0L)
+
+    /** Di quanto una lente è più chiara di un'altra (ln, rosso verde blu) sulla stessa scena, in media, e da quante misure. */
+    private class Tint(val rgb: DoubleArray, var seen: Int)
+
+    private val tints = HashMap<String, Tint>()
+
+    /**
+     * La stessa scena, passata da [from] a [to] e assestata, risulta [rgb] più chiara (ln). La luce dipende anche da che cosa
+     * inquadra ogni lente, i colori quasi solo dalla lente: uno per volta si sbaglia, la media di tanti passaggi no.
+     */
+    @Synchronized
+    fun learnTint(from: String, to: String, rgb: DoubleArray) {
+        val light = rgb.average()
+        if (abs(light) > 0.50 || rgb.any { abs(it - light) > 0.22 }) return
+        for ((key, sign) in listOf("$from>$to" to 1.0, "$to>$from" to -1.0)) {
+            val t = tints.getOrPut(key) { Tint(DoubleArray(3), 0) }
+            val k = max(1.0 / (t.seen + 1), 0.12)
+            for (c in 0..2) t.rgb[c] += (rgb[c] * sign - t.rgb[c]) * k
+            t.seen++
+        }
+    }
+
+    /** Che cosa aggiungere (ln) all'immagine della lente [to] perché somigli a quella di [from]. Poche misure contano meno. */
+    @Synchronized
+    fun evenOut(from: String, to: String): DoubleArray? {
+        val t = tints["$from>$to"] ?: return null
+        val sure = t.seen / (t.seen + 2.0)
+        val light = t.rgb.average()
+        return DoubleArray(3) { -((light * sure).coerceIn(-0.14, 0.14) + ((t.rgb[it] - light) * sure).coerceIn(-0.10, 0.10)) }
+    }
+
+    /** Quanto si sa di luce e colori, per la diagnostica. */
+    @Synchronized
+    fun describeTints(): String = tints.filterKeys { it.substringBefore('>') < it.substringAfter('>') }.entries.joinToString("; ") { (k, t) ->
+        "%s rosso %+.1f%% verde %+.1f%% blu %+.1f%% (%d)".format(
+            java.util.Locale.US, k, (exp(t.rgb[0]) - 1) * 100, (exp(t.rgb[1]) - 1) * 100, (exp(t.rgb[2]) - 1) * 100, t.seen
+        )
+    }
 
     private val moves = HashMap<String, Move>()
     private val scales = HashMap<String, Move>()
@@ -357,7 +376,8 @@ class LensMemory {
     @Synchronized
     fun save(): String =
         (homes.map { "z;${it.key};${it.value}" } +
-            scales.map { "s;${it.key};${it.value.x}" } + (if (latencyNs > 0L) listOf("l;$latencyNs") else emptyList())).joinToString("|")
+            scales.map { "s;${it.key};${it.value.x}" } +
+            tints.map { (k, t) -> "t;$k;${t.rgb.joinToString(";") { "%.4f".format(java.util.Locale.US, it) }};${min(t.seen, 20)}" } + (if (latencyNs > 0L) listOf("l;$latencyNs") else emptyList())).joinToString("|")
 
     @Synchronized
     fun restore(text: String) {
@@ -368,6 +388,11 @@ class LensMemory {
                 f.size == 3 && f[0] == "s" -> {
                     val x = f[2].toDoubleOrNull() ?: continue
                     if (abs(x) < 0.2) scales[f[1]] = Move(x, 0.0, 2)
+                }
+                f.size == 6 && f[0] == "t" -> {
+                    val rgb = DoubleArray(3) { f[2 + it].toDoubleOrNull() ?: Double.NaN }
+                    val seen = f[5].toIntOrNull() ?: 0
+                    if (seen > 0 && rgb.all { abs(it) < 0.72 }) tints[f[1]] = Tint(rgb, seen)
                 }
                 f.size == 2 && f[0] == "l" -> latencyNs = f[1].toLongOrNull() ?: continue
             }

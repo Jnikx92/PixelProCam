@@ -38,7 +38,6 @@ class ZoomSyncModel {
         private const val RESULT_WAIT_NS = 55_000_000L
         private const val LATE_RESULTS_NS = 12_000_000.0
         private const val LENS_STEADY = 4
-        private const val HISTORY = 48
         // Tornando indietro piano si anticipa al massimo di tanto; di corsa molto di più, o l'immagine resta ferma ad aspettare
         private const val AHEAD_CALM = 0.85
         private const val AHEAD_RUSH = 2.0
@@ -54,8 +53,7 @@ class ZoomSyncModel {
         private const val NEW_LENS_MARGIN = 0.33
         private const val STEP_AHEAD = 0.45
         private const val LATCHED_RING = 15
-        private const val RECORD_MARGIN_NS = 10_000_000.0
-        private const val RECORD_AHEAD_NS = 20_000_000L
+        private const val RECORD_MARGIN_NS = 10_000_000L
 
         // I campioni UI vengono riletti con ~1 vsync di ritardo: elimina il tremolio tra thread UI e thread GL
         private const val RESAMPLE_DELAY_NS = 8_500_000L
@@ -154,6 +152,15 @@ class ZoomSyncModel {
     private var wideLensNs = DEFAULT_WIDE_LENS_NS
     /** Zoom (ln) a cui il telefono passa alla lente successiva, in ordine crescente. */
     @Volatile var lensStarts = DoubleArray(0)
+        set(value) {
+            field = value
+            film.lensStarts = value
+        }
+
+    /** Lo zoom del filmato registrato, che va per conto suo: vedi [FilmZoom]. */
+    val film = FilmZoom()
+    /** Di quanto l'ora dello schermo è avanti rispetto a quella dello scatto, in media. Possono essere due orologi diversi. */
+    private var latchAheadNs = 0L
 
     /**
      * Zoom massimo (ln) della fotocamera: oltre, l'immagine si ingrandisce soltanto. Infinito = ci pensa qualcun altro.
@@ -212,12 +219,7 @@ class ZoomSyncModel {
     private var latencySamples = 0
     private var lastLatchedTs = 0L
     private var lastLatchedNs = 0L
-    private var pipelineNs = 80_000_000.0
 
-    // Che zoom si è mostrato negli ultimi istanti: serve al filmato, che ha un orologio suo
-    private val shownTs = LongArray(HISTORY)
-    private val shownPast = DoubleArray(HISTORY)
-    private var shownCount = 0
     private var latencyPending = false
     private val latchedTs = LongArray(LATCHED_RING)
     private var latchedCount = 0
@@ -245,10 +247,11 @@ class ZoomSyncModel {
         latencyPending = false
         latchedCount = 0
         startedNs = 0L
-        shownCount = 0
         glided = Double.NaN
         held = false
         backLog = Double.POSITIVE_INFINITY
+        latchAheadNs = 0L
+        film.reset()
         stillDrift()
     }
 
@@ -278,8 +281,9 @@ class ZoomSyncModel {
         latencyPending = false
         latchedCount = 0
         startedNs = 0L
-        shownCount = 0
         glided = Double.NaN
+        latchAheadNs = 0L
+        film.reset()
         stillDrift()
     }
 
@@ -321,6 +325,7 @@ class ZoomSyncModel {
         driftFrom -= d
         driftAim -= d
         driftLog = 0.0
+        film.rebase(d)
         d
     }
 
@@ -400,6 +405,7 @@ class ZoomSyncModel {
             cmdTs[i] = timeNs
             cmdLog[i] = ln(zoom.toDouble())
             cmdCount++
+            film.onAsked(timeNs, cmdLog[i])
         }
     }
 
@@ -447,8 +453,9 @@ class ZoomSyncModel {
         lastLatchedNs = nowNs
         latencyPending = true
         latchedTs[latchedCount++ % LATCHED_RING] = frameTimestampNs
-        val delay = (nowNs - frameTimestampNs).toDouble()
-        if (delay in 1e6..4e8) pipelineNs += (delay - pipelineNs) * 0.06
+        // I fotogrammi arrivano un po' prima o un po' dopo: conta il ritardo medio, così nel filmato lo zoom avanza regolare
+        val ahead = nowNs - frameTimestampNs
+        latchAheadNs = if (latchAheadNs == 0L || abs(ahead - latchAheadNs) > 200_000_000L) ahead else latchAheadNs + ((ahead - latchAheadNs) * 0.06).toLong()
         val at = exactIndex(frameTimestampNs)
         if (at >= 0) {
             resultDelayNs *= 0.9
@@ -566,12 +573,6 @@ class ZoomSyncModel {
         val tight = slotLog[pick] - shown
         val seen = if (tight > 0.0 && !inside && (rushing || tight <= SNAP || !covers)) slotLog[pick] else shown
 
-        if (shownCount == 0 || nowNs > shownTs[(shownCount - 1) % HISTORY]) {
-            shownTs[shownCount % HISTORY] = nowNs
-            shownCount++
-        }
-        shownPast[(shownCount - 1) % HISTORY] = seen
-
         lastShownTs = ts[pick]
         lastScaleLog = max(0.0, seen - slotLog[pick])
         out.index = pick
@@ -585,36 +586,12 @@ class ZoomSyncModel {
         out.toTarget = r != null
         out.velocity = shownVelocity
         out.known = true
+        film.onShown(nowNs, out.shownLog)
         out
     }
 
-    /**
-     * Zoom da dare al fotogramma [ts] nel filmato. I fotogrammi arrivano con qualche millesimo di anticipo o ritardo:
-     * contando dal loro orario, e non da quando arrivano, nel video lo zoom avanza in modo regolare.
-     */
-    fun recordedLog(ts: Long): Double = synchronized(lock) {
-        if (shownCount == 0) return@synchronized Double.NaN
-        val t = ts + (pipelineNs - RECORD_MARGIN_NS).toLong()
-        val last = (shownCount - 1) % HISTORY
-        if (t >= shownTs[last]) {
-            // Tra un aggiornamento dello schermo e il successivo lo zoom prosegue alla velocità che ha
-            val p = (shownCount - 2) % HISTORY
-            if (shownCount < 2 || shownTs[last] - shownTs[p] > 40_000_000L) return@synchronized shownPast[last]
-            val f = min(t - shownTs[last], RECORD_AHEAD_NS).toDouble() / (shownTs[last] - shownTs[p])
-            val next = shownPast[last] + (shownPast[last] - shownPast[p]) * f
-            val end = ramp?.to ?: return@synchronized next
-            return@synchronized next.coerceIn(min(shownPast[last], end), max(shownPast[last], end))
-        }
-        for (k in shownCount - 1 downTo max(0, shownCount - HISTORY) + 1) {
-            val i = k % HISTORY
-            val p = (k - 1) % HISTORY
-            if (t >= shownTs[p]) {
-                val f = (t - shownTs[p]).toDouble() / max(1L, shownTs[i] - shownTs[p])
-                return@synchronized shownPast[p] + (shownPast[i] - shownPast[p]) * f.coerceIn(0.0, 1.0)
-            }
-        }
-        shownPast[last]
-    }
+    /** Quando va sullo schermo, di solito, il fotogramma ripreso all'ora [ts]: l'ora da dare a [FilmZoom.next]. */
+    fun screenTime(ts: Long): Long = synchronized(lock) { ts + latchAheadNs - RECORD_MARGIN_NS }
 
     /**
      * Quanti dei fotogrammi arrivati da poco (0-1) hanno i loro dati, cioè lo stesso orario. Meno di uno se il telefono non
