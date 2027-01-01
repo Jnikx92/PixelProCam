@@ -621,7 +621,7 @@ class ShutterView @JvmOverloads constructor(context: Context, attrs: AttributeSe
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 4.5f * density; color = Color.WHITE }
     private val measure = PathMeasure()
-    private val motion = Motion(::step)
+    private val motion = Motion(step = ::step)
 
     var colors = PhoneColors.first(context)
     var face = Face.PHOTO
@@ -961,7 +961,7 @@ class StyleArrowsView @JvmOverloads constructor(context: Context, attrs: Attribu
     private var seen = 0f
     private var reach = 0f
     private var beat = 0f
-    private val motion = Motion { dt ->
+    private val motion = Motion(quick = false) { dt ->
         val moving = sides[0].step(dt) or sides[1].step(dt)
         beat = (beat + dt / BEAT) % 1f
         // Tra una spinta e l'altra non c'è niente da ridisegnare

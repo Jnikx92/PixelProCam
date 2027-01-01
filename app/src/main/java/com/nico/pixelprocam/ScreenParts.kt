@@ -210,8 +210,8 @@ class Spring(var value: Float, private var stiffness: Float, private var damping
     }
 }
 
-/** Chiama [step] a ogni fotogramma dello schermo finché risponde vero. */
-class Motion(private val step: (Float) -> Boolean) : Choreographer.FrameCallback {
+/** Chiama [step] a ogni fotogramma dello schermo finché risponde vero. [quick]: falso per ciò che sta quasi sempre fermo, e non merita lo schermo a 120. */
+class Motion(private val quick: Boolean = true, private val step: (Float) -> Boolean) : Choreographer.FrameCallback {
     private var last = 0L
     var running = false
         private set
@@ -220,7 +220,7 @@ class Motion(private val step: (Float) -> Boolean) : Choreographer.FrameCallback
         if (running) return
         running = true
         last = 0L
-        beat?.invoke()
+        if (quick) beat?.invoke()
         Choreographer.getInstance().postFrameCallback(this)
     }
 
@@ -233,7 +233,7 @@ class Motion(private val step: (Float) -> Boolean) : Choreographer.FrameCallback
         if (!running) return
         val dt = if (last == 0L) 0.008f else ((frameTimeNanos - last) / 1e9f).coerceIn(0.001f, 0.034f)
         last = frameTimeNanos
-        beat?.invoke()
+        if (quick) beat?.invoke()
         if (step(dt)) Choreographer.getInstance().postFrameCallback(this) else running = false
     }
 
