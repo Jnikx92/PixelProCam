@@ -869,6 +869,45 @@ def t_front(p):
     return "; ".join(out)
 
 
+@test("Ogni modalità ha e ricorda le sue impostazioni", "schermata")
+def t_own(p):
+    fresh(p, clear=True)
+
+    def chosen(text, where):
+        open_panel(p)
+        n = by_desc(p, text)
+        if not n or not n.selected:
+            raise Fail(f"{where}: dovrebbe essere scelto «{text}»")
+
+    def timer(name, want, then=None):
+        mode(p, name)
+        until(lambda: chosen(f"Timer: {want}", name))
+        pic(p, f"voci_{name}".replace(" ", "_"))
+        if then:
+            tap_desc(p, f"Timer: {then}", settle=0.8)
+        close_panel(p)
+
+    p.check_live("foto")
+    setting(p, "Timer: 3")
+    timer("Ritratto", "Off", "10")
+    timer("Notturna", "Off", "5")
+    timer("Foto", "3")
+    timer("Ritratto", "10")
+    p.tap("btnSwitchCamera", settle=3.0)
+    p.vf = None
+    p.check_live("davanti", 25)
+    timer("Foto", "Off")
+    p.tap("btnSwitchCamera", settle=3.0)
+    p.vf = None
+    p.check_live("dietro", 25)
+    timer("Notturna", "5")
+    # Anche riaprendo l'app
+    p.stop()
+    p.start()
+    p.check_live("riaperta", 30)
+    timer("Ritratto", "10")
+
+
 @test("Dietro: Notturna, Ritratto, voci della Macro e zoom", "schermata")
 def t_modes(p):
     fresh(p)
