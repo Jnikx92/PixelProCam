@@ -1,17 +1,6 @@
 package com.nico.pixelprocam
 
 import android.graphics.Bitmap
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.segmentation.Segmentation
-import com.google.mlkit.vision.segmentation.Segmenter
-import com.google.mlkit.vision.segmentation.selfie.SelfieSegmenterOptions
-import com.google.mlkit.vision.segmentation.subject.SubjectSegmentation
-import com.google.mlkit.vision.segmentation.subject.SubjectSegmenter
-import com.google.mlkit.vision.segmentation.subject.SubjectSegmenterOptions
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -35,7 +24,7 @@ import kotlin.math.sqrt
  * 4. Bokeh DSLR 48-tap IGN in luce lineare con guardia occlusione 3D e compositing a fasce su più core.
  * 5. Contorno del soggetto a piena risoluzione (MatteRefiner): capelli e bordi non passano più dalla maschera piccola.
  */
-class PortraitBokehEngine {
+class PortraitBokehEngine(private val sight: Sight) {
 
     enum class BlurLevel(
         val label: String,
@@ -71,7 +60,7 @@ class PortraitBokehEngine {
         val coverage: Float
     )
 
-    private data class MaskStats(
+    internal data class MaskStats(
         val usable: Boolean,
         val coverage: Float,
         val strongRatio: Float,
@@ -123,71 +112,96 @@ class PortraitBokehEngine {
             val v2 = 52.9829189f * frac1
             return (v2 - v2.toInt().toFloat()).coerceIn(0f, 1f)
         }
-    }
 
-    private val segmenterLock = Any()
-    @Volatile
-    private var selfieSegmenter: Segmenter? = null
-    @Volatile
-    private var subjectSegmenter: SubjectSegmenter? = null
-    private val warmupTriggered = AtomicBoolean(false)
-
-    private fun getOrCreateSelfieSegmenter(): Segmenter? {
-        selfieSegmenter?.let { return it }
-        synchronized(segmenterLock) {
-            selfieSegmenter?.let { return it }
-            return try {
-                val opts = SelfieSegmenterOptions.Builder()
-                    .setDetectorMode(SelfieSegmenterOptions.SINGLE_IMAGE_MODE)
-                    .build()
-                Segmentation.getClient(opts).also { selfieSegmenter = it }
-            } catch (_: Throwable) {
-                null
+        internal fun analyzeMaskStats(
+            mask: FloatArray,
+            w: Int,
+            h: Int,
+            focusNormX: Float,
+            focusNormY: Float
+        ): MaskStats {
+            if (mask.isEmpty() || w <= 0 || h <= 0) {
+                return MaskStats(false, 0f, 0f, 0f, 0f, 0f, 1f, 1f)
             }
-        }
-    }
+            val fx = (focusNormX * (w - 1)).roundToInt().coerceIn(0, w - 1)
+            val fy = (focusNormY * (h - 1)).roundToInt().coerceIn(0, h - 1)
+            val focusRad = (min(w, h) * 0.12f).roundToInt().coerceAtLeast(8)
+            val focusRad2 = focusRad * focusRad
 
-    private fun getOrCreateSubjectSegmenter(): SubjectSegmenter? {
-        subjectSegmenter?.let { return it }
-        synchronized(segmenterLock) {
-            subjectSegmenter?.let { return it }
-            return try {
-                val subjectOpts = SubjectSegmenterOptions.SubjectResultOptions.Builder()
-                    .enableConfidenceMask()
-                    .build()
-                val opts = SubjectSegmenterOptions.Builder()
-                    .enableForegroundConfidenceMask()
-                    .enableMultipleSubjects(subjectOpts)
-                    .build()
-                SubjectSegmentation.getClient(opts).also { subjectSegmenter = it }
-            } catch (_: Throwable) {
-                null
-            }
-        }
-    }
+            val cX0 = (w * 0.28f).toInt()
+            val cX1 = (w * 0.72f).toInt()
+            val cY0 = (h * 0.24f).toInt()
+            val cY1 = (h * 0.76f).toInt()
+            val edgeLeft = (w * 0.16f).toInt()
+            val edgeRight = (w * 0.84f).toInt()
 
-    /**
-     * Prepara i due riconoscitori senza farli lavorare. Provarli con un'immagine minuscola e vuota, sul Pixel 11 Pro XL, faceva chiudere
-     * l'app appena si apriva Ritratto: un errore nel codice nativo non si può intercettare. Lavorano solo sulle foto vere.
-     */
-    fun warmupNeuralModels() {
-        if (!warmupTriggered.compareAndSet(false, true)) return
-        getOrCreateSelfieSegmenter()
-        getOrCreateSubjectSegmenter()
-    }
+            var fgPixels = 0
+            var strongFgPixels = 0
+            var edgeFgPixels = 0
+            var minY = h
+            var maxY = -1
+            var sumX = 0.0
+            var sumY = 0.0
 
-    fun close() {
-        synchronized(segmenterLock) {
-            try {
-                selfieSegmenter?.close()
-            } catch (_: Throwable) {
+            var focusSum = 0f
+            var focusCnt = 0
+            var centerSum = 0f
+            var centerCnt = 0
+
+            for (y in 0 until h) {
+                val rowOff = y * w
+                val dy = y - fy
+                val inCenterY = (y in cY0..cY1)
+                for (x in 0 until w) {
+                    val v = mask[rowOff + x]
+                    if (v >= 0.48f) {
+                        fgPixels++
+                        sumX += x
+                        sumY += y
+                        if (y < minY) minY = y
+                        if (y > maxY) maxY = y
+                        if (x < edgeLeft || x > edgeRight) edgeFgPixels++
+                    }
+                    if (v >= 0.76f) strongFgPixels++
+
+                    val dx = x - fx
+                    if (dx * dx + dy * dy <= focusRad2) {
+                        focusSum += v
+                        focusCnt++
+                    }
+                    if (inCenterY && x in cX0..cX1) {
+                        centerSum += v
+                        centerCnt++
+                    }
+                }
             }
-            try {
-                subjectSegmenter?.close()
-            } catch (_: Throwable) {
+
+            val ratio = fgPixels.toFloat() / mask.size.toFloat()
+            val strongRatio = strongFgPixels.toFloat() / mask.size.toFloat()
+            val vSpan = if (maxY >= minY) (maxY - minY + 1).toFloat() / h.toFloat() else 0f
+            val focusHit = if (focusCnt > 0) focusSum / focusCnt else 0f
+            val centerHit = if (centerCnt > 0) centerSum / centerCnt else 0f
+            val edgeFrac = if (fgPixels > 0) edgeFgPixels.toFloat() / fgPixels.toFloat() else 1f
+            val centroidDist = if (fgPixels > 0) {
+                val cxNorm = (sumX / fgPixels).toFloat() / max(1, w - 1).toFloat()
+                val cyNorm = (sumY / fgPixels).toFloat() / max(1, h - 1).toFloat()
+                val ddx = cxNorm - focusNormX
+                val ddy = cyNorm - focusNormY
+                sqrt(ddx * ddx + ddy * ddy)
+            } else {
+                1f
             }
-            selfieSegmenter = null
-            subjectSegmenter = null
+            val usable = ratio in 0.022f..0.89f && strongRatio >= 0.014f
+            return MaskStats(
+                usable = usable,
+                coverage = ratio,
+                strongRatio = strongRatio,
+                verticalSpan = vSpan,
+                focusHitScore = focusHit,
+                centerHitScore = centerHit,
+                edgeOnlyFraction = edgeFrac,
+                centroidDistFromFocus = centroidDist
+            )
         }
     }
 
@@ -259,7 +273,7 @@ class PortraitBokehEngine {
         val precomputedDefocus = PortraitDepthMapEngine.computeOpticalDefocusMap(guideLuma, mw, mh)
 
         // 2A. Segmentazione neurale persone (ML Kit Selfie) con VALIDAZIONE SPAZIALE anti-falsi positivi!
-        val personMask = runMlKitPersonSegmentation(smallBmp, mw, mh)
+        val personMask = sight.look(people = true, smallBmp, clampedFocusX, clampedFocusY, hasExplicitTapFocus)
         val personStats = if (personMask != null) {
             analyzeMaskStats(personMask, mw, mh, clampedFocusX, clampedFocusY)
         } else {
@@ -276,14 +290,7 @@ class PortraitBokehEngine {
         // 2B. Segmentazione neurale oggetti (ML Kit Subject Segmentation):
         //     gira SEMPRE quando la maschera persona non è dominante al 100% sul punto di fuoco!
         val neuralObjMask = if (!personClearlyDominant) {
-            runMlKitSubjectSegmentation(
-                smallBmp = smallBmp,
-                targetW = mw,
-                targetH = mh,
-                focusNormX = clampedFocusX,
-                focusNormY = clampedFocusY,
-                preferTappedSubject = hasExplicitTapFocus
-            )
+            sight.look(people = false, smallBmp, clampedFocusX, clampedFocusY, hasExplicitTapFocus)
         } else {
             null
         }
@@ -823,164 +830,6 @@ class PortraitBokehEngine {
         else -> "f/2.8"
     }
 
-    private fun runMlKitPersonSegmentation(smallBmp: Bitmap, targetW: Int, targetH: Int): FloatArray? {
-        val seg = getOrCreateSelfieSegmenter() ?: return null
-        val latch = CountDownLatch(1)
-        val resultRef = AtomicReference<FloatArray?>(null)
-        try {
-            val image = InputImage.fromBitmap(smallBmp, 0)
-            seg.process(image)
-                .addOnSuccessListener { mask ->
-                    try {
-                        val maskW = mask.width
-                        val maskH = mask.height
-                        val buf = mask.buffer
-                        buf.rewind()
-                        val raw = FloatArray(maskW * maskH)
-                        val count = min(raw.size, buf.remaining() / 4)
-                        for (i in 0 until count) {
-                            raw[i] = buf.float.coerceIn(0f, 1f)
-                        }
-                        if (maskW == targetW && maskH == targetH) {
-                            resultRef.set(raw)
-                        } else if (maskW > 1 && maskH > 1) {
-                            resultRef.set(resampleMaskBilinear(raw, maskW, maskH, targetW, targetH))
-                        }
-                    } catch (_: Throwable) {
-                    } finally {
-                        latch.countDown()
-                    }
-                }
-                .addOnFailureListener {
-                    latch.countDown()
-                }
-            latch.await(3200L, TimeUnit.MILLISECONDS)
-        } catch (_: Throwable) {
-            return null
-        }
-        return resultRef.get()
-    }
-
-    /**
-     * Segmentazione neurale generica on-device (Google ML Kit Subject Segmentation):
-     * se sono rilevati più soggetti, privilegia quello toccato o centrato sul punto di fuoco!
-     */
-    private fun runMlKitSubjectSegmentation(
-        smallBmp: Bitmap,
-        targetW: Int,
-        targetH: Int,
-        focusNormX: Float,
-        focusNormY: Float,
-        preferTappedSubject: Boolean
-    ): FloatArray? {
-        val seg = getOrCreateSubjectSegmenter() ?: return null
-        val latch = CountDownLatch(1)
-        val resultRef = AtomicReference<FloatArray?>(null)
-        try {
-            val image = InputImage.fromBitmap(smallBmp, 0)
-            seg.process(image)
-                .addOnSuccessListener { res ->
-                    try {
-                        val tapX = (focusNormX * (targetW - 1)).roundToInt()
-                        val tapY = (focusNormY * (targetH - 1)).roundToInt()
-                        val subjects = res.subjects
-
-                        fun extractSubjectMask(subj: com.google.mlkit.vision.segmentation.subject.Subject): FloatArray? {
-                            val sBuf = subj.confidenceMask ?: return null
-                            sBuf.rewind()
-                            val out = FloatArray(targetW * targetH)
-                            val sw = subj.width
-                            val sh = subj.height
-                            val sx0 = subj.startX
-                            val sy0 = subj.startY
-                            for (sy in 0 until sh) {
-                                val dstY = sy0 + sy
-                                if (dstY !in 0 until targetH) {
-                                    val skip = min(sw, sBuf.remaining())
-                                    sBuf.position(sBuf.position() + skip)
-                                    continue
-                                }
-                                val dstRow = dstY * targetW
-                                for (sx in 0 until sw) {
-                                    val v = if (sBuf.hasRemaining()) sBuf.get().coerceIn(0f, 1f) else 0f
-                                    val dstX = sx0 + sx
-                                    if (dstX in 0 until targetW) {
-                                        out[dstRow + dstX] = v
-                                    }
-                                }
-                            }
-                            return out
-                        }
-
-                        // Se ci sono più oggetti e l'utente ha toccato un punto preciso, scegliamo il soggetto sul tap
-                        if (preferTappedSubject && subjects.size > 1) {
-                            val tappedSubj = subjects.firstOrNull { subj ->
-                                tapX in subj.startX until (subj.startX + subj.width) &&
-                                    tapY in subj.startY until (subj.startY + subj.height)
-                            } ?: subjects.minByOrNull { subj ->
-                                val cx = subj.startX + subj.width * 0.5f
-                                val cy = subj.startY + subj.height * 0.5f
-                                val dx = cx - tapX
-                                val dy = cy - tapY
-                                dx * dx + dy * dy
-                            }
-                            if (tappedSubj != null) {
-                                extractSubjectMask(tappedSubj)?.let {
-                                    resultRef.set(it)
-                                    return@addOnSuccessListener
-                                }
-                            }
-                        }
-
-                        // Leggi la maschera foreground completa
-                        val fgBuf = res.foregroundConfidenceMask
-                        val fullFg = if (fgBuf != null) {
-                            fgBuf.rewind()
-                            val raw = FloatArray(targetW * targetH)
-                            val count = min(raw.size, fgBuf.remaining())
-                            for (i in 0 until count) {
-                                raw[i] = fgBuf.get().coerceIn(0f, 1f)
-                            }
-                            raw
-                        } else {
-                            null
-                        }
-
-                        // Se la maschera globale manca il punto di fuoco ma un singolo soggetto lo copre, usa quel soggetto
-                        if (subjects.isNotEmpty() && fullFg != null) {
-                            val fgStats = analyzeMaskStats(fullFg, targetW, targetH, focusNormX, focusNormY)
-                            if (fgStats.focusHitScore < 0.22f) {
-                                val focusedSubj = subjects.firstOrNull { subj ->
-                                    tapX in subj.startX until (subj.startX + subj.width) &&
-                                        tapY in subj.startY until (subj.startY + subj.height)
-                                }
-                                if (focusedSubj != null) {
-                                    extractSubjectMask(focusedSubj)?.let {
-                                        resultRef.set(it)
-                                        return@addOnSuccessListener
-                                    }
-                                }
-                            }
-                        }
-
-                        if (fullFg != null) {
-                            resultRef.set(fullFg)
-                        }
-                    } catch (_: Throwable) {
-                    } finally {
-                        latch.countDown()
-                    }
-                }
-                .addOnFailureListener {
-                    latch.countDown()
-                }
-            latch.await(3600L, TimeUnit.MILLISECONDS)
-        } catch (_: Throwable) {
-            return null
-        }
-        return resultRef.get()
-    }
-
     /**
      * Elimina eventuali micro-spigoli/protrusioni rettangolari residue lungo il profilo superiore della testa
      * nei selfie frontali (es. angoli scuri dietro le tempie), applicando una pulizia morfologica mirata
@@ -1098,126 +947,6 @@ class PortraitBokehEngine {
             }
         }
         return opened
-    }
-
-    private fun analyzeMaskStats(
-        mask: FloatArray,
-        w: Int,
-        h: Int,
-        focusNormX: Float,
-        focusNormY: Float
-    ): MaskStats {
-        if (mask.isEmpty() || w <= 0 || h <= 0) {
-            return MaskStats(false, 0f, 0f, 0f, 0f, 0f, 1f, 1f)
-        }
-        val fx = (focusNormX * (w - 1)).roundToInt().coerceIn(0, w - 1)
-        val fy = (focusNormY * (h - 1)).roundToInt().coerceIn(0, h - 1)
-        val focusRad = (min(w, h) * 0.12f).roundToInt().coerceAtLeast(8)
-        val focusRad2 = focusRad * focusRad
-
-        val cX0 = (w * 0.28f).toInt()
-        val cX1 = (w * 0.72f).toInt()
-        val cY0 = (h * 0.24f).toInt()
-        val cY1 = (h * 0.76f).toInt()
-        val edgeLeft = (w * 0.16f).toInt()
-        val edgeRight = (w * 0.84f).toInt()
-
-        var fgPixels = 0
-        var strongFgPixels = 0
-        var edgeFgPixels = 0
-        var minY = h
-        var maxY = -1
-        var sumX = 0.0
-        var sumY = 0.0
-
-        var focusSum = 0f
-        var focusCnt = 0
-        var centerSum = 0f
-        var centerCnt = 0
-
-        for (y in 0 until h) {
-            val rowOff = y * w
-            val dy = y - fy
-            val inCenterY = (y in cY0..cY1)
-            for (x in 0 until w) {
-                val v = mask[rowOff + x]
-                if (v >= 0.48f) {
-                    fgPixels++
-                    sumX += x
-                    sumY += y
-                    if (y < minY) minY = y
-                    if (y > maxY) maxY = y
-                    if (x < edgeLeft || x > edgeRight) edgeFgPixels++
-                }
-                if (v >= 0.76f) strongFgPixels++
-
-                val dx = x - fx
-                if (dx * dx + dy * dy <= focusRad2) {
-                    focusSum += v
-                    focusCnt++
-                }
-                if (inCenterY && x in cX0..cX1) {
-                    centerSum += v
-                    centerCnt++
-                }
-            }
-        }
-
-        val ratio = fgPixels.toFloat() / mask.size.toFloat()
-        val strongRatio = strongFgPixels.toFloat() / mask.size.toFloat()
-        val vSpan = if (maxY >= minY) (maxY - minY + 1).toFloat() / h.toFloat() else 0f
-        val focusHit = if (focusCnt > 0) focusSum / focusCnt else 0f
-        val centerHit = if (centerCnt > 0) centerSum / centerCnt else 0f
-        val edgeFrac = if (fgPixels > 0) edgeFgPixels.toFloat() / fgPixels.toFloat() else 1f
-        val centroidDist = if (fgPixels > 0) {
-            val cxNorm = (sumX / fgPixels).toFloat() / max(1, w - 1).toFloat()
-            val cyNorm = (sumY / fgPixels).toFloat() / max(1, h - 1).toFloat()
-            val ddx = cxNorm - focusNormX
-            val ddy = cyNorm - focusNormY
-            sqrt(ddx * ddx + ddy * ddy)
-        } else {
-            1f
-        }
-        val usable = ratio in 0.022f..0.89f && strongRatio >= 0.014f
-        return MaskStats(
-            usable = usable,
-            coverage = ratio,
-            strongRatio = strongRatio,
-            verticalSpan = vSpan,
-            focusHitScore = focusHit,
-            centerHitScore = centerHit,
-            edgeOnlyFraction = edgeFrac,
-            centroidDistFromFocus = centroidDist
-        )
-    }
-
-    private fun resampleMaskBilinear(src: FloatArray, sw: Int, sh: Int, dw: Int, dh: Int): FloatArray {
-        val dst = FloatArray(dw * dh)
-        val scaleX = (sw - 1).toFloat() / max(1, dw - 1).toFloat()
-        val scaleY = (sh - 1).toFloat() / max(1, dh - 1).toFloat()
-        for (y in 0 until dh) {
-            val sy = y * scaleY
-            val y0 = sy.toInt().coerceIn(0, sh - 1)
-            val y1 = (y0 + 1).coerceAtMost(sh - 1)
-            val wy = sy - y0
-            val r0 = y0 * sw
-            val r1 = y1 * sw
-            val outRow = y * dw
-            for (x in 0 until dw) {
-                val sx = x * scaleX
-                val x0 = sx.toInt().coerceIn(0, sw - 1)
-                val x1 = (x0 + 1).coerceAtMost(sw - 1)
-                val wx = sx - x0
-                val v00 = src[r0 + x0]
-                val v10 = src[r0 + x1]
-                val v01 = src[r1 + x0]
-                val v11 = src[r1 + x1]
-                val top = v00 + (v10 - v00) * wx
-                val bot = v01 + (v11 - v01) * wx
-                dst[outRow + x] = (top + (bot - top) * wy).coerceIn(0f, 1f)
-            }
-        }
-        return dst
     }
 
     private fun buildGeodesicObjectMask(

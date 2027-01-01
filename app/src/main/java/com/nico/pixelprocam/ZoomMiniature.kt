@@ -35,7 +35,7 @@ class ZoomMiniature {
         // Il riquadro ne mostra due: con quelle più larghe ancora ci si confronta solo se non c'è altro
         private const val COMPARED = 3
         // Per quanto un'immagine larga, vista o ritrovata di recente, può fare da sfondo al mirino che si allarga
-        private const val BACK_FRESH_NS = 1_500_000_000L
+        private const val BACK_FRESH_NS = 4_000_000_000L
         // Se la scena è troppo uniforme per ritrovarcisi vale il sensore di movimento, ma non per sempre
         private const val BACK_BLIND_NS = 30_000_000_000L
         // Più piccolo di così, dentro l'immagine larga, ciò che si inquadra non si ritrova (ln: 14 volte)

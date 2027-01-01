@@ -45,6 +45,11 @@ class ZoomSyncModel {
         private const val RUSH_SPEED = 7.0
         // Uscendo di corsa da una lente le si chiede per un attimo tutto il suo campo: è pronto prima di quello della prossima
         private const val WIDEST_FIRST_NS = 36_000_000L
+        // Con 30 immagini al secondo un attimo così può cadere tra una ripresa e l'altra, e nessuna avrebbe quel campo
+        private const val WIDEST_FRAMES = 1.6
+        // Col dito che va e viene: un po' di campo in più, e non si stringe finché non serve parecchio meno
+        private const val SWING_SPARE = 0.04
+        private const val SWING_LOOSE = 0.35
         // Quanto campo in più tenere pronto mentre il dito corre: al massimo il 22%, in proporzione alla velocità
         private const val SPARE_MOST = 0.20
         private const val SPARE_PER_SPEED = 0.10
@@ -194,6 +199,11 @@ class ZoomSyncModel {
 
     /** Un dito è appoggiato sui comandi dello zoom: può partire da un momento all'altro, in un verso o nell'altro. */
     @Volatile var held = false
+
+    /** Si sta registrando: nel filmato lo sfondo non c'è, e il campo largo deve arrivare dal vivo. */
+    @Volatile var filming = false
+    private val swing = ZoomSwing()
+    private var swingHold = Double.NaN
     private var glided = Double.NaN
     private var glideSpeed = 0.0
 
@@ -267,6 +277,8 @@ class ZoomSyncModel {
         startedNs = 0L
         glided = Double.NaN
         held = false
+        swing.clear()
+        swingHold = Double.NaN
         backLog = Double.POSITIVE_INFINITY
         latchAheadNs = 0L
         film.reset()
@@ -377,12 +389,14 @@ class ZoomSyncModel {
                 val last = (wantCount - 1) % WANT_RING
                 if (abs(wantLog[last] - v) < 1e-5) return
                 lastWantChangeNs = max(lastWantChangeNs, timeNs)
+                swing.move(v, timeNs)
                 if (timeNs <= wantTs[last]) {
                     wantLog[last] = v
                     return
                 }
             } else {
                 lastWantChangeNs = timeNs
+                swing.move(v, timeNs)
             }
             pushWant(v, timeNs)
         }
@@ -396,6 +410,7 @@ class ZoomSyncModel {
         if (zoom <= 0f || seconds <= 0.0) return
         val target = ln(zoom.toDouble())
         synchronized(lock) {
+            swing.clear()
             val from = when {
                 !shown.isNaN() -> shown
                 wantCount > 0 -> wantLog[(wantCount - 1) % WANT_RING]
@@ -749,6 +764,7 @@ class ZoomSyncModel {
      */
     fun cameraZoomForScrub(desired: Float, nowNs: Long, stepwise: Boolean = false): Float = synchronized(lock) {
         if (desired <= 0f) return@synchronized desired
+        if (!stepwise) swingField(nowNs).let { if (!it.isNaN()) return@synchronized exp(it).toFloat() }
         val still = if (stepwise) desired else roomWhileHeld(desired)
         if (wantCount < 3) return@synchronized still
         val a = (wantCount - 1) % WANT_RING
@@ -777,13 +793,38 @@ class ZoomSyncModel {
             val edge = lensStarts.lastOrNull { it <= cmdLog[(cmdCount - 1) % CMD_RING] + 0.003 }
             if (edge != null && ask < edge - 0.003) {
                 val since = askedAt(edge + 0.09)
-                if (since == 0L || nowNs - since < WIDEST_FIRST_NS) return@synchronized exp(edge + 0.004).toFloat()
+                if (since == 0L || nowNs - since < max(WIDEST_FIRST_NS, (frameIntervalNs * WIDEST_FRAMES).toLong())) {
+                    return@synchronized exp(edge + 0.004).toFloat()
+                }
             }
         }
         // Appena si passa alla lente più larga conviene che inquadri un po' di più del necessario: con quel margine lo
         // spostamento tra le due lenti può rientrare piano, invece che tutto in un colpo
         for (start in lensStarts) if (ask < start && ask > start - NEW_LENS_MARGIN) ask = start - NEW_LENS_MARGIN
         min(exp(ask).toFloat(), still)
+    }
+
+    /**
+     * Il campo (ln) da chiedere mentre il dito va e viene: sempre lo stesso, così la fotocamera non insegue più nessuno. Se più in
+     * basso della lente principale c'è già lo sfondo si resta su di lei, che ingrandita è più nitida; se no, e mentre si registra,
+     * serve la grandangolare dal vivo. NaN = il dito va in un verso solo. Vedi [ZoomSwing].
+     */
+    private fun swingField(nowNs: Long): Double {
+        val low = swing.lowest(nowNs)
+        if (low.isNaN()) {
+            swingHold = Double.NaN
+            return Double.NaN
+        }
+        val own = lensStarts.lastOrNull { it <= low + 0.003 }
+        val next = lensStarts.firstOrNull { it > low + 0.003 }
+        val goal = when {
+            own == null && next != null && !filming && backLog - driftLog <= low + 0.06 -> next + 0.004
+            own != null -> max(own + 0.004, low - SWING_SPARE)
+            else -> low - SWING_SPARE
+        }
+        val widest = own == null && !swingHold.isNaN() && next != null && swingHold < next
+        if (swingHold.isNaN() || goal < swingHold - 0.002 || (!widest && goal > swingHold + SWING_LOOSE)) swingHold = goal
+        return swingHold
     }
 
     /** Tra quanta strada (ln) si fermerà il dito, se continua a rallentare come sta facendo: infinita se non rallenta. */
@@ -1003,6 +1044,8 @@ class ZoomSyncModel {
             floor = max(floor, shown - max(max(0.0, shown - limit) * part, PACE_LEAST * dt))
         }
         if (goal < wall - 0.004) pace(wall, secondsToWide(goal, nowNs))
+        // Se oltre i fotogrammi c'è lo sfondo non c'è niente da risparmiare
+        if (backed || backLog - driftLog < wall - SNAP) return floor
         // Una lente nuova ci mette di più ad accendersi, e intanto quella vecchia resta ferma sull'ultimo campo che le è stato
         // chiesto: se il dito ci passerà sopra prima, conviene cominciare a rallentare da subito
         val start = lensStarts.lastOrNull { it <= frameLog[(frameCount - 1) % FRAME_RING] + 0.003 } ?: return floor
@@ -1014,8 +1057,6 @@ class ZoomSyncModel {
                 continue
             }
             if (asked == 0L) return floor
-            // Se intanto c'è lo sfondo non c'è niente da risparmiare
-            if (backed) return floor
             val wait = max(0.0, wideLensNs - (nowNs - asked)) / 1e9
             val last = c + wallShift
             if (goal + speed * wait < last) pace(last, wait)

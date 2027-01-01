@@ -51,6 +51,8 @@ class ZoomCompositor(
         // Telefono in movimento, in schermi al secondo: da qui in su la mano copre ogni cambio di lente, e raccordarlo farebbe
         // solo restare indietro l'immagine. Per tornare alla calma bisogna rallentare di più, e per un po'
         private const val RUSH_ON = 1.0
+        // Nei video la stabilizzazione assorbe buona parte di ciò che sente il sensore
+        private const val RUSH_FILM = 1.8
         private const val RUSH_OFF = 0.6
         private const val RUSH_CALM_NS = 140_000_000L
         // Una dissolvenza già cominciata si porta a termine: ricominciandola a ogni fotogramma l'immagine vecchia non se ne va mai
@@ -103,6 +105,8 @@ class ZoomCompositor(
         private const val OLD_MELTS_FROM = 0.04
         private const val OLD_MELTED = 0.36
         private const val BACK_LONGER_NS = 1_200_000_000L
+        // Col dito che va e viene la fotocamera può metterci di più: un'immagine larga di qualche secondo fa è meglio di una ferma
+        private const val BACK_SWING_NS = 5_000_000_000L
         private const val BACK_CHECK_NS = 650_000_000L
         private const val BACK_FADE_S = 0.14
         // Il fotogramma di riferimento: fin dove ci si può spostare, e per quanto tempo vale
@@ -921,9 +925,12 @@ class ZoomCompositor(
     /** Fin dove ci si può allargare con le immagini larghe viste poco fa: vedi [ZoomSyncModel.backLog]. */
     private fun backReach(nowNs: Long, last: Slot?): Double {
         val s = look.slot ?: last ?: return Double.POSITIVE_INFINITY
-        // Con il telefono in corsa non si sa bene dove metterle; ma se una è già sullo schermo ci resta finché serve
-        if (!keepsWide || guesses || !plan.known || (backedNs == 0L && model.rushing && !sensed(nowNs))) return Double.POSITIVE_INFINITY
-        if (backedNs != 0L && nowNs - backedNs > BACK_LONGER_NS) return Double.POSITIVE_INFINITY
+        if (!keepsWide || guesses || !plan.known) return Double.POSITIVE_INFINITY
+        val calm = model.isSteady(nowNs)
+        // Con il telefono in corsa non si sa bene dove metterle; ma se una è già sullo schermo ci resta finché serve. Durante uno zoom
+        // invece servono sempre: nei video, dove la stabilizzazione e il sensore non vanno d'accordo, l'immagine restava ferma
+        if (calm && backedNs == 0L && model.rushing && !sensed(nowNs)) return Double.POSITIVE_INFINITY
+        if (backedNs != 0L && nowNs - backedNs > (if (calm) BACK_LONGER_NS else BACK_SWING_NS)) return Double.POSITIVE_INFINITY
         return mini.backReach(s.ts, s.x, s.y, look.x, look.y, if (backedNs != 0L) BACK_LONGER_NS else 0L)
     }
 
@@ -981,8 +988,9 @@ class ZoomCompositor(
             motion.speed(nowNs) * unit
         }
         pace = if (v.isNaN()) 0.0 else v
-        // Il sensore sente solo le rotazioni: camminando di lato vicino a un oggetto parlano le immagini
-        val fast = nowNs < handUntilNs || (!v.isNaN() && v > RUSH_ON)
+        // Il sensore sente solo le rotazioni: camminando di lato vicino a un oggetto parlano le immagini. Non durante uno zoom, però:
+        // tra un campo e l'altro uno spostamento può essere la lente, o la stabilizzazione che ricomincia
+        val fast = (nowNs < handUntilNs && model.isSteady(nowNs)) || (!v.isNaN() && v > (if (films) RUSH_ON * RUSH_FILM else RUSH_ON))
         when {
             fast -> {
                 rushing = true

@@ -372,7 +372,18 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var supportsUltraHdr: Boolean = false
     private var activePhotoUsingUltraHdr: Boolean = false
     private var pixelShadowBoostEnabled: Boolean = false
-    private val portraitBokehEngine by lazy { PortraitBokehEngine() }
+    private val portraitSight by lazy { PortraitSightLink(applicationContext) { shotLog.event(it) } }
+    private val portraitBokehEngine by lazy { PortraitBokehEngine(portraitSight) }
+    /** Fuori dal Ritratto il riconoscimento, dopo un po', si spegne: il suo processo occupa memoria. */
+    private val restSight = object : Runnable {
+        override fun run() {
+            when {
+                !isVideoMode && currentPhotoMode == PhotoMode.PORTRAIT -> Unit
+                pendingPhotoJobs.get() > 0 -> mainHandler.postDelayed(this, 10_000L)
+                else -> portraitSight.close()
+            }
+        }
+    }
     private var portraitBlurLevel: PortraitBokehEngine.BlurLevel = PortraitBokehEngine.BlurLevel.AUTO
     @Volatile private var lastPortraitFocusNormX: Float = 0.5f
     @Volatile private var lastPortraitFocusNormY: Float = 0.46f
@@ -833,6 +844,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     // Media recente per condivisione 1-tap + sincronizzazione automatica rullino (anche dopo eliminazione in Google Foto)
     @Volatile private var lastSavedUri: Uri? = null
     @Volatile private var lastSavedMimeType: String = "image/jpeg"
+    /**
+     * La foto appena scattata, che si sta ancora rifinendo. In galleria c'è già, quindi la miniatura apre subito lei e non quella di
+     * prima; per condividerla si aspetta che sia finita.
+     */
+    @Volatile private var freshPhoto: Uri? = null
+    private var shareWhenReady: SocialTarget? = null
     private var mediaStoreObserverRegistered: Boolean = false
     private val refreshGalleryDebouncedRunnable = Runnable { verifyOrRefreshLastSavedMedia() }
     private val mediaStoreObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
@@ -1448,7 +1465,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         zoomSyncProcessor = null
         videoProcessor?.release()
         videoProcessor = null
-        portraitBokehEngine.close()
+        portraitSight.close()
         mainHandler.removeCallbacksAndMessages(null)
         ioExecutor.shutdown()
         cameraSounds?.release()
@@ -4220,6 +4237,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         lastViewfinderZoom = if (magnifies) max(desiredHwZoom, requestedHwZoom) else desiredHwZoom
         if (cameraLeadHardware == null) zoomSync?.setDesiredZoom(lastViewfinderZoom, animTimeNs)
         lastDesiredHwZoom = desiredHwZoom
+        zoomSync?.model?.filming = activeRecording != null
         val hwZoom = when {
             zoomSync == null || !throttleCamera -> desiredHwZoom
             cameraLeadHardware != null -> limitHw(withRoomForHand(cameraLeadHardware))
@@ -5009,6 +5027,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                                     return@runOnUiThread
                                 }
                                 lastSavedUri = uri
+                                freshPhoto = null
                                 lastSavedMimeType = "image/jpeg"
                                 loadPhotoThumbnail(uri)
                                 isCapturing = false
@@ -5048,6 +5067,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                             return
                         }
                         lastSavedUri = uri
+                        freshPhoto = null
                         lastSavedMimeType = "video/mp4"
                         loadVideoThumbnail(uri)
                         refreshScreen()
@@ -6066,7 +6086,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         b.badges.translationX = (stageNow[0] + 12f) * d
         b.badges.translationY = g.badgeTop(up) * d
         b.tvRecTimer.translationY = (max(stageNow[1] + 16f, g.badgeTop(1f) - 4f)) * d
-        b.tvNotice.translationY = (stageNow[1] + (stageNow[3] - stageNow[1]) * 0.42f) * d
+        noticeY = stageNow[1] + (stageNow[3] - stageNow[1]) * 0.42f
+        holdStillY = max(stageNow[1] + 16f, g.badgeTop(1f) - 4f)
+        b.tvNotice.translationY = (if (holdingStill) holdStillY else noticeY) * d
         b.countView.translationY = (stageNow[1] + (stageNow[3] - stageNow[1]) * 0.46f - 82f) * d
         b.zoomMinimapView.translationX = -(g.width - stageNow[2] + 12f) * d
         b.zoomMinimapView.translationY = (stageNow[1] + 14f + (g.badgeTop(1f) - 8f) * up) * d
@@ -6668,6 +6690,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             runOnUiThread {
                 if (isDestroyed || lastSavedUri != null) return@runOnUiThread
                 lastSavedUri = uri
+                freshPhoto = null
                 lastSavedMimeType = mime
                 // Non è una foto nuova: niente rimbalzo
                 shownInGallery = uri
@@ -6695,17 +6718,29 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun openGallery() {
-        val uri = lastSavedUri
+        val fresh = freshPhoto
+        val uri = fresh ?: lastSavedUri
         val valid = uri != null && isMediaUriValidAndNotTrashed(uri)
         if (uri != null && !valid) verifyOrRefreshLastSavedMedia()
         val intent = if (valid) Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, lastSavedMimeType)
+            setDataAndType(uri, if (fresh != null) "image/jpeg" else lastSavedMimeType)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         } else Intent(Intent.ACTION_VIEW, MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
         try {
             startActivity(intent)
         } catch (_: Exception) {
             notice(if (valid) "Apri Google Foto per vedere i file" else "Scatta prima una foto o un video")
+        }
+    }
+
+    /** Una foto è finita: se nessun'altra l'ha superata, da adesso la si può anche condividere. */
+    private fun finishedPhoto(uri: Uri?) {
+        if (uri == null || freshPhoto != uri) return
+        freshPhoto = null
+        runOnUiThread {
+            val target = shareWhenReady ?: return@runOnUiThread
+            shareWhenReady = null
+            if (!isDestroyed && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) shareLastMediaTo(target)
         }
     }
 
@@ -7221,8 +7256,29 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private val hideNoticeRunnable = Runnable { fadeTo(binding.tvNotice, false) }
 
+    /** Dove vanno gli avvisi, in dp: al centro quelli da leggere, in alto [holdStill]. */
+    private var noticeY = 0f
+    private var holdStillY = 0f
+    private var holdingStill = false
+
+    /** In alto, dove non copre chi si sta fotografando, e solo finché la fotocamera riprende davvero. */
+    private fun holdStill(mostMs: Long) {
+        notice("Tieni fermo", mostMs)
+        holdingStill = true
+        binding.tvNotice.translationY = holdStillY * resources.displayMetrics.density
+    }
+
+    private fun endHoldStill() {
+        if (!holdingStill) return
+        holdingStill = false
+        mainHandler.removeCallbacks(hideNoticeRunnable)
+        hideNoticeRunnable.run()
+    }
+
     private fun notice(text: String, durationMs: Long = 2600L) {
         val view = binding.tvNotice
+        holdingStill = false
+        view.translationY = noticeY * resources.displayMetrics.density
         view.text = text
         view.setTag(R.id.rootLayout, null)
         fadeTo(view, true)
@@ -7430,7 +7486,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             lastPortraitFocusNormX = 0.5f
             lastPortraitFocusNormY = 0.46f
             lastPortraitFocusTimeMs = 0L
-            runPhotoJob { portraitBokehEngine.warmupNeuralModels() }
+            mainHandler.removeCallbacks(restSight)
+            portraitSight.open()
+        } else {
+            mainHandler.removeCallbacks(restSight)
+            mainHandler.postDelayed(restSight, 30_000L)
         }
 
         if (reopens) {
@@ -7540,6 +7600,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun shareLastMediaTo(target: SocialTarget) {
+        if (freshPhoto != null) {
+            shareWhenReady = target
+            notice("Un attimo, la foto è quasi pronta", 2_000L)
+            return
+        }
         val uri = lastSavedUri ?: run {
             notice("Nessuna foto o video recente da condividere")
             return
@@ -7949,7 +8014,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         autoNightShotActive = true
         autoNightStartedMs = SystemClock.elapsedRealtime()
         showCrispHandoffSnapshot(captureFastPreviewSnapshot())
-        notice("Tieni fermo", 2400L)
+        holdStill(3_000L)
         bindCameraUseCases(animateTransition = false, alreadyCapturedTransition = true)
         if (activeExtensionMode != ExtensionMode.NIGHT) {
             // Night Sight non si è agganciata su questa lente: la sessione normale è già pronta, scatta con quella
@@ -8071,6 +8136,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 if (outcome.success && outcome.jpegUri != null) {
                     isCapturing = false
                     lastSavedUri = outcome.jpegUri
+                    freshPhoto = null
                     lastSavedMimeType = "image/jpeg"
                     loadPhotoThumbnail(outcome.jpegUri)
                     refreshScreen()
@@ -8173,6 +8239,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     val previewUri = outcome.jpegUri ?: outcome.dngUri
                     if (previewUri != null) {
                         lastSavedUri = previewUri
+                        freshPhoto = null
                         lastSavedMimeType = if (outcome.jpegUri != null) "image/jpeg" else "image/x-adobe-dng"
                         if (outcome.jpegUri != null) {
                             loadPhotoThumbnail(outcome.jpegUri)
@@ -8285,7 +8352,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 animateShutterFlash()
                 playSound(MediaActionSound.SHUTTER_CLICK)
                 shot.sent()
-                if (burst != null || currentPhotoMode == PhotoMode.NIGHT) notice("Tieni fermo", 1800L)
+                // Gli scatti di una raffica durano meno di mezzo secondo: il tempo di leggere ed è già finita
+                if (currentPhotoMode == PhotoMode.NIGHT) holdStill(2_400L)
                 showStatus(
                     if (burst != null) "Tieni fermo • 1/${burst.plan.extraFrames + 1}" else when (currentPhotoMode) {
                         PhotoMode.NIGHT -> "Elaborazione Foto Notturna..."
@@ -8321,11 +8389,18 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                             burst.whenFinished {
                                 activeBurst = null
                                 isCapturing = false
+                                endHoldStill()
                                 showStatus("Fusione in corso • puoi già muoverti")
                             }
                         }
                     }
-                    outputFileResults.savedUri?.let { if (externalCaptureAction == null) loadPhotoThumbnail(it) }
+                    outputFileResults.savedUri?.let {
+                        if (externalCaptureAction == null) {
+                            freshPhoto = it
+                            loadPhotoThumbnail(it)
+                        }
+                    }
+                    if (burst == null) endHoldStill()
                     runPhotoJob {
                     try {
                     val savedUri = outputFileResults.savedUri
@@ -8407,6 +8482,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         pendingPhotoJobs.decrementAndGet()
                         // Anche se l'elaborazione è fallita l'otturatore deve tornare libero
                         if (!shutterFreed && externalCaptureAction == null) isCapturing = false
+                        finishedPhoto(outputFileResults.savedUri)
                     }
                     }
                 }
@@ -9472,6 +9548,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                             deliverExternalCaptureResult(savedUri)
                         } else {
                             lastSavedUri = savedUri
+                            freshPhoto = null
                             lastSavedMimeType = "video/mp4"
                             loadVideoThumbnail(savedUri)
                             setQuickShareDockVisible(true, autoHide = true)

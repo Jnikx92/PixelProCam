@@ -114,6 +114,12 @@
             </intent-filter>
         </activity-alias>
 
+        <!-- Il riconoscimento dei ritratti sta in un processo a parte: se cade, l'app resta aperta -->
+        <service
+            android:name=".PortraitSight"
+            android:exported="false"
+            android:process=":ritratto" />
+
         <service
             android:name=".SeasonIconJob"
             android:exported="false"
