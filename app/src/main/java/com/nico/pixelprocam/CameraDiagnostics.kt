@@ -42,6 +42,11 @@ object CameraDiagnostics {
         sb.appendLine("Telefono: ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})")
         sb.appendLine("Android: ${Build.VERSION.RELEASE} API ${Build.VERSION.SDK_INT}, build ${Build.DISPLAY}")
         sb.appendLine()
+        sb.appendLine(CloseNotes.report(context).trimEnd())
+        sb.appendLine()
+        sb.appendLine("== Ultimi filmati ==")
+        for (line in lastFilms(context)) sb.appendLine(line)
+        sb.appendLine()
         sb.appendLine("== Sessione ==")
         for ((name, value) in session) sb.appendLine("$name: $value")
 
@@ -253,6 +258,40 @@ object CameraDiagnostics {
                 }
             }
         }
+    }
+
+    /** Come sono davvero gli ultimi video salvati: misura, immagini al secondo, peso. */
+    private fun lastFilms(context: Context): List<String> = try {
+        val out = ArrayList<String>()
+        val video = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        context.contentResolver.query(
+            video, arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.SIZE),
+            "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?", arrayOf("GCAMPRO_VID_%"), "${MediaStore.MediaColumns.DATE_ADDED} DESC"
+        )?.use { c ->
+            while (c.moveToNext() && out.size < 4) {
+                val reader = android.media.MediaMetadataRetriever()
+                try {
+                    reader.setDataSource(context, android.content.ContentUris.withAppendedId(video, c.getLong(0)))
+                    fun get(key: Int): Long = reader.extractMetadata(key)?.toLongOrNull() ?: 0L
+                    val ms = get(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION).coerceAtLeast(1L)
+                    val frames = get(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)
+                    out.add(
+                        String.format(
+                            Locale.US, "%s: %dx%d, %.1f immagini al secondo, %.0f s, %.0f Mbit/s", c.getString(1),
+                            get(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH), get(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT),
+                            frames * 1000.0 / ms, ms / 1000.0, c.getLong(2) * 8.0 / ms / 1000.0
+                        )
+                    )
+                } catch (e: Exception) {
+                    out.add("${c.getString(1)}: non leggibile")
+                } finally {
+                    reader.release()
+                }
+            }
+        }
+        out.ifEmpty { listOf("nessuno") }
+    } catch (e: Exception) {
+        listOf("non leggibili: ${e.javaClass.simpleName}")
     }
 
     private fun extensionName(type: Int): String = when (type) {
