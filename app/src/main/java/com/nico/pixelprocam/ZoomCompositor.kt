@@ -53,6 +53,9 @@ class ZoomCompositor(
         /** La prima volta che la si vede, di quanto sbaglia il dichiarato non si sa ancora. */
         private const val VERY_ODD_SCALE = 0.13
         private const val ODD_NS = 120_000_000L
+        /** Fino a quanto zoom di differenza (ln) due viste si possono ancora confrontare, e per quanto tempo al massimo si guarda chi entra. */
+        private const val ENTER_REACH = 1.0
+        private const val ENTER_PATIENCE_NS = 62_000_000L
         // Quelli per la miniatura non fermano nessuno: su un telefono lento possono metterci di più
         private const val ASIDE_TIMEOUT_NS = 160_000_000L
         // Telefono in movimento, in schermi al secondo: da qui in su la mano copre ogni cambio di lente, e raccordarlo farebbe
@@ -1305,13 +1308,29 @@ class ZoomCompositor(
                 if (entering != name) {
                     entering = name
                     enteringTs = fresh.ts
+                    enteringNs = nowNs
                     enteringOdd = false
+                }
+                val leap = memory.leap(old.label, name, System.nanoTime())
+                // Andando e tornando di corsa una vista è un francobollo dentro l'altra: a guardarle non si capisce niente, e intanto il
+                // mirino starebbe fermo. Lo stesso se la si sta già guardando da un po'
+                val small = abs(fresh.zoom - old.zoom) > ENTER_REACH
+                if (small || nowNs - enteringNs > ENTER_PATIENCE_NS) {
+                    if (leap == null) {
+                        conclude(Comparison(fresh, old, nowNs, crossing = true), null)
+                        continue
+                    }
+                    leapTo(fresh, old, leap)
+                    if (!small) {
+                        comparison = Comparison(fresh, old, nowNs, crossing = true, aside = true).also { it.track = true }
+                    }
+                    continue
                 }
                 // Passaggio già fatto altre volte: si sa dove va messa la lente nuova. Ma appena accesa può riprendere ancora con un
                 // altro ingrandimento, e si vedrebbe doppio: prima di mostrarla la si guarda. Se la risposta tarda, vale ciò che si sapeva
                 comparison = Comparison(fresh, old, nowNs, crossing = true).also {
                     it.entrance = true
-                    it.leap = memory.leap(old.label, name, System.nanoTime())
+                    it.leap = leap
                 }
                 return
             }
@@ -1372,6 +1391,7 @@ class ZoomCompositor(
     /** La lente che sta entrando, e da quando arrivano i suoi fotogrammi. */
     private var entering = ""
     private var enteringTs = 0L
+    private var enteringNs = 0L
     private var enteringOdd = false
     /** Fotogrammi di una lente appena accesa scartati perché il loro ingrandimento non era quello dichiarato. */
     @Volatile var oddFrames = 0
