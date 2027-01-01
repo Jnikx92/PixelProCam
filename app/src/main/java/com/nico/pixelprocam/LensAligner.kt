@@ -74,7 +74,9 @@ class LensAligner(val windowW: Int, val windowH: Int) {
         /** Luminosità media rosso, verde, blu della zona in comune: finestra stretta e immagine ampia. Se non è [light] sono
          * quelle della parte centrale, come se le due immagini combaciassero già: un'indicazione, non una misura. */
         val narrowRgb: FloatArray,
-        val wideRgb: FloatArray
+        val wideRgb: FloatArray,
+        /** La scena ha troppo poco dettaglio per dire dove si è: nemmeno chi guarda si accorgerebbe di un piccolo scarto. */
+        val weak: Boolean = false
     )
 
     val canvasW: Int = (windowW * CANVAS).toInt()
@@ -181,7 +183,7 @@ class LensAligner(val windowW: Int, val windowH: Int) {
         }
         return Match(
             found, sx, sy, if (found) exp(best.s) else 1f, best.score, second, best.error, best.seen == 2, best.alongX, best.alongY, light,
-            narrowRgb, wideRgb
+            narrowRgb, wideRgb, texture < MIN_TEXTURE || best.seen == 0
         )
     }
 

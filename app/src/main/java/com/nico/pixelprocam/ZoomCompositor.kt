@@ -1376,7 +1376,12 @@ class ZoomCompositor(
         val old = c.old
         if (c.aside || old == null) {
             if (m != null && m.found) correct(fresh, old, m, c)
-            else if (m != null && m.light && old == null) mini.relight(c.index, toneOfWide(fresh, m))
+            else if (m != null && old == null) {
+                if (m.light) mini.relight(c.index, toneOfWide(fresh, m))
+                // Dove si è lo dicono intanto i fotogrammi inseguiti uno per uno, con la mano accesa, o il sensore di movimento
+                val followed = (holding && fresh.seen) || (motionTrust > -0.2 && motion.moved(fresh.ts - 50_000_000L, fresh.ts, moved))
+                if (m.weak && followed) mini.believe(c.index, fresh.ts)
+            }
             return
         }
         val turned = motion.moved(old.ts, fresh.ts, moved)

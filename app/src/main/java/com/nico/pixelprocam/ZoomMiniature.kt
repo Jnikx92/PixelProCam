@@ -36,6 +36,8 @@ class ZoomMiniature {
         private const val COMPARED = 3
         // Per quanto un'immagine larga, vista o ritrovata di recente, può fare da sfondo al mirino che si allarga
         private const val BACK_FRESH_NS = 1_500_000_000L
+        // Se la scena è troppo uniforme per ritrovarcisi vale il sensore di movimento, ma non per sempre
+        private const val BACK_BLIND_NS = 30_000_000_000L
         // Più piccolo di così, dentro l'immagine larga, ciò che si inquadra non si ritrova (ln: 14 volte)
         private const val CHECK_MOST = 2.65
         // Dopo qualche minuto senza ritrovarci dentro ciò che si inquadra, la scena attorno può essere tutt'altra
@@ -139,6 +141,8 @@ class ZoomMiniature {
         /** Ultima volta che si è visto che combacia ancora con l'immagine dal vivo, e ultima volta che si è provato a vederlo. */
         var goodTs = 0L
         var triedTs = 0L
+        /** Ultima volta che la posizione è stata proprio misurata: vedi [believe]. */
+        var sureTs = 0L
         /** La sua luminosità è già stata confrontata con quella dal vivo. */
         var lit = false
         /** Quando si è messa da parte quella più stretta, la posizione di questa era appena stata controllata. */
@@ -241,6 +245,7 @@ class ZoomMiniature {
         k.ts = ts
         k.goodTs = ts
         k.triedTs = ts
+        k.sureTs = ts
         k.lit = false
         k.log = log
         k.x = x
@@ -357,7 +362,18 @@ class ZoomMiniature {
      */
     fun confirm(index: Int, ts: Long, tone: DoubleArray) {
         relight(index, tone)
-        for (i in 0..index) kept[i]?.let { if (i == index || it.tied) it.goodTs = max(it.goodTs, ts) }
+        for (i in 0..index) kept[i]?.let {
+            if (i != index && !it.tied) return@let
+            it.goodTs = max(it.goodTs, ts)
+            it.sureTs = it.goodTs
+        }
+    }
+
+    /** Ciò che si inquadra è troppo uniforme per ritrovarlo in quella immagine: per un po' ci si fida del sensore di movimento. */
+    fun believe(index: Int, ts: Long) {
+        for (i in 0..index) kept[i]?.let {
+            if ((i == index || it.tied) && ts - it.sureTs < BACK_BLIND_NS && ts - it.goodTs < BACK_FRESH_NS * 2) it.goodTs = max(it.goodTs, ts)
+        }
     }
 
     /** Come [confirm], ma solo per la luminosità: la scena è troppo uniforme per dire se combacia ancora. */
