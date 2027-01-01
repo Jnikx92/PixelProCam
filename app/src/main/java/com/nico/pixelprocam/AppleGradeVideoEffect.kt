@@ -139,7 +139,7 @@ class VideoGradePainter : ZoomPainter {
             uniform vec2 uTexelSize;
             uniform float uChromaDenoise;
             uniform vec3 uLens;
-        """ + GRADE_UNIFORMS + GRADE_FUNCTIONS + """
+        """ + ZoomCompositor.LIT_GLSL + GRADE_UNIFORMS + GRADE_FUNCTIONS + """
             void main() {
                 vec3 centerRgb = texture2D(uCameraTex, vTexCoord).rgb;
                 vec3 centerYcc = rgbToYCbCr(centerRgb);
@@ -175,7 +175,7 @@ class VideoGradePainter : ZoomPainter {
 
                 vec3 rgb = yCbCrToRgb(vec3(centerYcc.x, finalChroma));
 
-                gl_FragColor = vec4(styled(grade(min(rgb * uLens, 1.0))), 1.0);
+                gl_FragColor = vec4(styled(grade(min(lit(rgb, uLens), 1.0))), 1.0);
             }
         """
 

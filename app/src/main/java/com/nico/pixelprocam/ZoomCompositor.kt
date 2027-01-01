@@ -160,11 +160,28 @@ class ZoomCompositor(
         """
 
         /**
+         * Più o meno luce senza toccare il bianco: una finestra bruciata resta bianca. Moltiplicando e basta, tornando dal
+         * teleobiettivo al grandangolo diventava grigia per un secondo. [gainFor] dice quale valore usare.
+         */
+        const val LIT_GLSL = """
+            vec3 lit(vec3 c, vec3 g) {
+                return c * g / (1.0 + (g - 1.0) * c);
+            }
+        """
+
+        /** Il valore per lit() con cui un'immagine che in media sta a [level] (0-1) diventa [ratio] volte più chiara. */
+        internal fun gainFor(ratio: Double, level: Double): Float {
+            val m = level.coerceIn(0.01, 0.80)
+            val r = min(ratio, 0.96 / m)
+            return (r * (1.0 - m) / (1.0 - r * m)).coerceIn(0.2, 5.0).toFloat()
+        }
+
+        /**
          * vTex = punto del fotogramma che finirebbe in questo pixel senza zoom né correzioni.
          * uNowMap, uOldMap, uBackMap: xy = centro, z = quanto se ne vede. uBackGain.a = quanto conta il fotogramma dal vivo
          * dove c'è, sopra lo sfondo; negativo = niente sfondo.
          */
-        const val COMPOSITE_GLSL = """
+        const val COMPOSITE_GLSL = LIT_GLSL + """
             uniform sampler2D uNow;
             uniform sampler2D uOld;
             uniform sampler2D uBack;
@@ -215,15 +232,15 @@ class ZoomCompositor(
             vec3 composite(vec2 at) {
                 vec2 c = at - 0.5;
                 vec2 p = c * uNowMap.z + uNowMap.xy;
-                vec3 now = (uNowMap.z < 0.8 ? sharpNow(p) : texture2D(uNow, p).rgb) * uNowGain;
+                vec3 now = lit(uNowMap.z < 0.8 ? sharpNow(p) : texture2D(uNow, p).rgb, uNowGain);
                 if (uBackGain.a >= 0.0) {
-                    vec3 back = texture2D(uBack, c * uBackMap.z + uBackMap.xy).rgb * uBackGain.rgb;
+                    vec3 back = lit(texture2D(uBack, c * uBackMap.z + uBackMap.xy).rgb, uBackGain.rgb);
                     now = mix(back, now, soft(p, uBackMap.w) * uBackGain.a);
                 }
                 if (uBlend.x >= 0.0) {
                     vec2 q = c * uOldMap.z + uOldMap.xy;
                     float w = within(q, uBlend.z) * mix(1.0, uBlend.x * soft(q, min(uBlend.z * 2.8, 0.34)), within(p, uBlend.y));
-                    now = mix(now, texture2D(uOld, q).rgb * uOldGain, w);
+                    now = mix(now, lit(texture2D(uOld, q).rgb, uOldGain), w);
                 }
                 return min(now, 1.0);
             }
@@ -346,6 +363,8 @@ class ZoomCompositor(
         var lensY = 0.0
         /** Luminosità di rosso, verde e blu (ln). Anche qui conta solo la differenza. */
         val tone = DoubleArray(3)
+        /** E quanto sono chiari in media (0-1), dall'ultimo confronto: vedi [gainFor]. */
+        val level = doubleArrayOf(0.35, 0.35, 0.35)
         /** Cambia ogni volta che cambia la lente o il modo di riprendere. */
         var view = 0
         var label = ""
@@ -361,6 +380,7 @@ class ZoomCompositor(
             lensX = other.lensX
             lensY = other.lensY
             other.tone.copyInto(tone)
+            other.level.copyInto(level)
             view = other.view
             label = other.label
             seen = false
@@ -409,6 +429,8 @@ class ZoomCompositor(
         val oldMap = FloatArray(3)
         val nowGain = floatArrayOf(1f, 1f, 1f)
         val oldGain = floatArrayOf(1f, 1f, 1f)
+        /** Quante volte più chiara si mostra l'immagine dal vivo. */
+        val ratio = doubleArrayOf(1.0, 1.0, 1.0)
         val blend = floatArrayOf(-1f, 0.001f, 0.001f)
         /** L'immagine larga vista poco fa, attorno a quella dal vivo. */
         var back = 0
@@ -949,7 +971,7 @@ class ZoomCompositor(
         if (backedNs == 0L) backedNs = nowNs
         l.back = around.texture
         around.map.copyInto(l.backMap)
-        for (c in 0..2) l.backGain[c] = around.gain[c] * l.nowGain[c]
+        for (c in 0..2) l.backGain[c] = gainFor(around.gain[c] * l.ratio[c], slot.level[c] / around.gain[c].coerceAtLeast(0.05f))
         // L'immagine dal vivo non deve mai diventare un riquadro in mezzo allo schermo: appena comincia a non riempirlo il suo bordo
         // sfuma largo, e quando ne copre due terzi si è già sciolta nell'altra. Luce e nitidezza delle due non sono mai proprio uguali
         val open = (l.nowMap[2] - 1f).coerceAtLeast(0f)
@@ -1795,6 +1817,7 @@ class ZoomCompositor(
         val from = if (c.narrowIsFresh) m.wideRgb else m.narrowRgb
         val to = if (c.narrowIsFresh) m.narrowRgb else m.wideRgb
         val step = DoubleArray(3) { k -> ln((to[k] + 4.0) / (from[k] + 4.0)) }
+        for (k in 0..2) c.fresh.level[k] = to[k] / 255.0
         // La luce si crede sempre; la tinta solo se la zona in comune è abbastanza chiara. Nel buio bastano due livelli di
         // grana per far sembrare rossa o azzurra una lente, e quella tinta finirebbe su tutta l'immagine
         val light = step.average()
@@ -2187,7 +2210,7 @@ class ZoomCompositor(
     val restGain: FloatArray
         get() {
             val even = look.slot?.let { lift(it.label) }
-            for (c in 0..2) restGains[c] = if (even == null) 1f else exp(even[c]).toFloat()
+            for (c in 0..2) restGains[c] = if (even == null) 1f else gainFor(exp(even[c]), look.slot?.level?.get(c) ?: 0.35)
             return restGains
         }
     private val restGains = floatArrayOf(1f, 1f, 1f)
@@ -2209,8 +2232,12 @@ class ZoomCompositor(
         val even = lift(slot.label)
         for (c in 0..2) {
             val light = lightOf(scene, slot, even, c)
-            l.nowGain[c] = exp((light - slot.tone[c] + scene.slackTone[c]).coerceIn(-0.6, 0.6)).toFloat()
-            l.oldGain[c] = exp((light - scene.light[c]).coerceIn(-0.6, 0.6)).toFloat()
+            val ratio = exp((light - slot.tone[c] + scene.slackTone[c]).coerceIn(-0.6, 0.6))
+            val past = exp((light - scene.light[c]).coerceIn(-0.6, 0.6))
+            l.ratio[c] = ratio
+            l.nowGain[c] = gainFor(ratio, slot.level[c])
+            // La vecchia immagine e la nuova, corrette, in media sono chiare uguali
+            l.oldGain[c] = gainFor(past, slot.level[c] * ratio / past)
         }
         l.backGain[3] = -1f
         if (!b.oldValid) {
