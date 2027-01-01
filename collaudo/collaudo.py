@@ -605,9 +605,11 @@ def view(p):
     return p.screen().crop((l, t + k, r, b - k)).convert("L")
 
 
-def framing(a, b):
-    """Di quanto va ingrandito il centro di [a] perché combaci con [b], e quanto si somigliano (1 = uguali)."""
+def framing(a, b, same=False):
+    """Di quanto va ingrandito il centro di [a] perché combaci con [b], e quanto si somigliano (1 = uguali). [same]: se
+    combaciano anche così come sono vale quello; con una riga sola nell'immagine l'ingrandimento non si può dire."""
     best = (0.0, -1.0)
+    plain = -1.0
     for k in range(-14, 19):
         ratio = 2 ** (k / 8)
         # Si confronta la parte centrale, così resta spazio per seguire la mano finta del telefono emulato
@@ -625,9 +627,11 @@ def framing(a, b):
         for dy in np.linspace(-reach, reach, 7):
             for dx in np.linspace(-reach, reach, 7):
                 like = float((cut(moved, f, dx, dy) * still).mean())
+                if k == 0:
+                    plain = max(plain, like)
                 if like > best[1]:
                     best = (ratio, like)
-    return best
+    return (1.0, plain) if same and plain > best[1] - 0.08 else best
 
 
 def photo_as_seen(p, path, seen, where):
@@ -638,10 +642,10 @@ def photo_as_seen(p, path, seen, where):
     img = img.resize((720, 960), Image.BILINEAR)
     k = int(img.height * 0.13)
     img = img.crop((0, k, img.width, img.height - k))
-    ratio, like = max((framing(x, seen) for x in (img, ImageOps.mirror(img))), key=lambda r: r[1])
+    ratio, like = max((framing(x, seen, True) for x in (img, ImageOps.mirror(img))), key=lambda r: r[1])
     if like > 0.6 and not 0.87 < ratio < 1.15:
         # La mano finta del telefono emulato si è mossa tra il mirino e lo scatto: si guarda anche com'è il mirino adesso
-        ratio, like = max((framing(x, view(p)) for x in (img, ImageOps.mirror(img))), key=lambda r: r[1])
+        ratio, like = max((framing(x, view(p), True) for x in (img, ImageOps.mirror(img))), key=lambda r: r[1])
     if like > 0.6 and not 0.87 < ratio < 1.15:
         p.snap("inquadratura")
         raise Fail(f"{where}: la foto non inquadra ciò che si vedeva (rapporto {ratio:.2f}, somiglianza {like:.2f})")
