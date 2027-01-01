@@ -496,7 +496,7 @@ class ZoomViewfinderTest {
         fun compare(where: String, x: Double, y: Double) {
             frame.upTo(System.nanoTime() + 900_000_000L)
             val v = synchronized(screen.shots) { screen.shots.last() }
-            val m = locate(frame.pattern, 5.0 * TRUTH[2], CENTER_X[2] + x, CENTER_Y[2] + y)
+            val m = locate(frame.pattern, 8.0 * TRUTH[2], CENTER_X[2] + x, CENTER_Y[2] + y)
             note(
                 "miniatura %s: zoom %.2fx, centro %+.4f %+.4f (atteso %+.4f %+.4f, somiglianza %.2f), mirino %.2fx %+.4f %+.4f; %s".format(
                     java.util.Locale.US, where, m[0], m[1], m[2], CENTER_X[2] + x, CENTER_Y[2] + y, m[3], v.zoom, v.x, v.y,
@@ -504,8 +504,8 @@ class ZoomViewfinderTest {
                 )
             )
             assertTrue("$where: nella miniatura non c'è la vista ampia (somiglianza ${m[3]})", m[3] > 0.7)
-            assertEquals("$where: zoom della miniatura", 5.0 * TRUTH[2], m[0], 0.3)
-            // Il riquadro è largo un quinto del campo a 1x: qui 0.02 è il 10% del riquadro
+            assertEquals("$where: zoom della miniatura", 8.0 * TRUTH[2], m[0], 0.5)
+            // Il riquadro è largo un ottavo del campo a 1x: qui 0.02 è il 16% del riquadro
             assertEquals("$where: centro della miniatura", CENTER_X[2] + x, m[1], 0.02)
             assertEquals("$where: centro della miniatura in verticale", CENTER_Y[2] + y, m[2], 0.02)
             if (painter == null) assertEquals("$where: centro del mirino", CENTER_X[2] + x, v.x, 0.004)
