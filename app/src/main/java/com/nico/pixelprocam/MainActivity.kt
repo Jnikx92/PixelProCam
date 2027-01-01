@@ -1101,6 +1101,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         burstFusionEnabled = true
         lensMemory = prefs.getString("lens_memory_photo", null).orEmpty()
         lensMemoryVideo = prefs.getString("lens_memory_video", null).orEmpty()
+        prefs.getString("refused_4k", null)?.split('|')?.let { if (it.first() == Build.FINGERPRINT) refused4k.addAll(it.drop(1)) }
         modeChoices.restore(prefs.getString("mode_choices", null).orEmpty())
         enterSection()
     }
@@ -1123,6 +1124,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             .putBoolean("night_video_adaptive_fps", nightVideoAdaptiveLightFps)
             .putString("flash_mode", (if (flashMode == FlashMode.TORCH) FlashMode.OFF else flashMode).name)
             .putInt("timer_seconds", timerSeconds)
+            .putString("refused_4k", (listOf(Build.FINGERPRINT) + refused4k).joinToString("|"))
             .putString("mode_choices", modeChoices.apply { if (section.isNotEmpty()) this[section] = choicesNow() }.save(FlashMode.TORCH.ordinal))
             .putString("grid_mode", gridMode.name)
             .remove("photo_style")
@@ -2260,8 +2262,22 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun videoTargetSize(): Pair<Int, Int> = when {
         isFrontCamera && !activePixelLensProfile.frontSupports4kVideo -> 1920 to 1080
-        videoResolution == VideoResolution.FHD_1080P || !activeCameraRecords4k() -> 1920 to 1080
+        videoResolution == VideoResolution.FHD_1080P || !activeCameraRecords4k() || key4k() in refused4k -> 1920 to 1080
         else -> 3840 to 2160
+    }
+
+    /** 4K chiesto e non avuto, per fotocamera e immagini al secondo: lì si registra in Full HD. Vale finché il telefono non si aggiorna. */
+    private val refused4k = HashSet<String>()
+    private fun key4k() = "${activeFacts?.cameraId}@${if (wantedVideoFps > 30) 60 else 30}"
+
+    /** La sessione appena agganciata doveva registrare in 4K: se il telefono ha dato di meno si rifà, in Full HD e dicendolo. */
+    private fun check4k(given: Boolean) {
+        if (given) return
+        shotLog.event("4K a $wantedVideoFps non concesso (${key4k()})")
+        refused4k.add(key4k())
+        savePreferences()
+        notice(if (wantedVideoFps > 30) "In 4K a 60 il telefono non registra da qui: uso il Full HD" else "Il 4K da qui non è disponibile: uso il Full HD", 4_000L)
+        mainHandler.post { if (isVideoMode && activeRecording == null) bindCameraUseCases(animateTransition = false) }
     }
 
     private fun activeCameraRecords4k(): Boolean =
@@ -2829,11 +2845,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             activeVideoHdr = ""
             val boundCamera = if (isVideoMode) {
                 imageCapture = null
-                val effectiveVideoRes = when {
-                    isFrontCamera && !activePixelLensProfile.frontSupports4kVideo -> VideoResolution.FHD_1080P
-                    videoResolution == VideoResolution.UHD_8K -> VideoResolution.UHD_4K
-                    else -> videoResolution
-                }
+                val effectiveVideoRes = if (wants4k) VideoResolution.UHD_4K else VideoResolution.FHD_1080P
                 val qualitySelector = when (effectiveVideoRes) {
                     VideoResolution.FHD_1080P -> QualitySelector.fromOrderedList(
                         listOf(Quality.FHD, Quality.HD),
@@ -2887,10 +2899,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     }
                     inHdr ?: videoCase(DynamicRange.SDR).let { video ->
                         videoCapture = video
-                        if (simpleSession) provider.bindToLifecycle(cameraStay, baseSelector, preview, video)
-                        else bindGraded(provider, baseSelector, preview, video)
+                        (if (simpleSession) provider.bindToLifecycle(cameraStay, baseSelector, preview, video)
+                        else bindGraded(provider, baseSelector, preview, video)).also {
+                            if (wants4k) check4k(given = video.selectedQuality.let { it == null || it == Quality.UHD })
+                        }
                     }
                 } catch (_: Exception) {
+                    if (wants4k) check4k(given = false)
                     // Fallback sicuro se la lente non supporta quel frame rate fisso o H.265/HEVC 10-bit
                     usedVideoFpsFallback = true
                     activeVideoLockedFpsRange = null

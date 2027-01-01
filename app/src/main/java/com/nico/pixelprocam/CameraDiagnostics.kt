@@ -30,7 +30,8 @@ object CameraDiagnostics {
         sb.appendLine("Data: ${SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())}")
         val appVersion = try {
             val info = context.packageManager.getPackageInfo(context.packageName, 0)
-            "${info.versionName} (${info.longVersionCode})"
+            val since = java.text.SimpleDateFormat("dd/MM HH:mm", Locale.US).format(java.util.Date(info.lastUpdateTime))
+            "${info.versionName} (${info.longVersionCode}), installata il $since"
         } catch (_: Exception) {
             "?"
         }

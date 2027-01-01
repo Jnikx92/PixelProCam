@@ -99,6 +99,9 @@ class ZoomCompositor(
         /** Di quanto (ln) lo schermo è più largo dell'immagine dal vivo quando comincia a sciogliersi, e quando non c'è più. */
         private const val BACK_MELTS_FROM = 0.03
         private const val BACK_MELTED = 0.44
+        /** Lo stesso per la vecchia immagine che si dissolve sopra la nuova. */
+        private const val OLD_MELTS_FROM = 0.04
+        private const val OLD_MELTED = 0.36
         private const val BACK_LONGER_NS = 1_200_000_000L
         private const val BACK_CHECK_NS = 650_000_000L
         private const val BACK_FADE_S = 0.14
@@ -2186,7 +2189,9 @@ class ZoomCompositor(
         l.oldMap[0] = (0.5 + (x - scene.frozenX - b.oldX - b.carryX) * oldZoom).toFloat()
         l.oldMap[1] = (0.5 + (y - scene.frozenY - b.oldY - b.carryY) * oldZoom).toFloat()
         l.oldMap[2] = span.toFloat()
-        l.blend[0] = b.oldAlpha
+        // Allargando in fretta la vecchia immagine si ritira verso il centro: prima che diventi un riquadro che sfuma deve essere sparita
+        val shrunk = ((b.oldZoomLog - shown - OLD_MELTS_FROM) / (OLD_MELTED - OLD_MELTS_FROM)).coerceIn(0.0, 1.0)
+        l.blend[0] = b.oldAlpha * (1.0 - shrunk * shrunk * (3.0 - 2.0 * shrunk)).toFloat()
         // Bordi sfumati solo dove una delle due immagini finisce dentro lo schermo
         l.blend[1] = max(
             (max(abs(x), abs(y)) * zoom * 0.6).coerceIn(0.0005, 0.05), (max(0f, l.nowMap[2] - 1f) * 0.9).coerceAtMost(0.24)

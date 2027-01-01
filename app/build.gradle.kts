@@ -97,6 +97,8 @@ dependencies {
     implementation("com.google.android.material:material:1.12.0")
     implementation("androidx.constraintlayout:constraintlayout:2.1.4")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
+    // Porta sul telefono l'elenco di baseline-prof.txt anche quando l'app non arriva dal Play Store
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     implementation("com.google.mlkit:segmentation-selfie:16.0.0-beta6")
     implementation("com.google.android.gms:play-services-mlkit-subject-segmentation:16.0.0-beta1")
 
