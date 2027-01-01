@@ -209,14 +209,11 @@ class LowLightFluidityEngine {
         val blend = lowLightBlend
         val safeReqFps = requestedFps.coerceAtLeast(24)
 
-        var maxFluidFps = when (slot) {
-            LensColorHarmonizer.LensSlot.MAIN -> when (tier) {
-                LightTier.LOW_LIGHT -> 30
-                else -> safeReqFps
-            }
-            LensColorHarmonizer.LensSlot.ULTRAWIDE,
-            LensColorHarmonizer.LensSlot.TELEPHOTO,
-            LensColorHarmonizer.LensSlot.FRONT -> when (tier) {
+        // Le lenti posteriori si trattano tutte allo stesso modo: velocità, luce e curva diverse si vedevano a ogni passaggio
+        val front = slot == LensColorHarmonizer.LensSlot.FRONT
+        var maxFluidFps = when {
+            !front -> if (tier == LightTier.LOW_LIGHT) 30 else safeReqFps
+            else -> when (tier) {
                 LightTier.DAYLIGHT -> safeReqFps
                 LightTier.INDOOR -> if (isPixelProProfile && safeReqFps >= 60 && blend < 0.35f) 60 else 30
                 LightTier.LOW_LIGHT -> 30
@@ -229,19 +226,19 @@ class LowLightFluidityEngine {
 
         val evBias = when {
             tier != LightTier.LOW_LIGHT -> 0
-            slot == LensColorHarmonizer.LensSlot.ULTRAWIDE ||
-                slot == LensColorHarmonizer.LensSlot.TELEPHOTO -> -1
             blend >= 0.72f -> -1
             else -> 0
         }
 
-        // Parametri calibrati per lo shader GPU Apple Color & Chroma-Clean (per ciascuno dei 4 sensori)
-        val (chromaStr, blackAnchor, hlRolloff) = when (slot) {
-            LensColorHarmonizer.LensSlot.MAIN -> Triple(0.35f, 0.012f, 0.16f)
-            LensColorHarmonizer.LensSlot.ULTRAWIDE -> Triple(0.50f, 0.016f, 0.19f)
-            LensColorHarmonizer.LensSlot.TELEPHOTO -> Triple(0.55f, 0.018f, 0.20f)
-            LensColorHarmonizer.LensSlot.FRONT -> Triple(0.45f, 0.014f, 0.15f)
+        // La pulizia del colore può essere più forte sulle lenti meno luminose; neri e alte luci no, o il contrasto cambierebbe
+        val chromaStr = when (slot) {
+            LensColorHarmonizer.LensSlot.MAIN -> 0.35f
+            LensColorHarmonizer.LensSlot.ULTRAWIDE -> 0.50f
+            LensColorHarmonizer.LensSlot.TELEPHOTO -> 0.55f
+            LensColorHarmonizer.LensSlot.FRONT -> 0.45f
         }
+        val blackAnchor = if (front) 0.014f else 0.012f
+        val hlRolloff = if (front) 0.15f else 0.16f
 
         return LowLightTuning(
             tier = tier,

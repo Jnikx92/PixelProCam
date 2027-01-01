@@ -7,12 +7,9 @@ import kotlin.math.max
 
 /**
  * Motore di uniformazione cromatica multi-lente (Foto + Video + Anteprima live):
- * - Allinea Ultra-grandangolare (0.5x/0.6x), Teleobiettivo periscopico (5x+) e Frontale (0.7x/1x)
- *   al profilo cromatico Master del sensore Principale (1x).
- * - Calibrazione adattiva giorno/notte (stile Apple) per i 4 sensori del Pixel 11 Pro XL:
- *   elimina dominanti verdi/fredde su frontale 42 MP e secondarie al buio e mantiene neri puliti.
- * - Legge in tempo reale i guadagni AWB del sensore (RggbChannelVector) dalla telemetria Camera2
- *   per neutralizzare istantaneamente gli sbalzi di tinta/temperatura al cambio fisico di obiettivo.
+ * - Sui Pixel le lenti posteriori hanno tutte la stessa resa, di giorno e al buio: le differenze vere le misura il mirino.
+ * - Sugli altri telefoni allinea ultra-grandangolare, teleobiettivo e frontale al sensore principale con valori fissi, e legge
+ *   i guadagni del bianco (RggbChannelVector) per attenuare gli sbalzi di tinta al cambio fisico di obiettivo.
  */
 class LensColorHarmonizer {
 
@@ -43,43 +40,34 @@ class LensColorHarmonizer {
     @Volatile private var activePreset: CalibrationPreset = CalibrationPreset.PIXEL_PERISCOPE
     @Volatile private var lowLightBlend: Float = 0f
 
-    // Profili ottici calibrati (Diurno / Luce naturale) per i sensori Pixel rispetto al 1x Master
+    /**
+     * Sui Pixel le lenti posteriori partono tutte uguali. I valori fissi di prima (il teleobiettivo più caldo, più saturo e più
+     * contrastato) non li aveva misurati nessuno, e la differenza la creavano loro. Quella vera la misura il mirino a ogni
+     * passaggio, sulla stessa scena, e la corregge da sé: vedi [LensMemory.evenOut].
+     */
+    private val neutral = LensCalibration(rScale = 1f, gScale = 1f, bScale = 1f, saturation = 1f, contrast = 1f, lift = 0f)
+
     private val pixelProfiles = mapOf(
-        LensSlot.MAIN to LensCalibration(
-            rScale = 1.000f, gScale = 1.000f, bScale = 1.000f,
-            saturation = 1.000f, contrast = 1.000f, lift = 0.0f
-        ),
-        // Ultra-wide: tende leggermente al freddo/magenta con micro-contrasto leggermente inferiore
-        LensSlot.ULTRAWIDE to LensCalibration(
-            rScale = 1.016f, gScale = 1.005f, bScale = 0.980f,
-            saturation = 1.028f, contrast = 1.032f, lift = -1.0f
-        ),
-        // Teleobiettivo periscopico 5x+: il prisma introduce leggera dominante fredda/verde e lieve velo sui neri
-        LensSlot.TELEPHOTO to LensCalibration(
-            rScale = 1.026f, gScale = 0.991f, bScale = 0.976f,
-            saturation = 1.040f, contrast = 1.050f, lift = -2.8f
-        ),
-        // Frontale selfie 42 MP: tono caldo-neutro naturale coerente con la 1x posteriore (evita viraggi freddi)
+        LensSlot.MAIN to neutral,
+        LensSlot.ULTRAWIDE to neutral,
+        LensSlot.TELEPHOTO to neutral,
+        // Frontale: tono caldo-neutro coerente con la 1x posteriore
         LensSlot.FRONT to LensCalibration(
             rScale = 1.006f, gScale = 0.998f, bScale = 0.994f,
             saturation = 1.014f, contrast = 1.024f, lift = -0.8f
         )
     )
 
-    // Calibrazione Apple-grade in bassa luce per i 4 sensori Pixel 11 Pro XL (interpolata via lowLightBlend)
+    // Al buio neri puliti e un filo di colore in più, uguali per le tre lenti posteriori (interpolati via lowLightBlend)
+    private val dark = LensCalibration(
+        rScale = 1.015f, gScale = 1.000f, bScale = 0.985f,
+        saturation = 1.018f, contrast = 1.036f, lift = -2.2f
+    )
+
     private val pixelLowLightProfiles = mapOf(
-        LensSlot.MAIN to LensCalibration(
-            rScale = 1.015f, gScale = 1.000f, bScale = 0.985f,
-            saturation = 1.018f, contrast = 1.036f, lift = -2.2f
-        ),
-        LensSlot.ULTRAWIDE to LensCalibration(
-            rScale = 1.028f, gScale = 0.994f, bScale = 0.972f,
-            saturation = 1.026f, contrast = 1.048f, lift = -3.0f
-        ),
-        LensSlot.TELEPHOTO to LensCalibration(
-            rScale = 1.032f, gScale = 0.988f, bScale = 0.970f,
-            saturation = 1.032f, contrast = 1.056f, lift = -3.6f
-        ),
+        LensSlot.MAIN to dark,
+        LensSlot.ULTRAWIDE to dark,
+        LensSlot.TELEPHOTO to dark,
         LensSlot.FRONT to LensCalibration(
             rScale = 1.024f, gScale = 0.992f, bScale = 0.976f,
             saturation = 1.016f, contrast = 1.036f, lift = -2.0f
@@ -263,7 +251,8 @@ class LensColorHarmonizer {
      */
     @Synchronized
     fun ingestTelemetry(physicalId: String?, gains: RggbChannelVector?): Boolean {
-        if (gains == null) return false
+        // I guadagni del bianco sono diversi da un sensore all'altro anche quando i colori sono identici: sui Pixel non dicono niente
+        if (gains == null || activePreset == CalibrationPreset.PIXEL_PERISCOPE) return false
         val gAvg = max(0.05f, (gains.greenEven + gains.greenOdd) * 0.5f)
         val rg = (gains.red / gAvg).coerceIn(0.45f, 4.0f)
         val bg = (gains.blue / gAvg).coerceIn(0.45f, 4.0f)
@@ -318,7 +307,7 @@ class LensColorHarmonizer {
     }
 
     fun isNonIdentity(slot: LensSlot, includeLowLight: Boolean = true): Boolean {
-        if (slot != LensSlot.MAIN) return true
+        if (slot != LensSlot.MAIN && (activePreset != CalibrationPreset.PIXEL_PERISCOPE || slot == LensSlot.FRONT)) return true
         if (includeLowLight) {
             val hasLowLightMap = activePreset == CalibrationPreset.PIXEL_PERISCOPE ||
                 activePreset == CalibrationPreset.PIXEL_8A ||

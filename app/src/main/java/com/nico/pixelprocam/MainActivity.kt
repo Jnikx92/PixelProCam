@@ -795,8 +795,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
     private val autoHideShareDockRunnable = Runnable { setQuickShareDockVisible(false) }
-    private val autoRefocusRunnable = Runnable { triggerCenterAutoFocus(afOnly = false) }
-    private val teleAutoRefocusRunnable = Runnable { triggerCenterAutoFocus(afOnly = true) }
+    private val autoRefocusRunnable = Runnable { triggerCenterAutoFocus() }
+    private val teleAutoRefocusRunnable = Runnable { triggerCenterAutoFocus() }
 
     // Stato UI
     private var timerSeconds: Int = 0
@@ -7726,8 +7726,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         )
     }
 
-    private fun triggerCenterAutoFocus(afOnly: Boolean = false) {
+    /**
+     * Rimette a fuoco il centro, per esempio dopo uno zoom. Solo il fuoco: misurare qui anche la luce la faceva cambiare due volte,
+     * subito e quando la misura scadeva. Nei video mai: il fuoco continuo ci arriva piano, una messa a fuoco a comando nel filmato si
+     * vede andare avanti e indietro.
+     */
+    private fun triggerCenterAutoFocus() {
         if (!continuousAutoFocusEnabled || manualFocusDist != null || isAfAeLocked) return
+        if (isVideoMode || isQuickVideoRebindSession || activeRecording != null) return
         if (isDualStreamZoomActive) {
             dualStreamController?.triggerAfAe(0.5f, 0.5f, lockAfAe = false)
             return
@@ -7739,19 +7745,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         try {
             val centerPoint = meteringPointAt(w / 2f, h / 2f)
-            val flags = if (afOnly || manualIso != null || manualShutterNs != null) {
-                FocusMeteringAction.FLAG_AF
-            } else {
-                FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
-            }
-            val actionBuilder = FocusMeteringAction.Builder(centerPoint, flags)
-            if (afOnly) {
-                // Breve aggancio AF (1.4s) senza toccare AE, poi rientra subito in CONTINUOUS_PICTURE fluido
-                actionBuilder.setAutoCancelDuration(1400L, TimeUnit.MILLISECONDS)
-            } else {
-                actionBuilder.setAutoCancelDuration(2, TimeUnit.SECONDS)
-            }
-            boundCamera.cameraControl.startFocusAndMetering(actionBuilder.build())
+            val action = FocusMeteringAction.Builder(centerPoint, FocusMeteringAction.FLAG_AF)
+                .setAutoCancelDuration(1400L, TimeUnit.MILLISECONDS)
+            boundCamera.cameraControl.startFocusAndMetering(action.build())
         } catch (_: Exception) {
         }
     }
