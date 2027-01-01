@@ -173,19 +173,28 @@ class FilmZoom {
         playedNs += (dt * rate).toLong()
     }
 
-    /** Quando sarà pronta, di solito, un'immagine larga almeno quanto [log] (dichiarato). [zone] = la lente in uso. */
+    /**
+     * Quando sarà pronta, di solito, un'immagine larga almeno quanto [log] (dichiarato). [zone] = la lente in uso: se ne serve una
+     * più larga deve anche accendersi, e comincia a farlo appena le si chiede qualcosa di suo.
+     */
     private fun arrival(log: Double, zone: Int, nowNs: Long): Double {
+        val at = askedAt(log + SAME)
+        val due = (if (at == 0L) nowNs else at) + lagNs
+        if (zoneOf(log) >= zone) return due + SPARE_NS
+        val woken = askedAt(lensStarts[zone - 1] - SAME)
+        return max(due, (if (woken == 0L) nowNs else woken) + lensLagNs) + SPARE_NS
+    }
+
+    /** Da quando, senza più ripensamenti, si chiede alla fotocamera un campo largo almeno quanto [log]. 0 = non ancora. */
+    private fun askedAt(log: Double): Long {
         var at = 0L
-        var lens = zoneOf(log) < zone
         for (k in askedCount - 1 downTo max(0, askedCount - ASKED)) {
-            if (askedLog[k % ASKED] > log + SAME) {
+            if (askedLog[k % ASKED] > log) {
                 if (at != 0L) break else continue
             }
             at = askedNs[k % ASKED]
-            lens = zoneOf(askedLog[k % ASKED]) < zone
         }
-        val lag = (if (lens) max(lagNs, lensLagNs) else lagNs) + SPARE_NS
-        return if (at == 0L) nowNs + lag else at + lag
+        return at
     }
 
     private fun zoneOf(log: Double): Int = lensStarts.count { it <= log + 0.003 }
@@ -195,17 +204,13 @@ class FilmZoom {
         val before = lastAsked
         lastAsked = asked
         if (before.isNaN() || asked > before - 0.012) return
-        var at = 0L
-        for (k in askedCount - 1 downTo max(0, askedCount - ASKED)) {
-            if (askedLog[k % ASKED] > asked + 0.01) {
-                if (at != 0L) break else continue
-            }
-            at = askedNs[k % ASKED]
-        }
+        val zone = zoneOf(before)
+        val lens = zoneOf(asked) < zone
+        val at = askedAt(if (lens) lensStarts[zone - 1] - SAME else asked + 0.01)
         val sample = (timeNs - at).toDouble()
         if (at == 0L || sample !in LEAST_LAG_NS..MOST_LAG_NS) return
         // Un'attesa più lunga del previsto conta di più: meglio partire un po' dopo che fermarsi
-        if (zoneOf(asked) < zoneOf(before)) lensLagNs += (sample - lensLagNs) * (if (sample > lensLagNs) 0.5 else 0.2)
+        if (lens) lensLagNs += (sample - lensLagNs) * (if (sample > lensLagNs) 0.6 else 0.2)
         else lagNs += (sample - lagNs) * (if (sample > lagNs) 0.4 else 0.1)
     }
 

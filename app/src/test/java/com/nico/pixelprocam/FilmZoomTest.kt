@@ -51,7 +51,7 @@ class FilmZoomTest {
                 // La lente in uso arriva fin dove può, poi aspetta che si accenda l'altra
                 val now = asked.last { it.first <= frame - same || it === asked[0] }.second
                 if (zoneOf(now) != zone) {
-                    val since = asked.first { a -> zoneOf(a.second) == zoneOf(now) && asked.none { it.first > a.first && it.first <= frame && zoneOf(it.second) != zoneOf(now) } }.first
+                    val since = asked.first { a -> zoneOf(a.second) == zoneOf(now) && asked.none { it.first > a.first && it.first <= frame - same && zoneOf(it.second) != zoneOf(now) } }.first
                     if (frame >= since + lens) {
                         zone = zoneOf(now)
                         wall = now
