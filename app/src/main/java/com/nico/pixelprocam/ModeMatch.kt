@@ -1,0 +1,152 @@
+package com.nico.pixelprocam
+
+import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.ln
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/**
+ * Cambiando modalità l'immagine di prima lascia il posto a quella nuova, che inquadra di più o di meno: i video usano solo tre
+ * quarti della larghezza del sensore e la stabilizzazione si tiene un margine. Messe una sull'altra così come sono, per un attimo
+ * ogni bordo si vede doppio (video del 1/1/2027, a 5,6, 7,1 e 8,1 secondi). Qui si trova come metterle perché combacino, e come si
+ * muovono insieme mentre la vecchia svanisce (Kotlin puro).
+ */
+class ModeMatch {
+
+    /** Un'immagine piccola, ARGB, dritta come sullo schermo. */
+    class Small(val w: Int, val h: Int, val argb: IntArray) {
+        val aspect: Float get() = w.toFloat() / h
+    }
+
+    /**
+     * Quanto le due immagini si scostano da ciò che dicono le loro misure: la vecchia va ingrandita ancora di [extra] e spostata di
+     * [x], [y] (parti della cornice). [seen]: lo dicono le immagini, non solo i conti.
+     */
+    class Fit(val extra: Float, val x: Float, val y: Float, val seen: Boolean)
+
+    private var aligner: LensAligner? = null
+
+    /** [frame]: larghezza della cornice diviso l'altezza. [zooms]: lo zoom della vecchia diviso quello della nuova. */
+    fun find(old: Small, new: Small, frame: Float, zooms: Float): Fit {
+        val high = ((WIDE / frame) / 12f).roundToInt().coerceAtLeast(4) * 12
+        val a = aligner?.takeIf { it.windowW == WIDE && it.windowH == high } ?: LensAligner(WIDE, high).also { aligner = it }
+        val ratio = ratio(old.aspect, new.aspect, frame, 1f, zooms)
+        val oldInside = ratio >= 1f
+        val narrow = if (oldInside) old else new
+        val wide = if (oldInside) new else old
+        val m = a.match(
+            view(narrow, frame, 1f, 1f, a.windowW, a.windowH),
+            view(wide, frame, if (oldInside) ratio else 1f / ratio, LensAligner.CANVAS, a.canvasW, a.canvasH),
+            far = false
+        )
+        if (!m.found || abs(ln(m.scale)) > 0.16f || max(abs(m.shiftX), abs(m.shiftY)) > 0.2f) return Fit(1f, 0f, 0f, false)
+        // Un punto della stretta in x sta nell'ampia in x * scale + shift
+        return if (oldInside) Fit(m.scale, m.shiftX / ratio, m.shiftY / ratio, true)
+        else Fit(1f / m.scale, -m.shiftX / m.scale, -m.shiftY / m.scale, true)
+    }
+
+    /** [src] come si vede in una cornice, ingrandita ancora di [zoom]; [span] = 1,5 vuol dire metà cornice in più tutto attorno. */
+    private fun view(src: Small, frame: Float, zoom: Float, span: Float, w: Int, h: Int): ByteArray {
+        val out = ByteArray(w * h * 4)
+        // La cornice è larga "frame" e alta 1: l'immagine la riempie, centrata
+        val fill = max(frame / src.aspect, 1f) * zoom
+        val wide = fill * src.aspect
+        for (y in 0 until h) {
+            val v = (((y + 0.5f) / h - 0.5f) * span / fill + 0.5f) * src.h - 0.5f
+            if (v < -0.5f || v > src.h - 0.5f) continue
+            val y0 = v.toInt().coerceIn(0, src.h - 1)
+            val y1 = min(y0 + 1, src.h - 1)
+            val fy = (v - y0).coerceIn(0f, 1f)
+            for (x in 0 until w) {
+                val u = (((x + 0.5f) / w - 0.5f) * span * frame / wide + 0.5f) * src.w - 0.5f
+                if (u < -0.5f || u > src.w - 0.5f) continue
+                val x0 = u.toInt().coerceIn(0, src.w - 1)
+                val x1 = min(x0 + 1, src.w - 1)
+                val fx = (u - x0).coerceIn(0f, 1f)
+                val a = src.argb[y0 * src.w + x0]; val b = src.argb[y0 * src.w + x1]
+                val c = src.argb[y1 * src.w + x0]; val d = src.argb[y1 * src.w + x1]
+                val i = (y * w + x) * 4
+                for (k in 0..2) {
+                    val s = 16 - 8 * k
+                    val high = ((a shr s) and 255) * (1f - fx) + ((b shr s) and 255) * fx
+                    val low = ((c shr s) and 255) * (1f - fx) + ((d shr s) and 255) * fx
+                    out[i + k] = (high + (low - high) * fy + 0.5f).toInt().toByte()
+                }
+                out[i + 3] = -1
+            }
+        }
+        return out
+    }
+
+    /**
+     * Il passaggio dalla vecchia alla nuova. Se la nuova inquadra di più parte ingrandita quanto basta per combaciare con la
+     * vecchia, e mentre quella svanisce si apre; se inquadra di meno è la vecchia ad avvicinarsi. Tutte e due le misure sono
+     * (ingrandimento, spostamento in parti della cornice), dal centro.
+     */
+    class Passage(
+        private val fit: Fit, private val oldAspect: Float, private val newAspect: Float, private val zooms: Float,
+        /** Com'è messa la vecchia quando si comincia, e quanto si vede. */
+        private val startScale: Float, private val startX: Float, private val startY: Float, private val startSeen: Float
+    ) {
+        var newScale = 1f; private set
+        var newX = 0f; private set
+        var newY = 0f; private set
+        var oldScale = startScale; private set
+        var oldX = startX; private set
+        var oldY = startY; private set
+        var oldSeen = startSeen; private set
+        /** Quanto si vede il nero dietro la vecchia. */
+        var dark = 1f; private set
+
+        private var time = 0f
+        private var wait = -1f
+
+        /** Un passo di [dt] secondi in una cornice [w] per [h]. Falso quando è finito. */
+        fun step(dt: Float, w: Float, h: Float): Boolean {
+            time += dt
+            val k = fit.extra / ratio(oldAspect, newAspect, w, h, zooms)
+            val from = max(1f, startScale / k)
+            val opens = from > 1.02f
+            val p = if (opens) ease(time / OPEN_S) else 1f
+            newScale = exp(ln(from) * (1f - p))
+            // La nuova non deve scoprire il nero attorno a sé: oltre il suo margine si sposta la vecchia
+            val room = (newScale - 1f) / 2f
+            newX = ((startX - from * fit.x) * (1f - p)).coerceIn(-room, room)
+            newY = ((startY - from * fit.y) * (1f - p)).coerceIn(-room, room)
+            val goalScale = newScale * k
+            val goalX = newScale * fit.x + newX
+            val goalY = newScale * fit.y + newY
+            if (wait < 0f) {
+                val far = max(abs(ln(goalScale / startScale)) / 2f, max(abs(goalX - startX), abs(goalY - startY)))
+                wait = if (far > 0.004f) JOIN_S * 0.6f else 0f
+            }
+            val q = ease(time / JOIN_S)
+            oldScale = startScale + (goalScale - startScale) * q
+            oldX = startX + (goalX - startX) * q
+            oldY = startY + (goalY - startY) * q
+            val gone = ease((time - wait) / FADE_S)
+            oldSeen = startSeen * (1f - gone)
+            dark = 1f - gone
+            return gone < 1f || p < 1f
+        }
+
+        private fun ease(t: Float): Float { val x = t.coerceIn(0f, 1f); return x * x * (3f - 2f * x) }
+    }
+
+    companion object {
+        private const val WIDE = 120
+        /** Secondi: la nuova che si apre, la vecchia che la raggiunge, la vecchia che svanisce. */
+        private const val OPEN_S = 0.34f
+        private const val JOIN_S = 0.09f
+        private const val FADE_S = 0.13f
+
+        /** Quante volte la vecchia ingrandisce più della nuova, riempiendo tutte e due una cornice [w] per [h]. */
+        fun ratio(oldAspect: Float, newAspect: Float, w: Float, h: Float, zooms: Float): Float =
+            size(oldAspect, w, h) / size(newAspect, w, h) * zooms
+
+        /** In verticale la larghezza è il lato corto del sensore: il 4:3 lo usa tutto, il 16:9 tre quarti. */
+        private fun size(aspect: Float, w: Float, h: Float): Float = max(w, h * aspect) / min(1f, aspect / 0.75f)
+    }
+}

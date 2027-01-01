@@ -24,26 +24,33 @@
             android:layout_height="match_parent"
             android:background="@color/black">
 
-            <androidx.camera.view.PreviewView
-                android:id="@+id/previewView"
+            <!-- L'immagine dal vivo: cambiando modalità parte ingrandita quanto quella di prima, e si apre -->
+            <FrameLayout
+                android:id="@+id/liveLayer"
                 android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                app:implementationMode="compatible"
-                app:scaleType="fillCenter" />
+                android:layout_height="match_parent">
 
-            <TextureView
-                android:id="@+id/dualMainTextureView"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:visibility="gone" />
+                <androidx.camera.view.PreviewView
+                    android:id="@+id/previewView"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    app:implementationMode="compatible"
+                    app:scaleType="fillCenter" />
 
-            <ImageView
-                android:id="@+id/ivZoomSeamOverlay"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:importantForAccessibility="no"
-                android:scaleType="centerCrop"
-                android:visibility="gone" />
+                <TextureView
+                    android:id="@+id/dualMainTextureView"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:visibility="gone" />
+
+                <ImageView
+                    android:id="@+id/ivZoomSeamOverlay"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:importantForAccessibility="no"
+                    android:scaleType="centerCrop"
+                    android:visibility="gone" />
+            </FrameLayout>
 
             <View
                 android:id="@+id/transitionBackdrop"

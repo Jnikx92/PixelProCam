@@ -534,7 +534,8 @@ def max_jpeg(p, facing="back"):
 def open_settings(p):
     if not (p.find("settingsList") or p.find("morePage")):
         p.tap("btnCameraSettings", settle=1.2)
-    p.wait_id("settingsList")
+    # Nei video il telefono emulato disegna 3 immagini al secondo: il vetro ci mette molto più del solito ad aprirsi
+    p.wait_id("settingsList", 30)
 
 
 def close_settings(p):
@@ -634,6 +635,9 @@ def photo_as_seen(p, path, seen, where):
     k = int(img.height * 0.13)
     img = img.crop((0, k, img.width, img.height - k))
     ratio, like = max((framing(x, seen) for x in (img, ImageOps.mirror(img))), key=lambda r: r[1])
+    if like > 0.6 and not 0.87 < ratio < 1.15:
+        # La mano finta del telefono emulato si è mossa tra il mirino e lo scatto: si guarda anche com'è il mirino adesso
+        ratio, like = max((framing(x, view(p)) for x in (img, ImageOps.mirror(img))), key=lambda r: r[1])
     if like > 0.6 and not 0.87 < ratio < 1.15:
         p.snap("inquadratura")
         raise Fail(f"{where}: la foto non inquadra ciò che si vedeva (rapporto {ratio:.2f}, somiglianza {like:.2f})")

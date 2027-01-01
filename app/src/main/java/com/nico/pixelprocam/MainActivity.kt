@@ -157,6 +157,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         const val MODE_DIM = 0.60f
         const val MODE_SHOW_MS = 150L
         const val MODE_LEAST_MS = 90L
+        /** Quanto si aspetta al massimo di sapere come mettere l'immagine nuova perché combaci con quella di prima. */
+        const val MATCH_MS = 60L
         /** Cambiando fotocamera, quanto si aspetta al massimo che trovi luce e colori prima di farla vedere. */
         const val FLIP_LIGHT_MS = 220L
         /** Due cambi di fila entro questo tempo: il secondo aspetta un attimo, nel caso ne arrivi un terzo. */
@@ -812,7 +814,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             // Se la fotocamera tarda si resta sull'immagine di prima: scoprendo senza aver disegnato niente si vedrebbe nero
             val live = viewfinderIsLive(now)
             val ready = live || waitedEnough(now, max(transitionStartedMs, boundAtMs), if (liveImages == 0) 6_000L else 2_600L)
-            if (!opening && now >= transitionMinReadyMs && ready) fadeOutTransitionSnapshot()
+            if (!opening && now >= transitionMinReadyMs && ready) matchThenReveal(live)
             else mainHandler.postDelayed(this, 12L)
         }
     }
@@ -1469,6 +1471,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         pendingRebindRunnable = null
         mainHandler.removeCallbacks(revealRunnable)
         waitingForReveal = false
+        matching = false
+        revealTurn++
+        endPassage()
         binding.ivTransitionSnapshot.animate().cancel()
         clearTransitionSnapshot()
         binding.transitionBackdrop.animate().cancel()
@@ -1513,6 +1518,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         portraitSight.close()
         mainHandler.removeCallbacksAndMessages(null)
         ioExecutor.shutdown()
+        matchWorker.shutdown()
         cameraSounds?.release()
         cameraSounds = null
         super.onDestroy()
@@ -2517,24 +2523,32 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             desiredZoomRatio = goal.coerceIn(getEffectiveMinDisplayZoom(), getEffectiveMaxDisplayZoom())
         }
         mainHandler.removeCallbacks(revealRunnable)
+        revealTurn++
+        matching = false
 
         val snap = binding.ivTransitionSnapshot
         val backdrop = binding.transitionBackdrop
         // Già coperto, o in piena dissolvenza: si riparte da ciò che si vede, senza un salto
         if (snap.visibility != View.VISIBLE || snap.drawable == null || snap.alpha < 0.05f) {
             // Nessuna immagine da mostrare (es. primissimo avvio): si lascia com'è
-            val live = captureFastPreviewSnapshot() ?: return
+            val live = captureFastPreviewSnapshot() ?: run { endPassage(); return }
             snap.animate().cancel()
             snap.colorFilter = shownColorFilter()
             snap.setImageBitmap(live)
             snap.alpha = 1f
-            // Oltre lo zoom massimo il mirino classico ingrandisce la vista: la copertura parte da lì
-            val cover = binding.previewView.scaleX.coerceAtLeast(1f)
+            // Oltre lo zoom massimo il mirino classico ingrandisce la vista, e a metà di un passaggio lo fa il passaggio: la copertura parte da lì
+            val cover = binding.previewView.scaleX.coerceAtLeast(1f) * binding.liveLayer.scaleX
             snap.scaleX = cover
             snap.scaleY = cover
+            snap.translationX = binding.liveLayer.translationX
+            snap.translationY = binding.liveLayer.translationY
+            coverZoom = seenZoom() / binding.previewView.scaleX.coerceAtLeast(1f)
+            coverAspect = live.width.toFloat() / live.height
+            coverSmall = try { matchWorker.submit(java.util.concurrent.Callable { smallOf(live) }) } catch (_: Exception) { null }
         } else {
             snap.animate().cancel()
         }
+        endPassage()
         // Il nero sta dietro: lasciandolo trasparire l'immagine si scurisce
         backdrop.animate().cancel()
         backdrop.alpha = 1f
@@ -2595,11 +2609,139 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         return now - since > (if (sending) usual else 8_000L)
     }
 
+    // ---- l'immagine di prima e quella nuova combaciano: vedi [ModeMatch]
+
+    private val matchWorker = Executors.newSingleThreadExecutor { Thread(it, "combacia") }
+    private val modeMatch = ModeMatch()
+    private var coverSmall: java.util.concurrent.Future<ModeMatch.Small>? = null
+    private var coverZoom = 1f
+    private var coverAspect = 0.75f
+    private var matching = false
+    private var revealTurn = 0
+    private var passage: ModeMatch.Passage? = null
+    private val passageMotion = Motion { dt -> stepPassage(dt) }
+
+    /** Quanto è ingrandito ciò che si vede adesso. Davanti il numero scritto cambia tra foto e video: conta quello della fotocamera. */
+    private fun seenZoom(): Float {
+        val model = zoomFollower?.model
+        return when {
+            model != null && model.isFed() -> model.shownZoom(lastViewfinderZoom)
+            isFrontCamera -> lastDesiredHwZoom
+            else -> desiredZoomRatio
+        }
+    }
+
+    /** Un'immagine piccola per il confronto: dimezzandola si fa la media dei punti, e la grana non inganna. */
+    private fun smallOf(whole: Bitmap): ModeMatch.Small {
+        var now = whole
+        while (now.width >= 480) {
+            val half = Bitmap.createScaledBitmap(now, now.width / 2, now.height / 2, true)
+            if (now !== whole) now.recycle()
+            now = half
+        }
+        val px = IntArray(now.width * now.height)
+        now.getPixels(px, 0, now.width, 0, 0, now.width, now.height)
+        return ModeMatch.Small(now.width, now.height, px).also { if (now !== whole) now.recycle() }
+    }
+
+    /**
+     * La fotocamera nuova c'è: prima di scoprirla si guarda come va messa perché combaci con l'immagine di prima. Il confronto sta
+     * fuori dal filo dello schermo e dura pochi millesimi; se tarda, o girando la fotocamera, si sfuma e basta. [live]: falso se non
+     * si è vista nemmeno un'immagine nuova.
+     */
+    private fun matchThenReveal(live: Boolean) {
+        if (matching) return
+        val old = coverSmall
+        val view = findPreviewTextureView(binding.previewView)
+        val frame = binding.viewfinderContent
+        if (!live || flipped || isDualStreamZoomActive || old == null || view == null || view.width == 0 || view.height == 0 ||
+            frame.height == 0 || !Motion.wanted
+        ) {
+            fadeOutTransitionSnapshot()
+            return
+        }
+        val aspect = view.width.toFloat() / view.height
+        val now = try { view.getBitmap(540, (540 / aspect).roundToInt()) } catch (_: Exception) { null }
+        if (now == null) { fadeOutTransitionSnapshot(); return }
+        matching = true
+        val turn = revealTurn
+        val zooms = (coverZoom / seenZoom()).takeIf { it.isFinite() && it > 0f } ?: 1f
+        val shape = frame.width.toFloat() / frame.height
+        fun go(fit: ModeMatch.Fit) {
+            if (turn != revealTurn || !matching || !waitingForReveal || isDestroyed) return
+            matching = false
+            val snap = binding.ivTransitionSnapshot
+            noteReveal(fit)
+            waitingForReveal = false
+            snap.animate().cancel()
+            binding.transitionBackdrop.animate().cancel()
+            passage = ModeMatch.Passage(
+                fit, coverAspect, aspect, zooms, snap.scaleX, snap.translationX / frame.width, snap.translationY / frame.height, snap.alpha
+            )
+            stepPassage(0f)
+            passageMotion.start()
+        }
+        val byNumbers = ModeMatch.Fit(1f, 0f, 0f, false)
+        mainHandler.postDelayed({ go(byNumbers) }, MATCH_MS)
+        try {
+            matchWorker.execute {
+                val fit = try { modeMatch.find(old.get(), smallOf(now), shape, zooms) } catch (_: Throwable) { byNumbers }
+                now.recycle()
+                mainHandler.post { go(fit) }
+            }
+        } catch (_: Exception) {
+            go(byNumbers)
+        }
+    }
+
+    private fun noteReveal(fit: ModeMatch.Fit?) {
+        val how = when {
+            fit == null -> "sfumata"
+            !fit.seen -> "combacia per i conti"
+            else -> String.format(Locale.US, "combacia x%.2f %+.1f%% %+.1f%%", fit.extra, fit.x * 100f, fit.y * 100f)
+        }
+        viewfinderLog?.note("${viewfinderLog?.mode}: immagine nuova dopo ${SystemClock.elapsedRealtime() - transitionStartedMs} ms, aggancio $lastBindMs ms, $how")
+    }
+
+    private fun stepPassage(dt: Float): Boolean {
+        val p = passage ?: return false
+        val frame = binding.viewfinderContent
+        val w = frame.width.toFloat()
+        val h = frame.height.toFloat()
+        if (w <= 0f || h <= 0f || !p.step(dt, w, h)) { endPassage(); clearTransitionSnapshot(); return false }
+        val live = binding.liveLayer
+        live.scaleX = p.newScale; live.scaleY = p.newScale
+        live.translationX = p.newX * w; live.translationY = p.newY * h
+        val snap = binding.ivTransitionSnapshot
+        snap.scaleX = p.oldScale; snap.scaleY = p.oldScale
+        snap.translationX = p.oldX * w; snap.translationY = p.oldY * h
+        snap.alpha = p.oldSeen
+        binding.transitionBackdrop.alpha = p.dark
+        if (p.dark <= 0f) { binding.transitionBackdrop.visibility = View.GONE; snap.visibility = View.INVISIBLE }
+        return true
+    }
+
+    /** Fine del passaggio, anche a metà: l'immagine dal vivo torna al suo posto. */
+    private fun endPassage() {
+        if (passage != null) {
+            passage = null
+            passageMotion.stop()
+            binding.transitionBackdrop.visibility = View.GONE
+        }
+        val live = binding.liveLayer
+        if (live.scaleX != 1f || live.translationX != 0f || live.translationY != 0f) {
+            live.scaleX = 1f; live.scaleY = 1f
+            live.translationX = 0f; live.translationY = 0f
+        }
+    }
+
     private fun fadeOutTransitionSnapshot() {
         waitingForReveal = false
+        matching = false
+        revealTurn++
         flipped = false
         mainHandler.removeCallbacks(revealRunnable)
-        viewfinderLog?.note("${viewfinderLog?.mode}: immagine nuova dopo ${SystemClock.elapsedRealtime() - transitionStartedMs} ms, aggancio $lastBindMs ms")
+        noteReveal(null)
         // Nero e ultima immagine se ne vanno insieme: la nuova prende luce senza scalini
         val backdrop = binding.transitionBackdrop
         backdrop.animate().cancel()
@@ -2624,6 +2766,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         snap.visibility = View.INVISIBLE
         snap.scaleX = 1f
         snap.scaleY = 1f
+        snap.translationX = 0f
+        snap.translationY = 0f
         snap.alpha = 1f
         snap.setImageDrawable(null)
     }
