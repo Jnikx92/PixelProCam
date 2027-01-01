@@ -1002,6 +1002,45 @@ def t_one_screen(p):
     return f"sempre una; {seen}"
 
 
+@test("Lasciata sulla galleria, l'icona e il tasto di accensione riaprono la fotocamera", "ciclo")
+def t_gallery_home(p):
+    """Android riporta davanti l'attività com'era: con la foto aperta sopra, l'icona mostrava quella e non la fotocamera."""
+    p.fresh()
+    p.shoot()
+    time.sleep(3)
+
+    def front():
+        return p.sh("dumpsys window | grep mCurrentFocus").strip()
+
+    def look_at_photo():
+        p.tap("btnGallery", settle=4)
+        if p.pkg in front():
+            raise Skip("qui la foto non si apre in un'altra app: " + front()[-90:])
+
+    look_at_photo()
+    p.sh("input keyevent BACK")
+    time.sleep(3)
+    if "MainActivity" not in front():
+        raise Fail("tornando indietro dalla foto non c'è la fotocamera: " + front()[-90:])
+    done = []
+    for way, how in (("icona", f"monkey -p {p.pkg} -c android.intent.category.LAUNCHER 1"),
+                     ("tasto di accensione", f"am start -W -a android.media.action.STILL_IMAGE_CAMERA -p {p.pkg}")):
+        look_at_photo()
+        p.sh("input keyevent HOME")
+        time.sleep(2.5)
+        p.sh(how)
+        time.sleep(4)
+        if "MainActivity" not in front():
+            raise Fail(f"{way}: davanti non c'è la fotocamera ma {front()[-90:]}")
+        if copies(p) != 1:
+            raise Fail(f"{way}: schermate aperte {copies(p)}")
+        p.vf = None
+        p.check_live(way, 20)
+        done.append(way)
+    good_photo(p, p.shoot()[0])
+    return "fotocamera davanti da: " + ", ".join(done)
+
+
 @test("Apertura, uscita e rientro, ripresi dallo schermo", "zoom")
 def t_open_close(p):
     """Il filmato resta tra i risultati: icona, schermata, prima immagine; chiusura; rientro dalle app recenti e riapertura."""

@@ -54,10 +54,11 @@
             android:name="com.google.mlkit.vision.DEPENDENCIES"
             android:value="subject_segment" />
 
-        <!-- singleTop: se è già aperta si riusa quella, da qualunque parte la si chiami. Le altre due porte sono in OtherDoors.kt -->
+        <!-- singleTask: se è già aperta si riusa quella, da qualunque parte la si chiami, e chi c'era sopra (la galleria) se ne va: l'icona
+             apre sempre la fotocamera, mai l'ultima foto guardata. Le altre due porte sono in OtherDoors.kt -->
         <activity
             android:name=".MainActivity"
-            android:launchMode="singleTop"
+            android:launchMode="singleTask"
             android:exported="true"
             android:screenOrientation="portrait"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|colorMode">
@@ -100,6 +101,9 @@
         <!-- Dalla schermata di blocco: si scatta subito, per vedere le foto bisogna sbloccare -->
         <activity
             android:name=".LockedActivity"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.blocco"
+            android:excludeFromRecents="true"
             android:showWhenLocked="true"
             android:exported="true"
             android:screenOrientation="portrait"

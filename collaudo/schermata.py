@@ -1358,6 +1358,68 @@ def t_lock(p):
         time.sleep(2)
 
 
+@test("Dal blocco alla galleria e poi a casa: la volta dopo si riapre la fotocamera, e dall'icona una schermata sola", "blocco")
+def t_lock_twice(p):
+    fresh(p)
+    p.shoot()
+    p.stop()
+
+    def front():
+        return p.sh("dumpsys window | grep mCurrentFocus").strip()
+
+    def open_locked():
+        p.sh("input keyevent SLEEP")
+        time.sleep(3)
+        p.sh("input keyevent WAKEUP")
+        time.sleep(2)
+        p.sh(f"am start -W -a android.media.action.STILL_IMAGE_CAMERA_SECURE -p {p.pkg}")
+        time.sleep(9)
+
+    def pin():
+        p.sh("input text 1234")
+        time.sleep(0.5)
+        p.sh("input keyevent ENTER")
+        time.sleep(5)
+
+    try:
+        p.sh("locksettings set-pin 1234")
+        open_locked()
+        if "LockedActivity" not in front():
+            raise Skip("il telefono emulato non si blocca: " + front()[-90:])
+        p.shoot()
+        time.sleep(2)
+        p.tap("btnGallery", settle=3)
+        pin()
+        pic(p, "blocco_sbloccato_dalla_galleria")
+        if p.pkg in front():
+            raise Fail("sbloccando dalla galleria la foto non si apre: " + front()[-90:])
+        p.sh("input keyevent HOME")
+        time.sleep(2)
+        open_locked()
+        pic(p, "blocco_seconda_volta")
+        if "LockedActivity" not in front():
+            raise Fail("la seconda volta dal blocco davanti non c'è la fotocamera: " + front()[-90:])
+        p.vf = None
+        p.check_live("riaperta dal blocco", 20)
+        p.sh("wm dismiss-keyguard")
+        time.sleep(1.5)
+        pin()
+        p.sh("input keyevent HOME")
+        time.sleep(2.5)
+        left = c.copies(p)
+        p.sh(f"monkey -p {p.pkg} -c android.intent.category.LAUNCHER 1")
+        time.sleep(5)
+        pic(p, "blocco_poi_icona")
+        if "MainActivity" not in front() or c.copies(p) != 1:
+            raise Fail(f"dall'icona: {c.copies(p)} schermate, davanti {front()[-90:]}")
+        p.vf = None
+        p.check_live("aperta dall'icona", 20)
+        return f"uscendo ne restano {left}; dall'icona una sola"
+    finally:
+        p.sh("locksettings clear --old 1234; input keyevent WAKEUP; wm dismiss-keyguard")
+        time.sleep(2)
+
+
 @test("Icona: finite le feste passa da sola a quella definitiva", "icona")
 def t_icon(p):
     fresh(p)

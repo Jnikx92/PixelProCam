@@ -1234,7 +1234,8 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
 
     /**
      * L'app è già aperta e la si chiama ancora: dall'icona, con il tasto di accensione, da un'altra app. Si riusa questa schermata, con
-     * lo zoom e la modalità che ha; prima, se la prima volta non era stata aperta dall'icona, Android ne metteva una seconda copia sopra.
+     * lo zoom e la modalità che ha, e se sopra c'era la galleria se ne va. Prima l'icona riapriva l'ultima foto guardata, e chiamandola
+     * in due modi diversi Android ne metteva una seconda copia sopra.
      */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)

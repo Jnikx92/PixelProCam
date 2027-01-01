@@ -546,7 +546,7 @@ internal class FusionGl private constructor(private val gl: Bench, private val w
                 GLES30.glDisable(GLES30.GL_SCISSOR_TEST)
                 GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0)
                 GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-                while (GLES30.glGetError() != GLES30.GL_NO_ERROR) Unit
+                for (n in 1..16) if (GLES30.glGetError() == GLES30.GL_NO_ERROR) break
                 FusionGl(b, w, h, threads).use(work)
             } catch (t: Throwable) {
                 trouble = t.message.orEmpty().take(120)

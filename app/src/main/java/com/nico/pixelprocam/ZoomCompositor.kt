@@ -2435,7 +2435,8 @@ class ZoomCompositor(
         dropReading()
         try {
             val target = GLES30.GL_PIXEL_PACK_BUFFER
-            if (!readChecked) while (GLES20.glGetError() != GLES20.GL_NO_ERROR) Unit
+            // Contati: con la scheda grafica in avaria gli errori non finirebbero mai, e il mirino resterebbe fermo per sempre
+            if (!readChecked) for (n in 1..16) if (GLES20.glGetError() == GLES20.GL_NO_ERROR) break
             if (readBuffer == 0) {
                 val ids = IntArray(1)
                 GLES30.glGenBuffers(1, ids, 0)
