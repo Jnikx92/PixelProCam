@@ -965,6 +965,14 @@ def t_filmed(p):
     return f"{len(steps)} passaggi, luce da {light.min():.0f} a {light.max():.0f}"
 
 
+def log_all(p, kept={}):
+    """Le righe dell'app nel registro del telefono, tutte, anche delle prove riuscite: dicono com'è andato ogni passaggio."""
+    if kept.get("run") and kept["run"].poll() is None:
+        return
+    kept["file"] = open(os.path.join(p.out, "gcampro.txt"), "ab")
+    kept["run"] = subprocess.Popen(["adb", "logcat", "-v", "time", "-s", "GcamPro:I"], stdout=kept["file"], stderr=subprocess.DEVNULL)
+
+
 def has_gain_map(path):
     data = open(path, "rb").read()
     return b"hdrgm" in data or b"urn:iso:std:iso:ts:21496" in data
@@ -2095,6 +2103,7 @@ def main():
             results.append({"prova": name, "gruppo": group, "esito": "NON ESEGUITA", "nota": "tempo scaduto"})
             continue
         t = time.time()
+        log_all(p)
         p.patient_styles = True
         p.fluid = a.mirino == "fluido" or (a.mirino == "auto" and group in ("zoom", "notte", "fluido"))
         try:

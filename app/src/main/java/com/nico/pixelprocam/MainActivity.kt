@@ -2680,16 +2680,24 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             fadeOutTransitionSnapshot()
             return
         }
-        val aspect = view.width.toFloat() / view.height
-        val now = try { view.getBitmap(540, (540 / aspect).roundToInt()) } catch (_: Exception) { null }
+        // La vista ha la misura del sensore, sdraiata, e si raddrizza stirandola: conta la forma che ha sullo schermo
+        val aspect = (view.width * view.scaleX) / (view.height * view.scaleY)
+        val now = if (aspect.isFinite() && aspect in 0.3f..1.2f) {
+            try { view.getBitmap(540, (540 / aspect).roundToInt()) } catch (_: Exception) { null }
+        } else null
         if (now == null) { fadeOutTransitionSnapshot(); return }
+        val began = SystemClock.elapsedRealtime()
         matching = true
         val turn = revealTurn
         val zooms = (coverZoom / seenZoom()).takeIf { it.isFinite() && it > 0f } ?: 1f
         val shape = frame.width.toFloat() / frame.height
         val key = coverMode + ">" + modeKey(seenZoom())
-        fun go(fit: ModeMatch.Fit) {
-            if (turn != revealTurn || !matching || !waitingForReveal || isDestroyed) return
+        fun go(fit: ModeMatch.Fit, found: Boolean = true) {
+            if (turn != revealTurn || !matching || !waitingForReveal || isDestroyed) {
+                // Serve per la volta dopo, e dice se il confronto è troppo lento
+                if (found && fit.seen) viewfinderLog?.note(String.format(Locale.US, "%s: combaciava x%.2f, ma dopo %d ms", key, fit.extra, SystemClock.elapsedRealtime() - began))
+                return
+            }
             matching = false
             val snap = binding.ivTransitionSnapshot
             noteReveal(fit)
@@ -2704,7 +2712,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             passageMotion.start()
         }
         val byNumbers = ModeMatch.Fit(1f, 0f, 0f, false)
-        mainHandler.postDelayed({ go(byNumbers) }, MATCH_MS)
+        mainHandler.postDelayed({ go(modeMatch.byNumbers(key, coverAspect, aspect), found = false) }, MATCH_MS)
         try {
             matchWorker.execute {
                 val fit = try { modeMatch.find(old.get(), smallOf(now), shape, zooms, key) } catch (_: Throwable) { byNumbers }

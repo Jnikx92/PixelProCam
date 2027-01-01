@@ -42,9 +42,12 @@ class ModeMatch {
     fun foresee(key: String, oldAspect: Float, newAspect: Float, zooms: Float): Float =
         (learned[key] ?: usual(oldAspect, newAspect)) / ratio(oldAspect, newAspect, newAspect, 1f, zooms)
 
+    /** Quando non c'è tempo di guardare: l'ultima misura, o ciò che si sa di solito. */
+    fun byNumbers(key: String, oldAspect: Float, newAspect: Float): Fit = Fit(learned[key] ?: usual(oldAspect, newAspect), 0f, 0f, false)
+
     /**
      * [frame]: larghezza della cornice diviso l'altezza. [zooms]: lo zoom della vecchia diviso quello della nuova. [key]: da quale
-     * modalità a quale. La stabilizzazione dei video si tiene un margine che il telefono non dichiara (sul Pixel 11 Pro XL il 16%):
+     * modalità a quale. La stabilizzazione dei video si tiene un margine che il telefono non dichiara (sul Pixel 11 Pro XL il 17%):
      * si parte da quello, o da ciò che si è misurato l'ultima volta, e se non torna si prova senza.
      */
     fun find(old: Small, new: Small, frame: Float, zooms: Float, key: String = ""): Fit {
@@ -172,7 +175,7 @@ class ModeMatch {
 
     companion object {
         private const val WIDE = 120
-        private const val MARGIN = 1.16f
+        private const val MARGIN = 1.17f
         /** Secondi: la nuova che si apre, la vecchia che la raggiunge, la vecchia che svanisce. */
         private const val OPEN_S = 0.34f
         private const val JOIN_S = 0.09f
@@ -183,7 +186,7 @@ class ModeMatch {
         fun ratio(oldAspect: Float, newAspect: Float, w: Float, h: Float, zooms: Float): Float =
             size(oldAspect, w, h) / size(newAspect, w, h) * zooms
 
-        /** In verticale la larghezza è il lato corto del sensore: il 4:3 lo usa tutto, il 16:9 tre quarti. */
-        private fun size(aspect: Float, w: Float, h: Float): Float = max(w, h * aspect) / min(1f, aspect / 0.75f)
+        /** In verticale la larghezza è il lato corto del sensore: il 4:3 lo usa tutto, il 16:9 tre quarti. Le misure possono non essere esatte. */
+        private fun size(aspect: Float, w: Float, h: Float): Float = max(w, h * aspect) / (if (aspect < 0.66f) 0.75f else 1f)
     }
 }
