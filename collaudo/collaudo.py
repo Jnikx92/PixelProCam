@@ -1164,9 +1164,14 @@ def t_shot_right_after(p):
     p.check_live("avvio", 12)
     out = []
     for rid in ("btnModeNight", "btnModePortrait", "btnModePhotoStd", "btnSwitchCamera", "btnSwitchCamera"):
-        p.wait_id(rid, 15)
-        nodes = p.dump()
-        n, s = p.find(rid, nodes), p.find("btnShutter", nodes)
+        for _ in range(8):
+            p.wait_id(rid, 15)
+            nodes = p.dump()
+            n, s = p.find(rid, nodes), p.find("btnShutter", nodes)
+            if n and s:
+                break
+            # Proprio adesso sono comparsi i social dello scatto di prima: se ne vanno da soli dopo qualche secondo
+            time.sleep(1.5)
         if not n or not s:
             raise Fail(f"'{rid}' non è sullo schermo")
         before = p.media()
