@@ -796,12 +796,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
     private val autoHideShareDockRunnable = Runnable { setQuickShareDockVisible(false) }
     private val autoRefocusRunnable = Runnable { triggerCenterAutoFocus() }
+    /** La fotocamera resta accesa quanto la schermata, e se serve il tempo di finire lo scatto. */
+    private val cameraStay by lazy { CameraStay(this, mainHandler) { isCapturing && activeCountdown == null } }
     private val teleAutoRefocusRunnable = Runnable { triggerCenterAutoFocus() }
 
     // Stato UI
     private var timerSeconds: Int = 0
     private var isShareDockVisible: Boolean = false
-    private var isCapturing: Boolean = false
+    @Volatile private var isCapturing: Boolean = false
         set(value) {
             field = value
             refreshScreen()
@@ -2857,7 +2859,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     val inHdr = hdr.filter { hdrKey(it) !in refusedHdr }.firstNotNullOfOrNull { kind ->
                         try {
                             val video = videoCase(kind.range, kind.bySource)
-                            val bound = provider.bindToLifecycle(this, baseSelector, preview, video)
+                            val bound = provider.bindToLifecycle(cameraStay, baseSelector, preview, video)
                             videoCapture = video
                             activeVideoHdr = CameraFacts.hdrName(kind.range)
                             bound
@@ -2874,7 +2876,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     }
                     inHdr ?: videoCase(DynamicRange.SDR).let { video ->
                         videoCapture = video
-                        if (simpleSession) provider.bindToLifecycle(this, baseSelector, preview, video)
+                        if (simpleSession) provider.bindToLifecycle(cameraStay, baseSelector, preview, video)
                         else bindGraded(provider, baseSelector, preview, video)
                     }
                 } catch (_: Exception) {
@@ -2900,7 +2902,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         .setDynamicRange(DynamicRange.SDR)
                         .build()
                     videoCapture = fallbackVideoCapture
-                    provider.bindToLifecycle(this, baseSelector, fallbackPreview, fallbackVideoCapture)
+                    provider.bindToLifecycle(cameraStay, baseSelector, fallbackPreview, fallbackVideoCapture)
                 }
             } else if (isQuickVideoRebindSession) {
                 // Sessione video dedicata 2-stream pulita (Preview 16:9 + VideoCapture 16:9, ZERO ImageCapture/ZSL):
@@ -2924,7 +2926,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 videoCapture = quickVideoCap
                 try {
                     // Come in Video: lo zoom col dito resta fluido e lo stile finisce anche nel filmato
-                    if (simpleSession) provider.bindToLifecycle(this, baseSelector, preview, quickVideoCap)
+                    if (simpleSession) provider.bindToLifecycle(cameraStay, baseSelector, preview, quickVideoCap)
                     else bindGraded(provider, baseSelector, preview, quickVideoCap)
                 } catch (_: Exception) {
                     provider.unbindAll()
@@ -2946,7 +2948,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         .build()
                     videoCapture = fbQuickVideoCap
                     activeVideoLockedFpsRange = null
-                    provider.bindToLifecycle(this, baseSelector, fbPreview, fbQuickVideoCap)
+                    provider.bindToLifecycle(cameraStay, baseSelector, fbPreview, fbQuickVideoCap)
                 }
             } else {
                 videoCapture = null
@@ -3006,7 +3008,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                             .build()
                             .also { it.surfaceProvider = binding.previewView.surfaceProvider }
                     }
-                    (bound ?: provider.bindToLifecycle(this, effectiveSelector, activePreview ?: preview, iCapture)).also {
+                    (bound ?: provider.bindToLifecycle(cameraStay, effectiveSelector, activePreview ?: preview, iCapture)).also {
                         activePhotoUsingUltraHdr = requestedUhdr
                     }
                 } catch (_: Exception) {
@@ -3030,7 +3032,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                                     activePreview = it
                                 }
                             activePhotoPreviewFpsRange = null
-                            provider.bindToLifecycle(this, effectiveSelector, barePrev, bareCap).also {
+                            provider.bindToLifecycle(cameraStay, effectiveSelector, barePrev, bareCap).also {
                                 activePhotoUsingUltraHdr = false
                             }
                         } catch (_: Exception) {
@@ -3094,7 +3096,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     }
                     activePreview = fbPreview
                     try {
-                        provider.bindToLifecycle(this, fallbackSelector, fbPreview, fallbackCapture).also {
+                        provider.bindToLifecycle(cameraStay, fallbackSelector, fbPreview, fallbackCapture).also {
                             activePhotoUsingUltraHdr = fbRequestedUhdr
                         }
                     } catch (_: Exception) {
@@ -3115,7 +3117,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                                 }
                                 activePreview = fb30Prev
                                 activePhotoPreviewFpsRange = fb30Range
-                                provider.bindToLifecycle(this, fallbackSelector, fb30Prev, fallbackCapture).also {
+                                provider.bindToLifecycle(cameraStay, fallbackSelector, fb30Prev, fallbackCapture).also {
                                     activePhotoUsingUltraHdr = true
                                 }
                             } catch (_: Exception) {
@@ -3149,7 +3151,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                             it.surfaceProvider = binding.previewView.surfaceProvider
                         }
                         activePreview = safePreview
-                        provider.bindToLifecycle(this, baseSelector, safePreview, safeCapture)
+                        provider.bindToLifecycle(cameraStay, baseSelector, safePreview, safeCapture)
                         }
                     }
                     }
@@ -3218,7 +3220,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             .addEffect(AppleGradeVideoEffect(processor, Consumer { }))
             .build()
         return try {
-            val bound = provider.bindToLifecycle(this, selector, group)
+            val bound = provider.bindToLifecycle(cameraStay, selector, group)
             activeVideoGlProcessor = processor
             isVideoGlEffectActive = true
             isZoomSyncActive = zoomSyncEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
@@ -3230,7 +3232,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             isVideoGlEffectActive = false
             isZoomSyncActive = false
             provider.unbindAll()
-            provider.bindToLifecycle(this, selector, preview, video)
+            provider.bindToLifecycle(cameraStay, selector, preview, video)
         }
     }
 
@@ -3319,7 +3321,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 .addUseCase(capture)
                 .addEffect(ZoomSyncPreviewEffect(processor))
                 .build()
-            provider.bindToLifecycle(this, selector, group).also {
+            provider.bindToLifecycle(cameraStay, selector, group).also {
                 isZoomSyncActive = true
                 mainHandler.postDelayed(zoomSyncWatchdogRunnable, 2600L)
                 mainHandler.postDelayed(zoomProbe, 300L)
