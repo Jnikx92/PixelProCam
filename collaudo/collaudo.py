@@ -420,6 +420,9 @@ class Phone:
                 break
             last = size
             time.sleep(1.2)
+        # La galleria a volte resta ferma alla misura del file appena aperto, zero: il disco dice la verità
+        if last == 0 and not direct:
+            return self.fetch(row, sec, direct=True)
         name = re.sub(r"[^\w.-]", "_", row["_display_name"])
         dst = os.path.join(self.out, "file_" + name)
         if not self.pull(row["_data"], dst):
@@ -765,8 +768,9 @@ def t_169(p):
 def mode_test(rid, label):
     def f(p):
         p.fresh()
-        n = p.find(rid)
-        if not n:
+        try:
+            p.wait_id(rid, 15)
+        except Fail:
             raise Skip("modalità non mostrata su questo telefono")
         p.tap(rid, settle=2.0)
         p.vf = None
@@ -1142,6 +1146,7 @@ def t_shot_right_after(p):
     p.check_live("avvio", 12)
     out = []
     for rid in ("btnModeNight", "btnModePortrait", "btnModePhotoStd", "btnSwitchCamera", "btnSwitchCamera"):
+        p.wait_id(rid, 15)
         nodes = p.dump()
         n, s = p.find(rid, nodes), p.find("btnShutter", nodes)
         if not n or not s:

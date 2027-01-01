@@ -785,7 +785,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             if (!waitingForReveal) return
             val now = SystemClock.elapsedRealtime()
             val opening = pendingRebindRunnable != null || directCaptureRunning
-            val ready = viewfinderIsLive(now) || waitedEnough(now, max(transitionStartedMs, boundAtMs), 2_600L)
+            // Se la fotocamera tarda si resta sull'immagine di prima: scoprendo senza aver disegnato niente si vedrebbe nero
+            val live = viewfinderIsLive(now)
+            val ready = live || waitedEnough(now, max(transitionStartedMs, boundAtMs), if (liveImages == 0) 6_000L else 2_600L)
             if (!opening && now >= transitionMinReadyMs && ready) fadeOutTransitionSnapshot()
             else mainHandler.postDelayed(this, 12L)
         }
