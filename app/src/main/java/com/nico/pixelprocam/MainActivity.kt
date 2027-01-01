@@ -7078,6 +7078,8 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
     // ---- aperta dalla schermata di blocco: si scatta subito, ma per guardare o condividere si deve prima sbloccare
 
     private var openedOnLock = false
+    /** Lo scatto è partito e la foto non è ancora al sicuro nel telefono. */
+    protected val isShooting: Boolean get() = isCapturing
     private val onLockScreen: Boolean
         get() = openedOnLock && (getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager)?.isKeyguardLocked == true
 

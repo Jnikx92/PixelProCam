@@ -1,7 +1,11 @@
 package com.nico.pixelprocam
 
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.os.Bundle
+import androidx.core.content.ContextCompat
 
 /** Aperta da un'altra app che vuole una foto o un video: sta sopra a quell'app, e quando ha finito si chiude. */
 class CaptureActivity : MainActivity()
@@ -14,6 +18,26 @@ class LockedActivity : MainActivity() {
 
     /** Da qui si è andati a guardare la foto, o a condividerla: tornando indietro si deve ritrovare la fotocamera. */
     private var visiting = false
+
+    /**
+     * Spento lo schermo sopra il blocco non deve restare niente. Riaccendendolo subito Android può non aver ancora fermato la schermata,
+     * e la fotocamera ricompariva. Con uno scatto a metà no: prima la foto, poi ci pensa [onStop].
+     */
+    private val screenOff = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (!isShooting) finish()
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        ContextCompat.registerReceiver(this, screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED)
+    }
+
+    override fun onDestroy() {
+        unregisterReceiver(screenOff)
+        super.onDestroy()
+    }
 
     @Deprecated("Deprecated in Java")
     override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?) {

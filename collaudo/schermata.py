@@ -1374,6 +1374,8 @@ def t_lock(p):
 
 @test("Dal blocco alla galleria e poi a casa: la volta dopo si riapre la fotocamera, e dall'icona una schermata sola", "blocco")
 def t_lock_twice(p):
+    p.sh("input keyevent WAKEUP; wm dismiss-keyguard")
+    time.sleep(2)
     fresh(p)
     p.shoot()
     p.stop()
