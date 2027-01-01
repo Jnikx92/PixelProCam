@@ -373,6 +373,13 @@
         android:importantForAccessibility="no"
         android:visibility="gone" />
 
+    <!-- Non si vede: chiede allo schermo la velocità piena durante le animazioni -->
+    <com.nico.pixelprocam.PaceView
+        android:id="@+id/pace"
+        android:layout_width="1dp"
+        android:layout_height="1dp"
+        android:layout_gravity="center" />
+
     <LinearLayout
         android:id="@+id/permissionOverlay"
         android:layout_width="match_parent"

@@ -291,13 +291,17 @@ class Phone:
     # Davanti i telefoni emulati hanno una lampada finta: senza, si prova il flash fatto con lo schermo
     front_lamp = True
 
+    # Su un telefono emulato lento tra un tocco e l'altro passa anche mezzo minuto: gli stili si toglierebbero da soli a metà prova
+    patient_styles = True
+
     def viewfinder_kind(self):
         """Scrive nelle impostazioni salvate le chiavi che servono solo alle prove. Serve adb root, che sull'emulatore c'è."""
         d = f"/data/data/{self.pkg}/shared_prefs"
         f = f"{d}/{PREFS}.xml"
         old = self.sh(f"cat {f} 2>/dev/null")
         lines = [f'<boolean name="collaudo_zoom_fluido" value="{str(self.fluid).lower()}" />',
-                 f'<boolean name="collaudo_senza_lampada" value="{str(not self.front_lamp).lower()}" />']
+                 f'<boolean name="collaudo_senza_lampada" value="{str(not self.front_lamp).lower()}" />',
+                 f'<boolean name="collaudo_stili_pazienti" value="{str(self.patient_styles).lower()}" />']
         if all(x in old for x in lines):
             return
         body = re.sub(r'\s*<boolean name="collaudo_[^>]*/>', "", old) if "<map>" in old else \
@@ -2072,6 +2076,7 @@ def main():
             results.append({"prova": name, "gruppo": group, "esito": "NON ESEGUITA", "nota": "tempo scaduto"})
             continue
         t = time.time()
+        p.patient_styles = True
         p.fluid = a.mirino == "fluido" or (a.mirino == "auto" and group in ("zoom", "notte", "fluido"))
         try:
             note = fn(p) or ""

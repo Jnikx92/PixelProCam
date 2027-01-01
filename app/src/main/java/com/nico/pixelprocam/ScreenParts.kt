@@ -220,6 +220,7 @@ class Motion(private val step: (Float) -> Boolean) : Choreographer.FrameCallback
         if (running) return
         running = true
         last = 0L
+        beat?.invoke()
         Choreographer.getInstance().postFrameCallback(this)
     }
 
@@ -232,10 +233,14 @@ class Motion(private val step: (Float) -> Boolean) : Choreographer.FrameCallback
         if (!running) return
         val dt = if (last == 0L) 0.008f else ((frameTimeNanos - last) / 1e9f).coerceIn(0.001f, 0.034f)
         last = frameTimeNanos
+        beat?.invoke()
         if (step(dt)) Choreographer.getInstance().postFrameCallback(this) else running = false
     }
 
     companion object {
+        /** Avvisato a ogni passo di ogni animazione: vedi [PaceView]. */
+        var beat: (() -> Unit)? = null
+
         /** Chi ha spento le animazioni del telefono non le vuole nemmeno qui. */
         val wanted: Boolean get() = ValueAnimator.areAnimatorsEnabled()
     }

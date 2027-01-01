@@ -245,8 +245,11 @@ class ConnectedGroup @JvmOverloads constructor(context: Context, attrs: Attribut
         }
     }
 
+    /** Una fila di tasti, com'è in questo momento. */
+    private inner class Row(val items: List<Item>, val spots: ArrayList<Spot>, val sheens: ArrayList<Sheen>, val chosen: Int, val wide: Int)
+
     private val density = resources.displayMetrics.density
-    private val spots = ArrayList<Spot>()
+    private var spots = ArrayList<Spot>()
     private var items: List<Item> = emptyList()
     private val gap = 3f * density
     private val path = Path()
@@ -254,9 +257,14 @@ class ConnectedGroup @JvmOverloads constructor(context: Context, attrs: Attribut
     private val corners = FloatArray(8)
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val span = RectF()
-    private val sheens = ArrayList<Sheen>()
+    private var sheens = ArrayList<Sheen>()
     private val label = Fonts.paint(15f * density, 600)
     private val glass = GlassPlate(this)
+    /** La fila di prima mentre svanisce, quanto se ne vede ancora e quanto si vede di quella nuova, da 0 a 1. */
+    private var old: Row? = null
+    private var oldSeen = 0f
+    private var seen = 1f
+    private var heldFor = 0f
     /** L'ultimo tasto si vede (1) o si è ritirato (0). */
     private val tail = Spring(1f, 420f, 37f)
     /** Il colpetto del tasto scelto, quando ciò che rappresenta si applica. */
@@ -265,10 +273,23 @@ class ConnectedGroup @JvmOverloads constructor(context: Context, attrs: Attribut
         var moving = tail.step(dt)
         moving = pop.step(dt) || moving
         for (s in spots) { moving = s.press.step(dt) or s.pick.step(dt) or s.shape.step(dt) or moving }
+        if (old != null) {
+            oldSeen -= dt / LEAVE
+            if (oldSeen <= 0f) old = null
+            moving = true
+        } else if (seen < 1f) {
+            // Non può restare nascosta: se nessuno dice che il posto è libero, dopo un po' arriva lo stesso
+            if (held) heldFor += dt
+            if (!held || heldFor > PATIENCE) seen = min(1f, seen + dt / COME)
+            moving = true
+        }
         arrange()
         invalidate()
         moving
     }
+
+    /** La fila nuova non arriva ancora: nel suo posto sta passando il bordo dell'immagine. */
+    var held = false
 
     var onPick: ((Int) -> Unit)? = null
     var colors = PhoneColors.first(context)
@@ -304,15 +325,26 @@ class ConnectedGroup @JvmOverloads constructor(context: Context, attrs: Attribut
         clipToPadding = false
     }
 
-    fun setItems(list: List<Item>, pick: Int = chosen) {
+    /** [cross]: i tasti di prima svaniscono, e solo dopo arrivano i nuovi; se no si scambiano di colpo. */
+    fun setItems(list: List<Item>, pick: Int = chosen, cross: Boolean = false) {
         if (list.size == items.size && list.indices.all { list[it].text == items[it].text && list[it].description == items[it].description && list[it].glyph === items[it].glyph }) {
             choose(pick)
             return
         }
+        if (cross && items.isNotEmpty() && isAttachedToWindow && width > 0) {
+            // Ripensandoci a metà, quella che se ne stava andando si vede già meno: si riparte da lì
+            if (old == null) { old = Row(items, spots, sheens, chosen, width); oldSeen = seen }
+            seen = 0f
+            heldFor = 0f
+            motion.start()
+        } else {
+            old = null
+            seen = 1f
+        }
         items = list
         tail.jump(tail.target)
         removeAllViews()
-        spots.clear(); sheens.clear()
+        spots = ArrayList(); sheens = ArrayList()
         list.forEachIndexed { i, item ->
             val s = Spot(i)
             s.contentDescription = item.description
@@ -389,6 +421,8 @@ class ConnectedGroup @JvmOverloads constructor(context: Context, attrs: Attribut
     }
 
     private fun settle() {
+        old = null
+        seen = 1f
         tail.jump(tail.target)
         pop.jump(0f)
         for (s in spots) { s.press.jump(s.press.target); s.pick.jump(s.pick.target); s.shape.jump(s.shape.target) }
@@ -486,6 +520,34 @@ class ConnectedGroup @JvmOverloads constructor(context: Context, attrs: Attribut
 
     override fun onDraw(canvas: Canvas) {
         if (items.isEmpty()) return
+        val leaving = old
+        if (leaving != null) {
+            val now = Row(items, spots, sheens, chosen, width)
+            use(leaving)
+            canvas.save()
+            // La riga è centrata: con un altro numero di tasti è cambiata anche la sua larghezza
+            canvas.translate((width - leaving.wide) / 2f, 0f)
+            drawFaint(canvas, oldSeen, leaving.wide)
+            canvas.restore()
+            use(now)
+            return
+        }
+        if (seen >= 1f) drawRow(canvas) else drawFaint(canvas, seen)
+    }
+
+    private fun use(row: Row) {
+        items = row.items; spots = row.spots; sheens = row.sheens; chosen = row.chosen
+    }
+
+    private fun drawFaint(canvas: Canvas, amount: Float, wide: Int = width) {
+        if (amount <= 0.004f) return
+        val out = 8f * density
+        val layer = canvas.saveLayerAlpha(-out, -out, wide + out, height + out, (255 * amount.coerceIn(0f, 1f)).toInt())
+        drawRow(canvas)
+        canvas.restoreToCount(layer)
+    }
+
+    private fun drawRow(canvas: Canvas) {
         val faded = isEnabled
         if (overImage) {
             all.rewind()
@@ -532,6 +594,13 @@ class ConnectedGroup @JvmOverloads constructor(context: Context, attrs: Attribut
     override fun setEnabled(enabled: Boolean) {
         super.setEnabled(enabled)
         invalidate()
+    }
+
+    private companion object {
+        /** Secondi per andarsene, per arrivare, e quanto si aspetta al massimo che il posto si liberi. */
+        const val LEAVE = 0.07f
+        const val COME = 0.13f
+        const val PATIENCE = 0.45f
     }
 }
 

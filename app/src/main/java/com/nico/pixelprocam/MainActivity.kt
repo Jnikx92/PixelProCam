@@ -781,6 +781,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private val smoothZoomFrameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
             if (!isSmoothZoomLoopRunning) return
+            binding.pace.beat()
             stepSmoothZoomFrame(frameTimeNanos)
             if (isSmoothZoomLoopRunning) {
                 Choreographer.getInstance().postFrameCallback(this)
@@ -1138,6 +1139,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         // La chiave la scrive solo il collaudo: sui telefoni emulati la scheda grafica finta è troppo lenta
         zoomSyncEnabled = prefs.getBoolean("collaudo_zoom_fluido", true)
         ignoreFrontLamp = prefs.getBoolean("collaudo_senza_lampada", false)
+        if (prefs.getBoolean("collaudo_stili_pazienti", false)) styleRestMs = 600_000L
         secondCameraMiniature = false
         burstFusionEnabled = true
         lensMemory = prefs.getString("lens_memory_photo", null).orEmpty()
@@ -1363,6 +1365,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
         orientationListener?.enable()
         dressScreen()
+        Motion.beat = onBeat
+        screenPace?.start()
         if (cameraProvider != null && (needsRebindOnResume || viewfinderWasTaken())) {
             bindCameraUseCases(animateTransition = false)
         } else {
@@ -1440,6 +1444,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
         mainHandler.removeCallbacks(normalScreenRunnable)
         setPreviewRate(fast = false)
+        // Un'altra schermata di GcamPro può essersi già presa il suo metronomo
+        if (Motion.beat === onBeat) Motion.beat = null
+        screenPace?.stop()
         mainHandler.removeCallbacks(quickVideoLongPressRunnable)
         mainHandler.removeCallbacks(hideQuickLockAfterLockRunnable)
         quickHoldFingerDown = false
@@ -4101,14 +4108,17 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private val normalScreenRunnable = object : Runnable {
         override fun run() {
             binding.previewView.display?.let { zoomFollower?.diary?.screen(it.refreshRate) }
-            if (zoomAnimator?.isRunning == true || isSmoothZoomLoopRunning) mainHandler.postDelayed(this, 500L)
-            else setPreviewRate(fast = false)
+            if (zoomAnimator?.isRunning == true || isSmoothZoomLoopRunning) { mainHandler.postDelayed(this, 500L); return }
+            setPreviewRate(fast = false)
+            screenPace?.zoomRests()
         }
     }
 
     /** Durante uno zoom lo schermo lavora alla frequenza massima (120 Hz sui Pixel Pro); da fermo torna a risparmiare. */
-    private fun useFastScreenForZoom() {
+    private fun useFastScreenForZoom(zooming: Boolean = true) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) return
+        if (zooming) screenPace?.zoomStarts()
+        binding.pace.beat()
         mainHandler.removeCallbacks(normalScreenRunnable)
         mainHandler.postDelayed(normalScreenRunnable, 900L)
         setPreviewRate(fast = true)
@@ -4117,9 +4127,19 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun setPreviewRate(fast: Boolean) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) return
         findPreviewTextureView(binding.previewView)?.setRequestedFrameRate(
-            if (fast) View.REQUESTED_FRAME_RATE_CATEGORY_HIGH else View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT
+            when {
+                !fast -> View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT
+                binding.pace.top > 0f -> binding.pace.top
+                else -> View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
+            }
         )
     }
+
+    /** Chiede allo schermo la velocità piena a ogni passo di un'animazione: vedi [PaceView]. */
+    private val onBeat: () -> Unit = { binding.pace.beat() }
+
+    /** Quante immagini al secondo si vedono durante gli zoom, e quanto costano: solo nella versione di prova. */
+    private val screenPace: ScreenPace? by lazy { if (isTrial) ScreenPace(window, binding.pace) else null }
 
     private fun setSmoothZoomTarget(targetZoom: Float, isScrubbing: Boolean, isPresetTap: Boolean = false) {
         val minAllowed = getEffectiveMinDisplayZoom()
@@ -4455,7 +4475,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         follower.zoomUnit = if (isBoundDirectlyToPhysicalSensor) directSensorOpticalFactor.coerceAtLeast(0.1f) else 1f
         follower.mayGlance = photo && follower.keepsWide && !isBoundDirectlyToPhysicalSensor
         follower.onGlance = { wide -> mainHandler.post { glanceWide(follower, wide) } }
-        follower.onPan = { mainHandler.post { useFastScreenForZoom() } }
+        follower.onPan = { mainHandler.post { useFastScreenForZoom(zooming = false) } }
         tuneMotionTrack(follower)
         val stored = if (photo) lensMemory.ifEmpty { LensMemory.measuredOn(Build.MODEL) } else lensMemoryVideo
         if (stored.isNotEmpty() && follower.lensMemory.save().isEmpty()) {
@@ -4716,6 +4736,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             duration = durationMs
             interpolator = if (ramp != null) LinearInterpolator() else fallbackZoomInterpolator
             addUpdateListener { va ->
+                binding.pace.beat()
                 val frac = va.animatedValue as Float
                 var curZoom = if (ramp != null) {
                     displayZoomFor(exp(ramp.at(frac * ramp.seconds)).toFloat()).coerceIn(minAllowed, maxAllowed)
@@ -6109,6 +6130,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
+    /** False mentre il bordo basso dell'immagine passa dietro la riga delle modalità. */
+    private fun rowIsClear(): Boolean {
+        val g = stage ?: return true
+        if (stageLow.still && stageTall.still) return true
+        val edge = stageNow[3]
+        return if (stageLow.target > 0.5f) edge > g.slotY + 23f else edge < g.slotY - 23f
+    }
+
     private fun placeViewfinder() {
         val g = stage ?: return
         val b = binding
@@ -6126,6 +6155,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             }
         }
         b.viewfinderCard.corner = 40f * d
+        b.modeGroup.held = !rowIsClear()
         val up = stageTall.value.coerceIn(0f, 1f)
         placeZoomBar()
         b.btnZoomStabilization.translationX = (stageNow[0] + 9f) * d
@@ -6246,11 +6276,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun syncModes() {
         val group = binding.modeGroup
+        // Tra Foto e Video cambiano i nomi e si muove il bordo dell'immagine: i vecchi svaniscono, i nuovi arrivano a bordo passato
+        val cross = Motion.wanted && shownSlot == Slot.MODES && group.alpha > 0.9f
         if (isVideoMode) {
-            group.setItems(videoModes.map { val t = if (it == VideoSubMode.NIGHT) "Notturno" else "Video"; ConnectedGroup.Item(t, "Modalità $t") }, videoModes.indexOf(currentVideoSubMode))
+            group.setItems(videoModes.map { val t = if (it == VideoSubMode.NIGHT) "Notturno" else "Video"; ConnectedGroup.Item(t, "Modalità $t") }, videoModes.indexOf(currentVideoSubMode), cross)
         } else {
-            group.setItems(photoModes.map { ConnectedGroup.Item(it.label, "Modalità ${it.label}") }, photoModes.indexOf(currentPhotoMode))
+            group.setItems(photoModes.map { ConnectedGroup.Item(it.label, "Modalità ${it.label}") }, photoModes.indexOf(currentPhotoMode), cross)
         }
+        group.held = !rowIsClear()
         binding.primaryModeSwitch.choose(if (isVideoMode) 1 else 0)
     }
 
@@ -6865,6 +6898,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     // Uno stile dimenticato acceso rovina le foto di dopo: senza toccare niente per mezzo minuto si torna ai colori veri
 
     private var styleUsedMs = 0L
+    private var styleRestMs = STYLE_REST_MS
     private var fingerDown = false
     private val restStyle = Runnable {
         if (!isStylesPanelVisible && !styleApplied) return@Runnable
@@ -6878,13 +6912,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun keepStyle() {
         mainHandler.removeCallbacks(restStyle)
         styleUsedMs = SystemClock.elapsedRealtime()
-        if (isStylesPanelVisible || styleApplied) mainHandler.postDelayed(restStyle, STYLE_REST_MS)
+        if (isStylesPanelVisible || styleApplied) mainHandler.postDelayed(restStyle, styleRestMs)
     }
 
     /** Di ritorno nell'app: il tempo passato fuori conta come attesa. */
     private fun restStyleAfterReturn() {
         if (!isStylesPanelVisible && !styleApplied) return
-        val left = STYLE_REST_MS - (SystemClock.elapsedRealtime() - styleUsedMs)
+        val left = styleRestMs - (SystemClock.elapsedRealtime() - styleUsedMs)
         mainHandler.removeCallbacks(restStyle)
         if (left <= 0L) dropStyle() else mainHandler.postDelayed(restStyle, left)
     }
@@ -10557,6 +10591,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
         part("Passi") { synchronized(steps) { steps.toList() } }
         part("Ultimi zoom") { zoomFollower?.diary?.lines().orEmpty() }
+        part("Ritmo degli zoom") { screenPace?.lines().orEmpty() }
         part("Misure del mirino") { viewfinderLog?.lines().orEmpty() }
         part("Eventi") { shotLog.eventLines() }
         part("Scatti") { shotLog.lines() }
@@ -10604,6 +10639,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             "Confronto immagini" to (follower?.comparisons ?: "-"),
             "Miniatura oltre 15x" to (if (secondCameraMiniature) "seconda ripresa" else "disegnata dal mirino"),
             "Ultimi zoom" to (follower?.diary?.lines()?.takeIf { it.isNotEmpty() }?.joinToString("") { "\n    $it" } ?: "-"),
+            "Ritmo degli zoom" to (screenPace?.lines()?.takeIf { it.isNotEmpty() }?.joinToString("") { "\n    $it" } ?: "-"),
             "Lenti imparate" to (follower?.lensMemory?.save()?.ifEmpty { null } ?: "-"),
             "Luce e colori tra le lenti" to (follower?.lensMemory?.describeTints()?.ifEmpty { null } ?: "ancora nessuna misura"),
             "Grafica" to (follower?.graphics?.ifEmpty { null } ?: "-"),

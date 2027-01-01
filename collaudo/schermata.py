@@ -752,6 +752,7 @@ def t_styles(p):
 
 @test("Stili: via chiudendo senza toccare, cambiando modalità, con Togli e dopo mezzo minuto", "schermata")
 def t_styles_leave(p):
+    p.patient_styles = False
     fresh(p)
     l, t, r, b = picture(p)
     mid = ((l + r) // 2, (t + b) // 2)
