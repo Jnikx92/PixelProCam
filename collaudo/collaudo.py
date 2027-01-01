@@ -965,6 +965,49 @@ def t_filmed(p):
     return f"{len(steps)} passaggi, luce da {light.min():.0f} a {light.max():.0f}"
 
 
+@test("Apertura, uscita e rientro, ripresi dallo schermo", "zoom")
+def t_open_close(p):
+    """Il filmato resta tra i risultati: icona, schermata, prima immagine; chiusura; rientro dalle app recenti e riapertura."""
+    p.fresh(clear=True)
+    p.check_live("avvio", 20)
+    p.shoot()
+    time.sleep(7)
+    film, here = "/sdcard/apertura.mp4", os.path.join(p.out, "apertura.mp4")
+    p.sh("input keyevent HOME")
+    time.sleep(3)
+    rec = subprocess.Popen(["adb", "shell", f"screenrecord --time-limit 90 --bit-rate 12000000 {film}"], stdout=subprocess.DEVNULL)
+    time.sleep(2.5)
+    began, steps = time.time(), []
+
+    def mark(what):
+        steps.append(f"{time.time() - began:.2f} {what}")
+
+    for round_ in range(2):
+        mark("rientro")
+        p.sh(f"monkey -p {p.pkg} -c android.intent.category.LAUNCHER 1")
+        time.sleep(7)
+        mark("home")
+        p.sh("input keyevent HOME")
+        time.sleep(4)
+    mark("rientro")
+    p.sh(f"monkey -p {p.pkg} -c android.intent.category.LAUNCHER 1")
+    time.sleep(6)
+    mark("indietro")
+    p.sh("input keyevent BACK")
+    time.sleep(4)
+    mark("riapertura")
+    p.sh(f"monkey -p {p.pkg} -c android.intent.category.LAUNCHER 1")
+    time.sleep(9)
+    p.sh("pkill -INT screenrecord")
+    rec.wait(30)
+    if not p.pull(film, here):
+        raise Skip("questo telefono non registra lo schermo")
+    with open(os.path.join(p.out, "apertura.txt"), "w") as fh:
+        fh.write("\n".join(steps) + "\n")
+    p.vf = None
+    return f"{', '.join(steps)}; {p.check_live('alla fine', 20)}"
+
+
 def log_all(p, kept={}):
     """Le righe dell'app nel registro del telefono, tutte, anche delle prove riuscite: dicono com'è andato ogni passaggio."""
     if kept.get("run") and kept["run"].poll() is None:
