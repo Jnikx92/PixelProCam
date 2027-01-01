@@ -18,6 +18,7 @@ class ZoomDiary {
         var step = 0.0
         var stillMs = 0.0
         var upscale = 1.0
+        var draws = 0
         val lenses = ArrayList<String>()
     }
 
@@ -46,6 +47,7 @@ class ZoomDiary {
                 // Riferito a uno schermo da 60 Hz: a 120 Hz lo stesso movimento si divide in due passi
                 t.step = max(t.step, stops * 16.7 / ms.coerceIn(8.0, 16.7))
                 t.endedNs = nowNs
+                t.draws++
                 t.to = shownLog
                 t.upscale = max(t.upscale, upscale)
             } else if (t != null && nowNs - t.endedNs > 200_000_000L) {
@@ -73,9 +75,9 @@ class ZoomDiary {
 
     private fun trips(): List<String> = (past + listOfNotNull(trip)).map { t ->
         String.format(
-            Locale.US, "%.1fx → %.1fx: parte dopo %s, dura %.0f ms, passo %.2f, fermata %.0f ms, sgranato %.1fx%s",
+            Locale.US, "%.1fx → %.1fx: parte dopo %s, dura %.0f ms (%.0f disegni/s), passo %.2f, fermata %.0f ms, sgranato %.1fx%s",
             exp(t.from), exp(t.to), if (t.delayMs < 0) "?" else "%.0f ms".format(Locale.US, t.delayMs),
-            (t.endedNs - t.startedNs) / 1e6, t.step, t.stillMs, t.upscale,
+            (t.endedNs - t.startedNs) / 1e6, t.draws * 1e9 / max(1L, t.endedNs - t.startedNs), t.step, t.stillMs, t.upscale,
             if (t.lenses.isEmpty()) "" else ", lenti: " + t.lenses.joinToString("; ")
         )
     }
