@@ -893,7 +893,9 @@ def t_miniature(p):
     # Il riquadro inquadra un quinto del campo a 1x. Margini, rettangolo giallo e tasto in basso a destra non contano
     w, h = wide.width / 5, wide.height / 5
     x, y = (wide.width - w) / 2, (wide.height - h) / 2
-    good = np.asarray(wide.crop((int(x), int(y), int(x + w), int(y + h))).resize((30, 40), Image.BILINEAR), dtype=np.float32)
+    # La mano finta del telefono emulato intanto si muove: la stessa zona può trovarsi un po' più in là
+    goods = [np.asarray(wide.crop((int(x + i * w), int(y + j * h), int(x + i * w + w), int(y + j * h + h))).resize((30, 40), Image.BILINEAR), dtype=np.float32)
+             for i in np.linspace(-0.3, 0.3, 7) for j in np.linspace(-0.3, 0.3, 13)]
     use = np.zeros((40, 30), bool)
     use[4:36, 3:27] = True
     use[11:29, 8:22] = False
@@ -910,7 +912,7 @@ def t_miniature(p):
         time.sleep(1.5)
         p.snap("miniatura_" + re.sub(r"\W+", "_", what))
         a = np.asarray(p.screen().crop((m.l, m.t, m.r, m.b)).resize((30, 40), Image.BILINEAR), dtype=np.float32)
-        light, off = float(a[use].mean()), float(np.abs(a - good)[use].mean())
+        light, off = float(a[use].mean()), min(float(np.abs(a - good)[use].mean()) for good in goods)
         if light < 15 or off > 20:
             raise Fail(f"{what}: la miniatura non mostra la vista ampia (luce {light:.0f}, differenza {off:.0f})")
         return f"{what} luce {light:.0f}, differenza {off:.0f}"
