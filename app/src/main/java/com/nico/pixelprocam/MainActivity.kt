@@ -6797,7 +6797,11 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         }
         morePage.reports = isTrial
         morePage.onReport = { haptics.confirm(morePage); afterUnlock { shareCameraDiagnostics() } }
-        b.manualSlider.onSlide = { haptics.tick(b.manualSlider); applyManualTool(it) }
+        b.manualSlider.onSlide = {
+            // Lo zero della luce si sente più degli altri
+            if (manualTool == ManualTool.LIGHT && it == -evRange.lower) haptics.click(b.manualSlider) else haptics.grain(b.manualSlider)
+            applyManualTool(it)
+        }
         b.manualSlider.onDone = { matchVideoPath(); refreshScreen() }
 
         b.zoomBar.listener = object : ZoomBarView.Listener {
@@ -6853,7 +6857,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         val before = if (isSmoothZoomLoopRunning) smoothZoomTarget else desiredZoomRatio
         val next = zoom.coerceIn(getEffectiveMinDisplayZoom(), getEffectiveMaxDisplayZoom())
         setSmoothZoomTarget(next, isScrubbing = true)
-        if (binding.zoomBar.scale.crosses(before, next)) haptics.tick(view)
+        if (binding.zoomBar.scale.crosses(before, next)) haptics.notch(view)
     }
 
     private fun endZoomDrag() {
@@ -7292,7 +7296,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun chooseLook(next: Look) {
         if (next == currentLook) return
-        haptics.tick(binding.styleGroup)
+        haptics.notch(binding.styleGroup)
         gatherStyles()
         styleGlass.choose(next, animate = Motion.wanted)
         takeLook(next)
@@ -7410,9 +7414,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun applyManualTool(progress: Int) {
         when (manualTool) {
             ManualTool.LIGHT -> {
-                val zero = -evRange.lower
                 evCompensation = (evRange.lower + progress).coerceIn(evRange.lower, evRange.upper)
-                if (progress == zero) haptics.click(binding.manualSlider)
             }
             ManualTool.SHADOWS -> { styleShadowsOffset = (progress * 5 - 50).coerceIn(-50, 50); applyLiveStylePreview() }
             ManualTool.WHITE -> wbModeIndex = progress.coerceIn(0, wbModes.lastIndex)
@@ -7651,20 +7653,23 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun syncMorePage() {
         val page = binding.settingsSheet.page
-        fun flip(action: () -> Unit) { haptics.tick(page); action(); savePreferences(); syncMorePage(); refreshScreen() }
+        fun flip(on: Boolean, action: () -> Unit) { haptics.flip(page, on); action(); savePreferences(); syncMorePage(); refreshScreen() }
         val switches = listOf(
-            SettingSwitch("Griglia", "Linee per inquadrare dritto", Glyphs.grid, gridMode.showGrid) { flip { setGridModeSetting(GridMode.of(it, gridMode.showLevel)) } },
-            SettingSwitch("Livella", "Compare quando sei quasi dritto", Glyphs.level, gridMode.showLevel) { flip { setGridModeSetting(GridMode.of(gridMode.showGrid, it)) } },
-            SettingSwitch("Tasto Zoom+", "Lo zoom con un dito solo", Glyphs.plus, oneHandZoomEnabled) { flip { oneHandZoomEnabled = it } },
+            SettingSwitch("Griglia", "Linee per inquadrare dritto", Glyphs.grid, gridMode.showGrid) { flip(it) { setGridModeSetting(GridMode.of(it, gridMode.showLevel)) } },
+            SettingSwitch("Livella", "Compare quando sei quasi dritto", Glyphs.level, gridMode.showLevel) { flip(it) { setGridModeSetting(GridMode.of(gridMode.showGrid, it)) } },
+            SettingSwitch("Tasto Zoom+", "Lo zoom con un dito solo", Glyphs.plus, oneHandZoomEnabled) { flip(it) { oneHandZoomEnabled = it } },
             SettingSwitch("Ultra HDR", "Luci più vive sugli schermi HDR", Glyphs.hdr, ultraHdrEnabled) { on ->
-                flip { ultraHdrEnabled = on; if (!isVideoMode) bindCameraUseCases(animateTransition = true) }
+                flip(on) { ultraHdrEnabled = on; if (!isVideoMode) bindCameraUseCases(animateTransition = true) }
             },
-            SettingSwitch("Ombre aperte", "Schiarisce le zone scure della foto", Glyphs.shadows, pixelShadowBoostEnabled) { flip { pixelShadowBoostEnabled = it } },
+            SettingSwitch("Ombre aperte", "Schiarisce le zone scure della foto", Glyphs.shadows, pixelShadowBoostEnabled) { flip(it) { pixelShadowBoostEnabled = it } },
             SettingSwitch("Selfie come li vedi", "Foto e video salvati a specchio", Glyphs.mirror, mirrorSelfies) { on ->
-                flip { mirrorSelfies = on; if (isVideoMode && isFrontCamera && activeRecording == null) bindCameraUseCases(animateTransition = true) }
+                flip(on) { mirrorSelfies = on; if (isVideoMode && isFrontCamera && activeRecording == null) bindCameraUseCases(animateTransition = true) }
             },
-            SettingSwitch("Suono dello scatto", "Un clic a ogni foto", Glyphs.sound, shutterSound) { flip { shutterSound = it } },
-            SettingSwitch("Vibrazione", "Leggera, su zoom e scatto", Glyphs.buzz, haptics.enabled) { flip { haptics.enabled = it } }
+            SettingSwitch("Suono dello scatto", "Un clic a ogni foto", Glyphs.sound, shutterSound) { flip(it) { shutterSound = it } },
+            SettingSwitch("Vibrazione", "Leggera, su zoom e scatto", Glyphs.buzz, haptics.enabled) { on ->
+                // Accendendola si sente subito com'è
+                flip(on) { haptics.enabled = on; if (on) haptics.flip(page, true) }
+            }
         )
         val about = "GcamPro ${packageVersion()} • ${activePixelLensProfile.modelDisplayName}"
         page.show(switches, listOf("Scatto", "Zoom", "Volume"), volumeKeyAction.ordinal, about)
@@ -7876,7 +7881,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         if (at < 0f) at *= 0.3f
         if (at > last) at = last + (at - last) * 0.3f
         val near = at.roundToInt().coerceIn(0, last.toInt())
-        if (near != styleGlass.place.value.roundToInt().coerceIn(0, last.toInt())) haptics.tick(binding.previewView)
+        if (near != styleGlass.place.value.roundToInt().coerceIn(0, last.toInt())) haptics.notch(binding.previewView)
         styleGlass.place.value = at
         styleGlass.place.speed = 0f
         glassMotion.start()
