@@ -5,7 +5,14 @@ OUT="$3"; mkdir -p "$OUT"
 export PATH="$ANDROID_HOME/platform-tools:$PATH"
 adb install -r "$1" && adb install -r "$2" || exit 1
 adb logcat -c
-adb shell am instrument -w -r com.nico.gcampro.test/androidx.test.runner.AndroidJUnitRunner > "$OUT/strumento.txt"
+P=com.nico.pixelprocam
+T=com.nico.gcampro.test/androidx.test.runner.AndroidJUnitRunner
+M=$P.ZoomViewfinderTest#miniatureFollowsThePhoneWithoutTouchingTheCamera
+: > "$OUT/strumento.txt"
+for giro in 1 2; do adb shell am instrument -w -r -e class $M $T >> "$OUT/strumento.txt"; done
+adb shell am instrument -w -r -e class $P.FusionGlTest,$M $T >> "$OUT/strumento.txt"
+adb shell am instrument -w -r -e class $P.PortraitTest,$M $T >> "$OUT/strumento.txt"
+adb shell am instrument -w -r -e class $P.DirectCameraTest,$M $T >> "$OUT/strumento.txt"
 adb logcat -d -v time > "$OUT/log.txt"
 # Le immagini che le prove hanno lasciato da guardare
 adb pull /sdcard/Android/data/com.nico.gcampro/files/prove "$OUT/" > /dev/null 2>&1 || true
