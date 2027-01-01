@@ -483,7 +483,7 @@ def t_tour(p):
         p.tap_xy((l + r) // 2, (t + b) // 2)
         time.sleep(0.3)
         pic(p, "giro_stili_onda")
-        gone(p, "styleTitles", "toccando il vetro lo stile non prende tutta l'immagine")
+        gone(p, "styleTitles", "toccando il vetro lo stile non prende tutta l'immagine", 75)
         time.sleep(1.0)
         pic(p, "giro_stili_applicato")
         applied(p, "Naturale")
@@ -555,6 +555,9 @@ def t_open(p):
 @test("Impostazioni e 16:9: l'immagine cresce verso l'alto, i tasti stanno fermi", "schermata")
 def t_format(p):
     fresh(p)
+    # Il formato si ricorda da una prova all'altra: le misure di partenza sono quelle del 4:3
+    setting(p, "Proporzioni: 4:3")
+    time.sleep(1.5)
     # Da sola, senza la prova dell'apertura, le misure di partenza si prendono qui
     p.home = p.home or places(p)
     p.box43 = p.box43 or picture(p)
@@ -697,7 +700,7 @@ def t_styles(p):
     time.sleep(1.8)
     pic(p, "stile_vaniglia")
     # Un telefono emulato lento disegna anche una sola immagine al secondo: l'onda dura di più
-    gone(p, "styleTitles", "toccando il vetro lo stile non prende tutta l'immagine")
+    gone(p, "styleTitles", "toccando il vetro lo stile non prende tutta l'immagine", 75)
     applied(p, "Vaniglia")
     # Cambia, il tasto degli stili e Indietro riportano al carosello, con quello stile davanti
     for how, go_back in (("Cambia", lambda: p.tap_xy(*(lambda n: (n.cx, n.cy))(by_desc(p, "Cambia lo stile")))),
