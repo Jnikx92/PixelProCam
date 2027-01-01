@@ -253,3 +253,36 @@ class CameraChoicesTest {
         assertNull(CameraChoices.antiFlicker(intArrayOf(0), "it"))
     }
 }
+
+/** Ogni modalità ricorda le sue scelte, dietro e davanti. */
+class ModeChoicesTest {
+
+    private val torch = 3
+
+    @org.junit.Test
+    fun `ogni sezione ha le sue e si ritrovano riaprendo l'app`() {
+        val a = ModeChoices()
+        a[ModeChoices.section(false, false, "STANDARD")] = ModeChoices.Choice(flash = 1, timer = 0, wide = true)
+        a[ModeChoices.section(false, false, "PORTRAIT")] = ModeChoices.Choice(flash = 2, timer = 10, wide = false)
+        a[ModeChoices.section(true, false, "PORTRAIT")] = ModeChoices.Choice(flash = 0, timer = 3, wide = false)
+        a[ModeChoices.section(false, true, "STANDARD")] = ModeChoices.Choice(flash = torch, uhd = false, fps = 24, hdr = true, macro = 2)
+        val b = ModeChoices().also { it.restore(a.save(torch)) }
+        org.junit.Assert.assertEquals(ModeChoices.Choice(flash = 1, wide = true), b["dietro foto STANDARD"])
+        org.junit.Assert.assertEquals(10, b["dietro foto PORTRAIT"]?.timer)
+        org.junit.Assert.assertEquals(3, b["davanti foto PORTRAIT"]?.timer)
+        val video = b["dietro video STANDARD"]!!
+        org.junit.Assert.assertEquals("la torcia non si riaccende da sola", 0, video.flash)
+        org.junit.Assert.assertEquals("la macro torna automatica", 1, video.macro)
+        org.junit.Assert.assertEquals(ModeChoices.Choice(uhd = false, fps = 24, hdr = true), video)
+        org.junit.Assert.assertNull(b["davanti video NIGHT"])
+    }
+
+    @org.junit.Test
+    fun `un testo rovinato non fa danni`() {
+        val b = ModeChoices()
+        b.restore("x|dietro foto STANDARD;1;zz;0;1;60;0|;;;|davanti foto NIGHT;0;5;1;1;30;0|dietro video NIGHT;-4;0;0;1;30;0")
+        org.junit.Assert.assertNull(b["dietro foto STANDARD"])
+        org.junit.Assert.assertNull(b["dietro video NIGHT"])
+        org.junit.Assert.assertEquals(ModeChoices.Choice(timer = 5, wide = true, fps = 30), b["davanti foto NIGHT"])
+    }
+}

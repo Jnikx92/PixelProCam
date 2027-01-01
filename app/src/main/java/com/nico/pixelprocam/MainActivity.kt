@@ -340,8 +340,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var currentVideoSubMode: VideoSubMode = VideoSubMode.STANDARD
     private var gridMode: GridMode = GridMode.OFF
     private var flashMode: FlashMode = FlashMode.OFF
-    /** Quello scelto per le foto, mentre si è nei video. */
-    private var flashOfPhoto: FlashMode = FlashMode.OFF
+    /** Le scelte di ogni modalità, dietro e davanti, e quella in cui si è adesso: vedi [enterSection]. */
+    private val modeChoices = ModeChoices()
+    private var section = ""
     private var volumeKeyAction: VolumeKeyAction = VolumeKeyAction.SHUTTER
     private var isStylesPanelVisible: Boolean = false
     private var styleShadowsOffset: Int = 0
@@ -1043,8 +1044,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             FlashMode.OFF
         )
         // Evita di accendere la torcia involontariamente all'avvio dell'app
-        flashOfPhoto = if (savedFlash == FlashMode.TORCH) FlashMode.OFF else savedFlash
-        flashMode = flashOfPhoto
+        flashMode = if (savedFlash == FlashMode.TORCH) FlashMode.OFF else savedFlash
         timerSeconds = prefs.getInt("timer_seconds", 0).let {
             if (it in TIMERS) it else 0
         }
@@ -1102,6 +1102,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         burstFusionEnabled = true
         lensMemory = prefs.getString("lens_memory_photo", null).orEmpty()
         lensMemoryVideo = prefs.getString("lens_memory_video", null).orEmpty()
+        modeChoices.restore(prefs.getString("mode_choices", null).orEmpty())
+        enterSection()
     }
 
     private fun savePreferences() {
@@ -1120,8 +1122,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             .putBoolean("hevc_video_enabled", hevcVideoEnabled)
             .putInt("night_video_ev_steps", nightVideoEvBoostSteps)
             .putBoolean("night_video_adaptive_fps", nightVideoAdaptiveLightFps)
-            .putString("flash_mode", (if (isVideoMode) flashOfPhoto else flashMode).let { if (it == FlashMode.TORCH) FlashMode.OFF else it }.name)
+            .putString("flash_mode", (if (flashMode == FlashMode.TORCH) FlashMode.OFF else flashMode).name)
             .putInt("timer_seconds", timerSeconds)
+            .putString("mode_choices", modeChoices.apply { if (section.isNotEmpty()) this[section] = choicesNow() }.save(FlashMode.TORCH.ordinal))
             .putString("grid_mode", gridMode.name)
             .remove("photo_style")
             .remove("style_brightness")
@@ -1268,6 +1271,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         // A ogni apertura la Macro riparte da Auto; un salto in galleria e ritorno non è un'apertura
         if (leftAtMs > 0L && SystemClock.elapsedRealtime() - leftAtMs > REOPENED_MS) {
             macroChoice = MacroChoice.AUTO
+            modeChoices.resetMacro(MacroChoice.AUTO.ordinal)
             macroWatch.reset()
         }
     }
@@ -2604,6 +2608,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         simpleSession = simple
         pendingRebindRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingRebindRunnable = null
+        // Anche chi cambia modalità per altre strade (un'altra app che chiede un video) deve trovare le scelte giuste
+        if (enterSection()) syncStage()
         if (animateTransition && !alreadyCapturedTransition) {
             startCameraTransition()
             if (waitingForReveal) {
@@ -6691,8 +6697,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         closePanels()
         isVideoMode = false
         syncNightQuickMode()
-        if (flashMode != FlashMode.TORCH) flashMode = flashOfPhoto
         startCameraTransition()
+        enterSection()
         // Davanti Foto e Video hanno numeri diversi: si riparte da 1x, come aprendo la frontale
         desiredZoomRatio = if (isFrontCamera) FrontZoom.START else openingZoom(currentPhotoMode, desiredZoomRatio)
         syncStage()
@@ -6711,10 +6717,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         closePanels()
         isVideoMode = true
         syncNightQuickMode()
-        // Nei video il flash è la torcia: quello scelto per le foto si mette da parte e si ritrova tornando
-        flashOfPhoto = if (flashMode == FlashMode.TORCH) FlashMode.OFF else flashMode
-        if (flashMode != FlashMode.TORCH) flashMode = FlashMode.OFF
         startCameraTransition()
+        enterSection()
         if (isFrontCamera) desiredZoomRatio = FrontZoom.START
         else desiredZoomRatio = min(20f, chosenZoom())
         zoomOfMode = 0f
@@ -6756,6 +6760,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         lastSentRearHwZoom = -1f
         isFrontCamera = goingToFront
         syncNightQuickMode()
+        if (enterSection()) syncStage()
         if (isFrontCamera) {
             desiredZoomRatio = FrontZoom.START
             zoomOfMode = 0f
@@ -7523,7 +7528,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         // Impostazioni dedicate per ogni modalità GCam (rispettando il sensore se bloccato)
         val targetZoom = openingZoom(mode, zoomNow)
         nightSightQuickMode = if (mode == PhotoMode.NIGHT) NightSightQuickMode.ON else NightSightQuickMode.AUTO
-        val reopens = reopensCamera()
+        val frameBefore = photoAspectRatio
+        val reopens = reopensCamera() || modeChoices[sectionKey()]?.let { it.wide != (frameBefore == PhotoAspectRatio.RATIO_16_9) } == true
+        if (!reopens) enterSection()
         if (mode == PhotoMode.PORTRAIT) {
             lastPortraitFocusNormX = 0.5f
             lastPortraitFocusNormY = 0.46f
@@ -7533,6 +7540,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         if (reopens) {
             startCameraTransition()
+            if (enterSection()) syncStage()
             desiredZoomRatio = targetZoom
             scheduleCameraRebind()
         } else {
@@ -7552,6 +7560,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         haptics.click(view)
         currentVideoSubMode = subMode
         nightSightQuickMode = if (subMode == VideoSubMode.NIGHT) NightSightQuickMode.ON else NightSightQuickMode.AUTO
+        enterSection()
         setManualVisible(false)
         hideFocus()
         refreshNow()
@@ -9742,6 +9751,49 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         savePreferences()
         refreshScreen()
         applyCamera2ProControls()
+    }
+
+    private fun sectionKey() = ModeChoices.section(isFrontCamera, isVideoMode, if (isVideoMode) currentVideoSubMode.name else currentPhotoMode.name)
+
+    private fun choicesNow() = ModeChoices.Choice(
+        flashMode.ordinal, timerSeconds, photoAspectRatio == PhotoAspectRatio.RATIO_16_9, videoResolution == VideoResolution.UHD_4K,
+        wantedVideoFps, hevcVideoEnabled, macroChoice.ordinal
+    )
+
+    /**
+     * Si è passati in un'altra modalità o sull'altra fotocamera: le scelte di quella di prima si mettono da parte e si ritrovano le
+     * sue. La prima volta parte da valori sensati. Ritorna true se cambiano le proporzioni della foto, e quindi la cornice.
+     */
+    private fun enterSection(): Boolean {
+        val key = sectionKey()
+        if (key == section) return false
+        val before = choicesNow()
+        // Nei video le proporzioni sono sempre 16:9 e in foto non c'è una risoluzione del video: si lascia ciò che c'era
+        if (section.isNotEmpty()) modeChoices[section] = before
+        val first = section.isEmpty()
+        section = key
+        val night = isVideoMode && currentVideoSubMode == VideoSubMode.NIGHT
+        val c = modeChoices[key] ?: if (first) before else ModeChoices.Choice(
+            timer = 0, wide = before.wide, fps = if (night) nightVideoFps else if (isFrontCamera) 30 else 60, macro = MacroChoice.AUTO.ordinal
+        )
+        flashMode = FlashMode.entries.getOrElse(c.flash) { FlashMode.OFF }.let {
+            if (isVideoMode && it != FlashMode.TORCH) FlashMode.OFF else it
+        }
+        timerSeconds = c.timer.takeIf { it in TIMERS } ?: 0
+        macroChoice = MacroChoice.entries.getOrElse(c.macro) { MacroChoice.AUTO }
+        if (isVideoMode) {
+            videoResolution = if (c.uhd) VideoResolution.UHD_4K else VideoResolution.FHD_1080P
+            if (c.fps in VideoResolution.UHD_4K.supportedFps) { if (night) nightVideoFps = c.fps else videoFps = c.fps }
+            hevcVideoEnabled = c.hdr
+        }
+        val ratio = if (c.wide) PhotoAspectRatio.RATIO_16_9 else PhotoAspectRatio.RATIO_4_3
+        val changes = !isVideoMode && ratio != photoAspectRatio
+        if (!isVideoMode) {
+            photoAspectRatio = ratio
+            portraitPhotoAspectRatio = ratio
+        }
+        savePreferences()
+        return changes
     }
 
     private fun setPhotoAspectRatio(target: PhotoAspectRatio) {
