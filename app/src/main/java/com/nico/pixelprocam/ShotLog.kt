@@ -37,6 +37,17 @@ class ShotLog {
         fun ready() {
             readyMs = SystemClock.elapsedRealtime()
         }
+
+        /** Quanto è durata ogni parte della lavorazione, in fila: la prima si conta da quando la foto era salvata. */
+        internal val steps = StringBuilder()
+        private var stepMs = 0L
+
+        fun step(name: String) {
+            val now = SystemClock.elapsedRealtime()
+            val from = if (stepMs != 0L) stepMs else if (savedMs != 0L) savedMs else now
+            steps.append(' ').append(name).append(' ').append(now - from)
+            stepMs = now
+        }
     }
 
     private val shots = ArrayDeque<Shot>()
@@ -106,6 +117,7 @@ class ShotLog {
             append(" pronta ").append(delta(s, s.readyMs)).append(" ms")
             if (s.details.isNotEmpty()) append(" | ").append(s.details)
             if (s.fusion.isNotEmpty()) append(" | ").append(s.fusion)
+            if (s.steps.isNotEmpty()) append(" | tappe").append(s.steps).append(" ms")
         }
     }
 

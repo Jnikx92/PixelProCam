@@ -32,8 +32,9 @@ data class BurstPlan(
 )
 
 /**
- * Raccoglie in memoria gli scatti extra subito dopo la foto principale, uno alla volta, finché c'è tempo.
- * Non ne accoda mai più di uno: se il telefono è lento si ferma prima invece di bloccare l'otturatore.
+ * Raccoglie in memoria gli scatti extra subito dopo la foto principale, finché c'è tempo. Ne chiede due per volta: con uno solo la
+ * fotocamera restava ferma ad aspettare il file del precedente, e tra uno scatto e l'altro passava un decimo di secondo in cui la mano
+ * si muove. Non di più: se il telefono è lento ci si ferma prima, invece di bloccare l'otturatore.
  */
 class BurstCapture(
     private val capture: ImageCapture,
@@ -45,6 +46,8 @@ class BurstCapture(
     private val done = CountDownLatch(1)
     private var startedMs = 0L
     private var finished = false
+    private var asked = 0
+    private var coming = 0
     /** La Notturna si fa finire: interromperla a metà darebbe una foto molto peggiore. */
     val canInterrupt: Boolean = plan.toneBoost < 1f
     private var afterwards: (() -> Unit)? = null
@@ -56,13 +59,16 @@ class BurstCapture(
     }
 
     private fun next() {
-        if (finished) return
-        if (shots.size >= plan.extraFrames || SystemClock.elapsedRealtime() - startedMs > plan.budgetMs) {
-            finish()
-            return
-        }
+        while (!finished && coming < AHEAD && asked < plan.extraFrames && SystemClock.elapsedRealtime() - startedMs <= plan.budgetMs) ask()
+        if (coming == 0) finish()
+    }
+
+    private fun ask() {
+        asked++
+        coming++
         try {
-            capture.takePicture(mainExecutor, object : ImageCapture.OnImageCapturedCallback() {
+            // Ogni file pesa qualche MB: si copia fuori dal thread della schermata, che intanto disegna
+            capture.takePicture(copier, object : ImageCapture.OnImageCapturedCallback() {
                 override fun onCaptureSuccess(image: ImageProxy) {
                     val bytes = try {
                         val buffer = image.planes[0].buffer
@@ -75,21 +81,27 @@ class BurstCapture(
                     } finally {
                         image.close()
                     }
-                    if (finished) return
-                    if (bytes == null) {
-                        finish()
-                        return
-                    }
-                    synchronized(shots) { shots.add(bytes) }
-                    onProgress(shots.size)
-                    next()
+                    mainExecutor.execute { arrived(bytes) }
                 }
 
-                override fun onError(exception: ImageCaptureException) = finish()
+                override fun onError(exception: ImageCaptureException) = mainExecutor.execute { arrived(null) }
             })
         } catch (_: Exception) {
+            coming--
             finish()
         }
+    }
+
+    private fun arrived(bytes: ByteArray?) {
+        coming--
+        if (finished) return
+        if (bytes == null) {
+            finish()
+            return
+        }
+        synchronized(shots) { shots.add(bytes) }
+        onProgress(shots.size)
+        next()
     }
 
     private fun finish() {
@@ -114,6 +126,13 @@ class BurstCapture(
     fun await(): MutableList<ByteArray> {
         done.await(plan.budgetMs + 4_000L, TimeUnit.MILLISECONDS)
         return synchronized(shots) { ArrayList(shots).also { shots.clear() } }
+    }
+
+    private companion object {
+        const val AHEAD = 2
+        val copier: Executor by lazy {
+            Executors.newSingleThreadExecutor { task -> Thread(task, "gcampro-raffica").apply { isDaemon = true } }
+        }
     }
 }
 

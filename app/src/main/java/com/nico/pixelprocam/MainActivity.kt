@@ -8312,6 +8312,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     try {
                     val savedUri = outputFileResults.savedUri
                     val extraShots = burst?.await() ?: mutableListOf()
+                    if (burst != null) shot.step("raffica")
                     var portraitResult: PortraitBokehEngine.BokehResult? = null
                     if (savedUri != null) {
                         // Applica ritaglio super-zoom, sfocato Ritratto 3D, miglioramento notturno OIS, dettaglio adattivo tele, stile colore e/o Ombre+
@@ -8740,6 +8741,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             val otherJpegs = ArrayList(burstShots)
             if (sharpest != 0) otherJpegs[sharpest - 1] = originalJpeg
             burstShots.clear()
+            shot?.step("scelta")
             val exifTagsToKeep = arrayOf(
                 ExifInterface.TAG_MAKE,
                 ExifInterface.TAG_MODEL,
@@ -8818,6 +8820,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 rawBmp = BitmapFactory.decodeByteArray(sourceJpeg, 0, sourceJpeg.size, decodeOpts)
             }
             var decoded = rawBmp ?: return null
+            shot?.step("apertura")
 
             // Fusione degli scatti prima di ogni altra lavorazione, sui pixel così come li ha dati la fotocamera
             var fused = false
@@ -8844,6 +8847,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 }
             }
             otherJpegs.clear()
+            if (fused) shot?.step("fusione")
 
             var finalGainmap: Gainmap? = null
             var rotatedGainmapContents: Bitmap? = null
@@ -9034,6 +9038,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 } catch (_: Exception) {
                 }
             }
+            shot?.step("ritocchi")
             val jpegQuality = if (maxMediaQualityEnabled) 98 else 96
             val outWidth = working.width
             val outHeight = working.height
@@ -9064,6 +9069,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 out.write(withExif ?: encodedBytes)
                 out.flush()
             }
+            shot?.step("file")
 
             // Riserva per file senza blocco EXIF leggibile. Su Ultra HDR (MPF) NON chiamiamo ExifInterface
             // saveAttributes(), che sposterebbe gli offset della gain map rendendola illeggibile in Google Foto.
