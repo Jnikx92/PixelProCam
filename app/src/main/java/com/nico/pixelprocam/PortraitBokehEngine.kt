@@ -76,6 +76,8 @@ class PortraitBokehEngine(private val sight: Sight) {
 
     companion object {
         private const val VOGEL_TAPS = 48
+        /** Quanta parte dei dintorni del punto a fuoco dev'essere del soggetto perché sia certamente lui. */
+        private const val SURELY_IN = 0.60f
         private const val GOLDEN_ANGLE = 2.3999632297286533
         private const val TWO_PI = (2.0 * PI).toFloat()
         private const val LIN_LUT_SIZE = 16384
@@ -823,7 +825,8 @@ class PortraitBokehEngine(private val sight: Sight) {
             if (stats.focusHitScore < 0.28f) return false
         } else {
             if (max(stats.focusHitScore, stats.centerHitScore) < 0.24f) return false
-            if (stats.centroidDistFromFocus > 0.36f) return false
+            // In un primo piano il busto riempie l'immagine e il suo centro cade ben sotto il viso: se il punto a fuoco è dentro, è lui
+            if (stats.centroidDistFromFocus > 0.36f && stats.focusHitScore < SURELY_IN) return false
         }
         return true
     }
@@ -837,7 +840,8 @@ class PortraitBokehEngine(private val sight: Sight) {
         return if (hasExplicitTap) {
             stats.focusHitScore >= 0.22f
         } else {
-            max(stats.focusHitScore, stats.centerHitScore) >= 0.20f && stats.centroidDistFromFocus <= 0.42f
+            max(stats.focusHitScore, stats.centerHitScore) >= 0.20f &&
+                (stats.centroidDistFromFocus <= 0.42f || stats.focusHitScore >= SURELY_IN)
         }
     }
 

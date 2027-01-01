@@ -75,12 +75,14 @@ class PortraitTest {
         return p.indices.sumOf { abs(p[it] - q[it]).toDouble() }.toFloat() / p.size
     }
 
-    private fun check(name: String, zoom: Float, front: Boolean) {
+    /** [x], [y] = il punto a fuoco: senza toccare niente, l'app dà quello al centro. */
+    private fun check(name: String, zoom: Float, front: Boolean, x: Float = 0.5f, y: Float = 0.46f, tapped: Boolean = false) {
         val before = photo()
         val after = before.copy(Bitmap.Config.ARGB_8888, true)
         val started = SystemClock.elapsedRealtime()
         val result = PortraitBokehEngine(link).applyPortraitBokehInPlace(
-            after, PortraitBokehEngine.BlurLevel.AUTO, zoomRatio = zoom, focusNormX = 0.43f, focusNormY = 0.26f, isFrontCamera = front
+            after, PortraitBokehEngine.BlurLevel.AUTO, zoomRatio = zoom, focusNormX = x, focusNormY = y, hasExplicitTapFocus = tapped,
+            isFrontCamera = front
         )
         val ms = SystemClock.elapsedRealtime() - started
         val soft = detail(after, behind) / detail(before, behind)
@@ -103,4 +105,11 @@ class PortraitTest {
 
     @Test
     fun theFrontPortraitDoesTheSame() = check("davanti", 1f, front = true)
+
+    /** A fuoco il viso, in alto, di un busto che riempie l'immagine: il suo centro è lontano, ma è sempre lui. */
+    @Test
+    fun aCloseUpFocusedOnTheFaceIsStillAPerson() {
+        check("viso_toccato", 1f, front = false, x = 0.43f, y = 0.26f, tapped = true)
+        check("viso", 1f, front = true, x = 0.43f, y = 0.26f)
+    }
 }
