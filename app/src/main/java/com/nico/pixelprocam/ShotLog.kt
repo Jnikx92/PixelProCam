@@ -25,6 +25,8 @@ class ShotLog {
         internal val lagsMs = ArrayList<Float>()
 
         @Volatile var fusion: String = ""
+        /** Nel Ritratto: lo sfocato c'è, o perché non c'è. */
+        @Volatile var blur: String = ""
 
         fun sent() {
             sentMs = SystemClock.elapsedRealtime()
@@ -117,6 +119,7 @@ class ShotLog {
             append(" pronta ").append(delta(s, s.readyMs)).append(" ms")
             if (s.details.isNotEmpty()) append(" | ").append(s.details)
             if (s.fusion.isNotEmpty()) append(" | ").append(s.fusion)
+            if (s.blur.isNotEmpty()) append(" | ").append(s.blur)
             if (s.steps.isNotEmpty()) append(" | tappe").append(s.steps).append(" ms")
         }
     }

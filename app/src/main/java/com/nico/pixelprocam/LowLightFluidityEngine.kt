@@ -3,12 +3,13 @@ package com.nico.pixelprocam
 import android.util.Range
 import kotlin.math.abs
 import kotlin.math.ln
+import kotlin.math.min
 
 /**
  * Motore automatico di fluidità e calibrazione low-light (stile Apple) per Pixel 11 Pro XL
  * e dispositivi Android compatibili. Opera in background senza alcun toggle in UI:
  * - Stima EV100 reale dal sensore (ISO + Shutter + Apertura) con warmup AE (2 frame), filtro EMA e isteresi temporale.
- * - Mantiene sempre range FPS rigidi [30,30] o [60,60] evitando il crollo HAL a 12-20 fps al buio.
+ * - Mantiene sempre la velocità scelta, [30,30] o [60,60], evitando il crollo HAL a 12-20 fps al buio.
  * - Monitora la durata effettiva dei frame in Video (guardia anti-drop) scalando dolcemente a [30,30] se 60fps fatica.
  * - Calcola i parametri calibrati per lo shader GPU Apple Color & Chroma-Clean (posteriori + frontale).
  */
@@ -24,12 +25,8 @@ class LowLightFluidityEngine {
         val tier: LightTier,
         val lowLightBlend: Float,       // 0.0 (giorno) .. 1.0 (buio profondo)
         val recommendedFps: Int,
-        val evProtectionBias: Int,      // 0 o -1 step in bassa luce per neri puliti senza aloni
         val disablePreviewEdge: Boolean,
-        val shouldLockVideoAwb: Boolean,
-        val chromaDenoiseStrength: Float,
-        val blackPointAnchor: Float,
-        val highlightRolloff: Float
+        val chromaDenoiseStrength: Float
     )
 
     @Volatile private var smoothedEv100: Float? = null
@@ -202,54 +199,28 @@ class LowLightFluidityEngine {
 
     fun resolveTuning(
         slot: LensColorHarmonizer.LensSlot,
-        requestedFps: Int,
-        isPixelProProfile: Boolean
+        requestedFps: Int
     ): LowLightTuning {
         val tier = currentTier
         val blend = lowLightBlend
         val safeReqFps = requestedFps.coerceAtLeast(24)
 
-        // Le lenti posteriori si trattano tutte allo stesso modo: velocità, luce e curva diverse si vedevano a ogni passaggio
-        val front = slot == LensColorHarmonizer.LensSlot.FRONT
-        var maxFluidFps = when {
-            !front -> if (tier == LightTier.LOW_LIGHT) 30 else safeReqFps
-            else -> when (tier) {
-                LightTier.DAYLIGHT -> safeReqFps
-                LightTier.INDOOR -> if (isPixelProProfile && safeReqFps >= 60 && blend < 0.35f) 60 else 30
-                LightTier.LOW_LIGHT -> 30
-            }
-        }.coerceAtMost(safeReqFps)
+        // La velocità è quella scelta, anche quando fa buio: si scende a 30 solo se la fotocamera mostra di non tenere i 60
+        val maxFluidFps = if (videoForced30ByDropGuard) min(30, safeReqFps) else safeReqFps
 
-        if (videoForced30ByDropGuard && maxFluidFps > 30) {
-            maxFluidFps = 30
-        }
-
-        val evBias = when {
-            tier != LightTier.LOW_LIGHT -> 0
-            blend >= 0.72f -> -1
-            else -> 0
-        }
-
-        // La pulizia del colore può essere più forte sulle lenti meno luminose; neri e alte luci no, o il contrasto cambierebbe
+        // La pulizia del colore può essere più forte sulle lenti meno luminose
         val chromaStr = when (slot) {
             LensColorHarmonizer.LensSlot.MAIN -> 0.35f
             LensColorHarmonizer.LensSlot.ULTRAWIDE -> 0.50f
             LensColorHarmonizer.LensSlot.TELEPHOTO -> 0.55f
             LensColorHarmonizer.LensSlot.FRONT -> 0.45f
         }
-        val blackAnchor = if (front) 0.014f else 0.012f
-        val hlRolloff = if (front) 0.15f else 0.16f
-
         return LowLightTuning(
             tier = tier,
             lowLightBlend = blend,
             recommendedFps = maxFluidFps,
-            evProtectionBias = evBias,
             disablePreviewEdge = blend >= 0.45f,
-            shouldLockVideoAwb = tier == LightTier.LOW_LIGHT,
-            chromaDenoiseStrength = chromaStr,
-            blackPointAnchor = blackAnchor,
-            highlightRolloff = hlRolloff
+            chromaDenoiseStrength = chromaStr
         )
     }
 

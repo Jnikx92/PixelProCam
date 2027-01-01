@@ -1,6 +1,7 @@
 package com.nico.pixelprocam
 
 import android.graphics.Bitmap
+import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -51,7 +52,9 @@ class PortraitBokehEngine(private val sight: Sight) {
         val subjectType: SubjectType,
         val effectiveApertureLabel: String,
         val subjectCoverage: Float = 0f,
-        val usedDepthMap: Boolean = false
+        val usedDepthMap: Boolean = false,
+        /** Che cosa si è riconosciuto e perché lo sfocato c'è o non c'è, per la diagnostica. */
+        val story: String = ""
     )
 
     private data class ObjectMaskAnalysis(
@@ -220,7 +223,7 @@ class PortraitBokehEngine(private val sight: Sight) {
         val fullW = bitmap.width
         val fullH = bitmap.height
         if (fullW < 64 || fullH < 64 || !bitmap.isMutable) {
-            return BokehResult(false, SubjectType.NONE, blurLevel.apertureLabel)
+            return BokehResult(false, SubjectType.NONE, blurLevel.apertureLabel, story = "sfocato non messo: foto non modificabile")
         }
 
         val clampedFocusX = focusNormX.coerceIn(0.10f, 0.90f)
@@ -307,6 +310,12 @@ class PortraitBokehEngine(private val sight: Sight) {
             personStats.focusHitScore + 0.10f >= neuralObjStats.focusHitScore &&
             personStats.edgeOnlyFraction <= neuralObjStats.edgeOnlyFraction + 0.15f
         ))
+
+        fun seen(name: String, stats: MaskStats?, valid: Boolean) = if (stats == null) "$name no" else String.format(
+            Locale.US, "%s %.0f%% (fuoco %.2f, centro %.2f, bordi %.2f)%s", name, stats.coverage * 100f, stats.focusHitScore, stats.centerHitScore,
+            stats.edgeOnlyFraction, if (valid) "" else " scartato"
+        )
+        val sights = seen("persona", personStats, personValid) + (if (personClearlyDominant) "" else ", " + seen("soggetto", neuralObjStats, neuralObjValid))
 
         val rawSubjectMask: FloatArray
         if (choosePerson && personMask != null && personStats != null) {
@@ -401,7 +410,8 @@ class PortraitBokehEngine(private val sight: Sight) {
                         subjectType = SubjectType.NONE,
                         effectiveApertureLabel = "Auto",
                         subjectCoverage = 0f,
-                        usedDepthMap = false
+                        usedDepthMap = false,
+                        story = "sfocato non messo: $sights, niente di riconoscibile nel punto a fuoco"
                     )
                 }
                 rawSubjectMask = objAnalysis.mask
@@ -464,7 +474,8 @@ class PortraitBokehEngine(private val sight: Sight) {
                 subjectType = SubjectType.NONE,
                 effectiveApertureLabel = "Auto",
                 subjectCoverage = 0f,
-                usedDepthMap = false
+                usedDepthMap = false,
+                story = "sfocato non messo: $sights, avrebbe sfocato il punto a fuoco"
             )
         }
 
@@ -539,7 +550,15 @@ class PortraitBokehEngine(private val sight: Sight) {
             subjectType = subjectType,
             effectiveApertureLabel = effectiveApertureLabel,
             subjectCoverage = subjectCoverage,
-            usedDepthMap = true
+            usedDepthMap = true,
+            story = String.format(
+                Locale.US, "sfocato %s, %s, raggio %.1f%% | %s", effectiveApertureLabel, when (subjectType) {
+                    SubjectType.PERSON -> "persona"
+                    SubjectType.NEURAL_OBJECT -> "soggetto"
+                    SubjectType.OPTICAL_DEPTH -> "profondità ottica"
+                    else -> "oggetto al centro"
+                }, effectiveRadiusFrac * 100f, sights
+            )
         )
     }
 

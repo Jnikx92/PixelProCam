@@ -16,7 +16,8 @@ import kotlin.math.exp
  * - Denoising edge-aware SOLO sulla crominanza YCbCr in bassa luce (luminanza intatta -> zero impastamento).
  * - Matrice cromatica unificata (LensColorHarmonizer 4 sensori + eventuale regolazione Ombre).
  * - Stile scelto ([Look]) solo nel filmato: nel mirino lo mette il vetro ([StyleGlass]), con la stessa tabella.
- * - Curva tonale filmica stile Apple (ancoraggio neri puliti + roll-off morbido alte luci + desaturazione ombre estreme).
+ * - Un filo di contrasto in piena luce, niente al buio: togliere luce alle ombre le faceva diventare nero pieno.
+ * - Di notte le ombre si aprono ([updateParameters], shadowLift), lasciando i bianchi dove sono.
  * - Timestamp hardware via EGLExt.eglPresentationTimeANDROID per cadenza frame perfetta sul MediaCodec.
  * - Zoom fluido e cambi di lente nascosti, nel mirino e nel filmato ([ZoomViewfinder]).
  */
@@ -39,9 +40,8 @@ class AppleGradeSurfaceProcessor private constructor(private val painter: VideoG
         colorMatrix: ColorMatrix?,
         lowLightBlend: Float,
         chromaStrength: Float,
-        blackPointAnchor: Float,
-        hlRolloff: Float
-    ) = painter.updateParameters(colorMatrix, lowLightBlend, chromaStrength, blackPointAnchor, hlRolloff)
+        shadowLift: Float
+    ) = painter.updateParameters(colorMatrix, lowLightBlend, chromaStrength, shadowLift)
 
     fun setLook(look: Look) = painter.setLook(look)
 }
@@ -63,8 +63,7 @@ class VideoGradePainter : ZoomPainter {
 
         private const val GRADE_UNIFORMS = """
             uniform mat4 uColorMatrix;
-            uniform float uBlackAnchor;
-            uniform float uHighlightRolloff;
+            uniform float uShadowLift;
             uniform float uLowLightFactor;
             uniform sampler2D uLook;
             uniform vec3 uLookMix;
@@ -88,19 +87,21 @@ class VideoGradePainter : ZoomPainter {
                 return vec3(r, g, b);
             }
 
-            vec3 appleFilmicCurve(vec3 c, float blackAnchor, float rolloff) {
-                vec3 anchored = max(c - vec3(blackAnchor), vec3(0.0)) / max(1.0 - blackAnchor, 0.001);
-                vec3 rolled = anchored / (1.0 + rolloff * max(anchored - 0.65, 0.0));
-                vec3 sCurve = mix(rolled, rolled * rolled * (3.0 - 2.0 * rolled), 0.10);
-                return clamp(sCurve, 0.0, 1.0);
+            // Più luce alle ombre: il rapporto tra i colori resta quello, e dalla metà in su non cambia niente
+            vec3 opened(vec3 c, float lift) {
+                float y = dot(c, vec3(0.2126, 0.7152, 0.0722));
+                float up = mix(1.0 - pow(1.0 - min(y, 1.0), 1.0 + lift), y, smoothstep(0.12, 0.60, y));
+                return c * ((up + 0.004) / (y + 0.004));
             }
 
             vec3 grade(vec3 rgb) {
                 // Applica calibrazione multi-lente (LensColorHarmonizer) + eventuale stile attivo
                 rgb = clamp((uColorMatrix * vec4(rgb, 1.0)).rgb, 0.0, 1.0);
 
-                // Curva tonale filmica + desaturazione morbida delle ombre estreme in bassa luce
-                rgb = appleFilmicCurve(rgb, uBlackAnchor * uLowLightFactor, uHighlightRolloff);
+                // Un filo di contrasto in piena luce; al buio si toglierebbe alle ombre la poca luce che hanno
+                rgb = mix(rgb, rgb * rgb * (3.0 - 2.0 * rgb), 0.10 * (1.0 - uLowLightFactor));
+                if (uShadowLift > 0.002) rgb = opened(rgb, uShadowLift * uLowLightFactor);
+                // Nelle ombre più scure il colore è quasi solo disturbo
                 float finalLuma = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
                 float shadowDesat = 1.0 - (0.16 * uLowLightFactor * (1.0 - smoothstep(0.0, 0.16, finalLuma)));
                 rgb = mix(vec3(finalLuma), rgb, shadowDesat);
@@ -196,8 +197,7 @@ class VideoGradePainter : ZoomPainter {
 
     private class Grade(program: Int) {
         val colorMatrix = GLES20.glGetUniformLocation(program, "uColorMatrix")
-        val blackAnchor = GLES20.glGetUniformLocation(program, "uBlackAnchor")
-        val highlightRolloff = GLES20.glGetUniformLocation(program, "uHighlightRolloff")
+        val shadowLift = GLES20.glGetUniformLocation(program, "uShadowLift")
         val lowLightFactor = GLES20.glGetUniformLocation(program, "uLowLightFactor")
         val look = GLES20.glGetUniformLocation(program, "uLook")
         val lookMix = GLES20.glGetUniformLocation(program, "uLookMix")
@@ -223,20 +223,17 @@ class VideoGradePainter : ZoomPainter {
     @Volatile private var colorMatrixGl: FloatArray = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
     @Volatile private var lowLightFactor: Float = 0f
     @Volatile private var chromaDenoise: Float = 0.35f
-    @Volatile private var blackAnchor: Float = 0.012f
-    @Volatile private var highlightRolloff: Float = 0.16f
+    @Volatile private var shadowLift: Float = 0f
 
     fun updateParameters(
         colorMatrix: ColorMatrix?,
         lowLightBlend: Float,
         chromaStrength: Float,
-        blackPointAnchor: Float,
-        hlRolloff: Float
+        shadowLift: Float
     ) {
         lowLightFactor = lowLightBlend.coerceIn(0f, 1f)
         chromaDenoise = chromaStrength.coerceIn(0f, 0.75f)
-        blackAnchor = blackPointAnchor.coerceIn(0f, 0.04f)
-        highlightRolloff = hlRolloff.coerceIn(0f, 0.35f)
+        this.shadowLift = shadowLift.coerceIn(0f, 1f)
 
         val glMat = FloatArray(16)
         if (colorMatrix == null) {
@@ -288,7 +285,7 @@ class VideoGradePainter : ZoomPainter {
 
     // Valori in uso: seguono quelli richiesti in circa un decimo di secondo. Al cambio di lente la correzione dei colori
     // cambia di colpo, e nel filmato si vedrebbe uno scalino
-    private val shown = FloatArray(19)
+    private val shown = FloatArray(18)
     private var shownNs = 0L
 
     private fun tableTexture(): Int {
@@ -355,13 +352,11 @@ class VideoGradePainter : ZoomPainter {
         shownNs = now
         val wanted = colorMatrixGl
         for (i in 0..15) shown[i] += (wanted[i] - shown[i]) * k
-        shown[16] += (blackAnchor - shown[16]) * k
-        shown[17] += (highlightRolloff - shown[17]) * k
-        shown[18] += (lowLightFactor - shown[18]) * k
+        shown[16] += (shadowLift - shown[16]) * k
+        shown[17] += (lowLightFactor - shown[17]) * k
         GLES20.glUniformMatrix4fv(g.colorMatrix, 1, false, shown, 0)
-        GLES20.glUniform1f(g.blackAnchor, shown[16])
-        GLES20.glUniform1f(g.highlightRolloff, shown[17])
-        GLES20.glUniform1f(g.lowLightFactor, shown[18])
+        GLES20.glUniform1f(g.shadowLift, shown[16])
+        GLES20.glUniform1f(g.lowLightFactor, shown[17])
     }
 
     override fun paintCamera(camera: Int, width: Int, height: Int, matrix: FloatArray, gain: FloatArray, recording: Boolean) {

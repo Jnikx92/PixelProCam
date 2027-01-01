@@ -7,6 +7,8 @@ adb install -r "$1" && adb install -r "$2" || exit 1
 adb logcat -c
 adb shell am instrument -w -r com.nico.gcampro.test/androidx.test.runner.AndroidJUnitRunner > "$OUT/strumento.txt"
 adb logcat -d -v time > "$OUT/log.txt"
+# Le immagini che le prove hanno lasciato da guardare
+adb pull /sdcard/Android/data/com.nico.gcampro/files/prove "$OUT/" > /dev/null 2>&1 || true
 python3 - "$OUT" <<'PY'
 import os, re, sys
 out = sys.argv[1]

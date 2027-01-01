@@ -179,6 +179,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         const val HANDLE_CALLS = 24
         /** Mezza larghezza del vetro di uno stile rispetto all'immagine. */
         const val STYLE_PANE = 176f / 396f
+        /** Video Notturno: quanta luce in più alle ombre quando è buio del tutto. Zero sopra la metà della scala. */
+        const val NIGHT_SHADOW_LIFT = 0.55f
     }
 
     private lateinit var binding: ActivityMainBinding
@@ -2798,8 +2800,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         lowLightFluidityEngine.resetVideoDropGuard()
         val lowLightBindTuning = lowLightFluidityEngine.resolveTuning(
             slot = getCurrentActiveLensColorSlot(),
-            requestedFps = effectiveVideoFps,
-            isPixelProProfile = isPixelProLowLightDevice()
+            requestedFps = effectiveVideoFps
         )
         val targetFpsRange: Range<Int>? = when {
             simpleSession -> null
@@ -2900,7 +2901,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         .build()
                     return VideoCapture.Builder(recorder)
                         .setVideoStabilizationEnabled(stabilizeVideo)
-                        .setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
+                        .setMirrorMode(filmMirror())
                         .setTargetRotation(currentTargetRotation)
                         .setDynamicRange(range)
                         .also { b -> targetFpsRange?.let { b.setTargetFrameRate(it) } }
@@ -2955,7 +2956,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         .setQualitySelector(qualitySelector)
                         .build()
                     val fallbackVideoCapture = VideoCapture.Builder(fallbackRecorder)
-                        .setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
+                        .setMirrorMode(filmMirror())
                         .setTargetRotation(currentTargetRotation)
                         .setDynamicRange(DynamicRange.SDR)
                         .build()
@@ -2976,7 +2977,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 }
                 val quickVideoCap = VideoCapture.Builder(quickRecBuilder.build())
                     .setVideoStabilizationEnabled(stabilizeVideo)
-                    .setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
+                    .setMirrorMode(filmMirror())
                     .setTargetRotation(currentTargetRotation)
                     .setDynamicRange(DynamicRange.SDR)
                     .also { b -> targetFpsRange?.let { b.setTargetFrameRate(it) } }
@@ -3000,7 +3001,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     val fbQuickVideoCap = VideoCapture.Builder(
                         Recorder.Builder().setQualitySelector(quickQuality).build()
                     )
-                        .setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
+                        .setMirrorMode(filmMirror())
                         .setTargetRotation(currentTargetRotation)
                         .setDynamicRange(DynamicRange.SDR)
                         .build()
@@ -4814,22 +4815,15 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun buildDualStreamControlState(): DualStreamZoomController.ControlState {
         val lowLightTuning = lowLightFluidityEngine.resolveTuning(
             slot = getCurrentActiveLensColorSlot(),
-            requestedFps = if (isVideoMode) wantedVideoFps else 60,
-            isPixelProProfile = isPixelProLowLightDevice()
+            requestedFps = if (isVideoMode) wantedVideoFps else 60
         )
-        val effEv = if (manualIso == null && manualShutterNs == null && evCompensation == 0) {
-            lowLightTuning.evProtectionBias.coerceIn(evRange.lower, evRange.upper)
-        } else {
-            evCompensation.coerceIn(evRange.lower, evRange.upper)
-        }
+        val effEv = evCompensation.coerceIn(evRange.lower, evRange.upper)
         val fpsRange = if (isVideoMode) {
             activeVideoLockedFpsRange ?: videoFpsRange(lowLightTuning.recommendedFps)
         } else {
             activePhotoPreviewFpsRange ?: videoFpsRange(30)
         }
-        val autoLowLightAwbLock = isVideoMode && isDualStreamVideoRecording && lowLightTuning.shouldLockVideoAwb
-        val lockAwbNow = (lensColorHarmonyMode == LensColorHarmonyMode.LOCK_VIDEO_WB && isDualStreamVideoRecording) ||
-            autoLowLightAwbLock
+        val lockAwbNow = lensColorHarmonyMode == LensColorHarmonyMode.LOCK_VIDEO_WB && isDualStreamVideoRecording
         return DualStreamZoomController.ControlState(
             hwZoom = desiredZoomRatio.coerceIn(minZoomRatio, maxHardwareZoomRatio),
             evCompensation = effEv,
@@ -5471,19 +5465,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val isManualExposure = manualExposureNow() != null
         val isNightVideoMode = isVideoMode && currentVideoSubMode == VideoSubMode.NIGHT
         val isVideoLikeSession = isVideoMode || isQuickVideoRebindSession
-        val lowLightTuning = lowLightFluidityEngine.resolveTuning(
-            slot = getCurrentActiveLensColorSlot(),
-            requestedFps = if (isVideoMode) wantedVideoFps else 60,
-            isPixelProProfile = isPixelProLowLightDevice()
-        )
         if (!isManualExposure && boundCamera.cameraInfo.exposureState.isExposureCompensationSupported) {
             val modeEvBoost = when {
                 // Di notte un po' di luce in più, e sopra quella scelta a mano
                 isNightVideoMode -> nightVideoEvBoostSteps + evCompensation
                 !isVideoMode && currentPhotoMode == PhotoMode.NIGHT && activeExtensionMode == ExtensionMode.NONE -> 4 + evCompensation
-                // Micro-protezione ombre -1 EV SOLO in Video / Video Rapido (mai sulle Foto, per non chiudere le ombre!)
-                evCompensation == 0 && (isVideoMode || isQuickVideoRebindSession) ->
-                    lowLightTuning.evProtectionBias
                 else -> evCompensation
             }
             boundCamera.cameraControl.setExposureCompensationIndex(
@@ -5780,10 +5766,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             if ((lightTierChanged || videoDropGuardTriggered) &&
                 manualIso == null && manualShutterNs == null && activeRecording == null
             ) {
-                val pixelPro = isPixelProLowLightDevice()
                 if (isVideoMode && currentVideoSubMode != VideoSubMode.NIGHT) {
                     val effectiveMaxFps = realVideoFps()
-                    val tuning = lowLightFluidityEngine.resolveTuning(activeSlotForLight, effectiveMaxFps, pixelPro)
+                    val tuning = lowLightFluidityEngine.resolveTuning(activeSlotForLight, effectiveMaxFps)
                     val nextRange = videoFpsRange(tuning.recommendedFps)
                     if (nextRange != null && activeVideoLockedFpsRange != nextRange) {
                         activeVideoLockedFpsRange = nextRange
@@ -7208,7 +7193,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 flip { ultraHdrEnabled = on; if (!isVideoMode) bindCameraUseCases(animateTransition = true) }
             },
             SettingSwitch("Ombre aperte", "Schiarisce le zone scure della foto", Glyphs.shadows, pixelShadowBoostEnabled) { flip { pixelShadowBoostEnabled = it } },
-            SettingSwitch("Selfie come li vedi", "Salvati a specchio", Glyphs.mirror, mirrorSelfies) { flip { mirrorSelfies = it } },
+            SettingSwitch("Selfie come li vedi", "Foto e video salvati a specchio", Glyphs.mirror, mirrorSelfies) { on ->
+                flip { mirrorSelfies = on; if (isVideoMode && isFrontCamera && activeRecording == null) bindCameraUseCases(animateTransition = true) }
+            },
             SettingSwitch("Suono dello scatto", "Un clic a ogni foto", Glyphs.sound, shutterSound) { flip { shutterSound = it } },
             SettingSwitch("Vibrazione", "Leggera, su zoom e scatto", Glyphs.buzz, haptics.enabled) { flip { haptics.enabled = it } }
         )
@@ -9048,6 +9035,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     hasExplicitTapFocus = portraitHasExplicitTapFocus,
                     isFrontCamera = isFrontShot
                 )
+                shot?.blur = portraitResult?.story.orEmpty()
+                shot?.step("sfocato")
                 // Se in Ritratto Auto non c'era nessun soggetto e non ci sono altri effetti/ritagli da scrivere,
                 // lascia intatto il JPEG ISP/Ultra HDR originale senza ricompressione!
                 if (portraitResult?.applied == false && scaleFactor <= 1.03f && !applyShadowBoost && styleMatrix == null && look == Look.ORIGINAL && !fused) {
@@ -9514,14 +9503,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 is VideoRecordEvent.Start -> {
                     filmLight?.start(
                         "${SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())} ${currentVideoSubMode.label}" +
-                            if (isFrontCamera) " davanti" else "",
+                            (if (isFrontCamera) " davanti" else "") + if (quickLight) " (luce svelta)" else "",
                         SystemClock.elapsedRealtime()
                     )
-                    if (lensColorHarmonyMode == LensColorHarmonyMode.LOCK_VIDEO_WB ||
-                        lowLightFluidityEngine.getCurrentTier() == LowLightFluidityEngine.LightTier.LOW_LIGHT
-                    ) {
-                        applyCamera2ProControls()
-                    }
+                    if (lensColorHarmonyMode == LensColorHarmonyMode.LOCK_VIDEO_WB) applyCamera2ProControls()
                     showRecordedTime(0L)
                     if (isQuickVideo) {
                         hideCrispHandoffSnapshot()
@@ -9538,6 +9523,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     if (activeRecording === recording) {
                         activeRecording = null
                         filmLight?.stop()
+                        // Nelle versioni di prova un filmato sì e uno no: la diagnostica dice quale dei due insegue meglio la luce
+                        if (isTrial && isVideoMode) {
+                            quickLight = !quickLight
+                            applyCamera2ProControls()
+                        }
                     }
                     val wasQuickRebind = isQuickVideo && isQuickVideoRebindSession
                     if (isQuickVideo) {
@@ -9951,18 +9941,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         )
     }
 
-    private fun isPixelProLowLightDevice(): Boolean = when (activePixelLensProfile.family) {
-        Pixel11DeviceFamily.PIXEL_11_PRO_XL,
-        Pixel11DeviceFamily.PIXEL_11_PRO,
-        Pixel11DeviceFamily.PIXEL_11,
-        Pixel11DeviceFamily.PIXEL_10_PRO_XL,
-        Pixel11DeviceFamily.PIXEL_10_PRO,
-        Pixel11DeviceFamily.PIXEL_9_PRO_XL,
-        Pixel11DeviceFamily.PIXEL_9_PRO,
-        Pixel11DeviceFamily.PIXEL_8_PRO -> true
-        else -> false
-    }
-
     /** I programmi grafici dei video si preparano una volta sola: rifarli a ogni passaggio Foto/Video allungava l'attesa. */
     private fun videoGraphics(): AppleGradeSurfaceProcessor = videoProcessor ?: AppleGradeSurfaceProcessor().also {
         it.viewfinder.log = viewfinderLog
@@ -9985,16 +9963,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val slot = getCurrentActiveLensColorSlot()
         val tuning = lowLightFluidityEngine.resolveTuning(
             slot = slot,
-            requestedFps = if (isVideoMode) wantedVideoFps else 60,
-            isPixelProProfile = isPixelProLowLightDevice()
+            requestedFps = if (isVideoMode) wantedVideoFps else 60
         )
         val matrix = if (shouldApplyColorPipeline()) buildEffectiveColorMatrix() else null
         processor.updateParameters(
             colorMatrix = matrix,
             lowLightBlend = tuning.lowLightBlend,
             chromaStrength = tuning.chromaDenoiseStrength,
-            blackPointAnchor = tuning.blackPointAnchor,
-            hlRolloff = tuning.highlightRolloff
+            shadowLift = if (isVideoMode && currentVideoSubMode == VideoSubMode.NIGHT) NIGHT_SHADOW_LIFT else 0f
         )
     }
 
@@ -10052,6 +10028,15 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
         return cm
     }
+
+    /**
+     * Passando dalla luce al buio la nostra esposizione ci mette qualche secondo, quella della Fotocamera Pixel meno di uno. Nei filmati il
+     * telefono la muove piano apposta; qui gli si dice che è un mirino, dove corre di più. Da misurare prima di tenerlo.
+     */
+    private var quickLight = false
+
+    /** Nei filmati come nelle foto: a specchio solo se lo si è scelto, o le scritte si leggerebbero al contrario. */
+    private fun filmMirror(): Int = if (mirrorSelfies) MirrorMode.MIRROR_MODE_ON_FRONT_ONLY else MirrorMode.MIRROR_MODE_OFF
 
     /** Bit al secondo del filmato. A 10 bit si usa H.265, che a parità di qualità ne chiede meno. */
     private fun getTargetVideoBitrateBps(tenBit: Boolean = false): Int {
@@ -10143,6 +10128,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         if (recording) {
             // La stessa con cui è nata la sessione: cambiarla al volo fermerebbe l'immagine
             steadyMode?.let { builder.setCaptureRequestOption(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, it) }
+            if (quickLight) builder.setCaptureRequestOption(CaptureRequest.CONTROL_CAPTURE_INTENT, CameraMetadata.CONTROL_CAPTURE_INTENT_PREVIEW)
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && supportsPreviewStabilization && !simpleSession) {
             // Oltre 15x l'immagine la tiene ferma la mano; quella della fotocamera serve solo dove il mirino fluido non c'è
             val steadyZoom = isZoomStabilizationActive && zoomFollower == null
@@ -10174,12 +10160,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val isManualExposureNow = manualExposureNow() != null
         val lowLightTuning = lowLightFluidityEngine.resolveTuning(
             slot = getCurrentActiveLensColorSlot(),
-            requestedFps = if (isVideoMode) wantedVideoFps else 60,
-            isPixelProProfile = isPixelProLowLightDevice()
+            requestedFps = if (isVideoMode) wantedVideoFps else 60
         )
         val photoFps = activePhotoPreviewFpsRange
         val videoFpsLocked = activeVideoLockedFpsRange
-        if ((isVideoMode || isQuickVideoRebindSession) && !isNightVideo && !isManualExposureNow && videoFpsLocked != null) {
+        if ((isVideoMode || isQuickVideoRebindSession) && !isManualExposureNow && videoFpsLocked != null) {
             builder.setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, videoFpsLocked)
         } else if (!isVideoMode && !isQuickVideoRebindSession && activeExtensionMode == ExtensionMode.NONE &&
             !isNightPhotoOrVideo && currentPhotoMode != PhotoMode.LONG_EXPOSURE &&
@@ -10297,12 +10282,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             }
         }
 
-        // Ponte AWB hardware nei cambi lente + Blocco WB automatico in registrazione video low-light
+        // Il bianco si ferma solo un attimo nei cambi di lente. Bloccarlo per tutto un filmato cominciato al buio, come si faceva,
+        // lasciava i colori del buio anche dopo aver acceso la luce: il viso diventava azzurro
         if (supportsAwbLock && wbModeIndex == 0) {
-            val autoLowLightVideoAwbLock = (isVideoMode || isQuickVideoRecording) && activeRecording != null && lowLightTuning.shouldLockVideoAwb
             val lockAwbNow = (lensColorHarmonyMode != LensColorHarmonyMode.OFF && isTransientAwbLockActive) ||
-                (lensColorHarmonyMode == LensColorHarmonyMode.LOCK_VIDEO_WB && activeRecording != null) ||
-                autoLowLightVideoAwbLock
+                (lensColorHarmonyMode == LensColorHarmonyMode.LOCK_VIDEO_WB && activeRecording != null)
             builder.setCaptureRequestOption(CaptureRequest.CONTROL_AWB_LOCK, lockAwbNow)
         }
     }

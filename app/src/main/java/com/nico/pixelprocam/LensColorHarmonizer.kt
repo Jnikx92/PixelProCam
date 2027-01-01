@@ -7,7 +7,7 @@ import kotlin.math.max
 
 /**
  * Motore di uniformazione cromatica multi-lente (Foto + Video + Anteprima live):
- * - Sui Pixel le lenti posteriori hanno tutte la stessa resa, di giorno e al buio: le differenze vere le misura il mirino.
+ * - Sui Pixel le lenti hanno tutte la stessa resa, di giorno e al buio: le differenze vere le misura il mirino.
  * - Sugli altri telefoni allinea ultra-grandangolare, teleobiettivo e frontale al sensore principale con valori fissi, e legge
  *   i guadagni del bianco (RggbChannelVector) per attenuare gli sbalzi di tinta al cambio fisico di obiettivo.
  */
@@ -41,38 +41,17 @@ class LensColorHarmonizer {
     @Volatile private var lowLightBlend: Float = 0f
 
     /**
-     * Sui Pixel le lenti posteriori partono tutte uguali. I valori fissi di prima (il teleobiettivo più caldo, più saturo e più
+     * Sui Pixel le lenti partono tutte uguali. I valori fissi di prima (il teleobiettivo più caldo, più saturo e più
      * contrastato) non li aveva misurati nessuno, e la differenza la creavano loro. Quella vera la misura il mirino a ogni
      * passaggio, sulla stessa scena, e la corregge da sé: vedi [LensMemory.evenOut].
      */
     private val neutral = LensCalibration(rScale = 1f, gScale = 1f, bScale = 1f, saturation = 1f, contrast = 1f, lift = 0f)
 
-    private val pixelProfiles = mapOf(
-        LensSlot.MAIN to neutral,
-        LensSlot.ULTRAWIDE to neutral,
-        LensSlot.TELEPHOTO to neutral,
-        // Frontale: tono caldo-neutro coerente con la 1x posteriore
-        LensSlot.FRONT to LensCalibration(
-            rScale = 1.006f, gScale = 0.998f, bScale = 0.994f,
-            saturation = 1.014f, contrast = 1.024f, lift = -0.8f
-        )
-    )
-
-    // Al buio neri puliti e un filo di colore in più, uguali per le tre lenti posteriori (interpolati via lowLightBlend)
-    private val dark = LensCalibration(
-        rScale = 1.015f, gScale = 1.000f, bScale = 0.985f,
-        saturation = 1.018f, contrast = 1.036f, lift = -2.2f
-    )
-
-    private val pixelLowLightProfiles = mapOf(
-        LensSlot.MAIN to dark,
-        LensSlot.ULTRAWIDE to dark,
-        LensSlot.TELEPHOTO to dark,
-        LensSlot.FRONT to LensCalibration(
-            rScale = 1.024f, gScale = 0.992f, bScale = 0.976f,
-            saturation = 1.016f, contrast = 1.036f, lift = -2.0f
-        )
-    )
+    /**
+     * Anche la frontale, e anche al buio. Nel buio i vecchi valori toglievano una decina di livelli alle ombre (contrasto, neri "puliti"):
+     * tutto ciò che stava lì sotto diventava nero pieno, e al confronto la Fotocamera Pixel faceva ancora vedere il viso.
+     */
+    private val pixelProfiles = LensSlot.entries.associateWith { neutral }
 
     // Calibrazione dedicata Google Pixel 8a (akita): Master Sony IMX787 64 MP (1x) + Sony IMX712 13 MP (UW 0.5x & Front)
     // Neutralizza la leggera dominante fredda e il micro-contrasto più morbido dell'IMX712 rispetto all'IMX787.
@@ -307,10 +286,9 @@ class LensColorHarmonizer {
     }
 
     fun isNonIdentity(slot: LensSlot, includeLowLight: Boolean = true): Boolean {
-        if (slot != LensSlot.MAIN && (activePreset != CalibrationPreset.PIXEL_PERISCOPE || slot == LensSlot.FRONT)) return true
+        if (slot != LensSlot.MAIN && activePreset != CalibrationPreset.PIXEL_PERISCOPE) return true
         if (includeLowLight) {
-            val hasLowLightMap = activePreset == CalibrationPreset.PIXEL_PERISCOPE ||
-                activePreset == CalibrationPreset.PIXEL_8A ||
+            val hasLowLightMap = activePreset == CalibrationPreset.PIXEL_8A ||
                 activePreset == CalibrationPreset.XIAOMI_13T_PRO
             if (hasLowLightMap && lowLightBlend >= 0.08f) return true
         }
@@ -331,7 +309,6 @@ class LensColorHarmonizer {
         val blend = if (includeLowLight) lowLightBlend else 0f
         val darkMap = if (includeLowLight) {
             when (activePreset) {
-                CalibrationPreset.PIXEL_PERISCOPE -> pixelLowLightProfiles
                 CalibrationPreset.PIXEL_8A -> pixel8aLowLightProfiles
                 CalibrationPreset.XIAOMI_13T_PRO -> xiaomi13TProLowLightProfiles
                 else -> null
