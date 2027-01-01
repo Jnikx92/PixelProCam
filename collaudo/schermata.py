@@ -558,7 +558,10 @@ def t_open(p):
     time.sleep(7.5)
     if p.find("quickShareDock"):
         raise Fail("i social non se ne vanno da soli")
+    # Cancellando i dati dell'app Android le toglie le foto fatte fin lì, e sul telefono emulato lo fa anche dieci secondi dopo
+    p.shoot()
     fresh(p)
+    time.sleep(3)
     g = p.wait_id("btnGallery")
     img = np.asarray(p.screen().crop((g.l + 12, g.t + 12, g.r - 12, g.b - 12)).convert("L"), dtype=np.float32)
     if img.std() < 4 and img.mean() < 70:

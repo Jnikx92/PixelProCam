@@ -1125,7 +1125,8 @@ def t_uhdr_zoom(p):
         out.append(f"{where}: foto {told(text, 'Risoluzione foto')}, Ultra HDR chiesto/attivo {told(text, 'Ultra HDR richiesto/attivo')}, mappa HDR {'sì' if hdr else 'no'}")
         # Non tutte le frontali lo offrono; ma passandoci la scelta non si deve perdere
         if not hdr and not front:
-            if len(out) == 1 and "true" not in told(text, "Ultra HDR richiesto/attivo"):
+            # Su alcuni Pixel senza la correzione di Google CameraX non lo concede: la scelta resta accesa, ma qui non si usa
+            if len(out) == 1 and "true" not in told(text, "Ultra HDR richiesto/attivo").split("/")[-1]:
                 raise Skip("questa fotocamera non offre Ultra HDR")
             raise Fail("; ".join(out))
     return "; ".join(out)
