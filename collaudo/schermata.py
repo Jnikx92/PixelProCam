@@ -236,7 +236,7 @@ SHOWN = ["Originale", "Naturale", "Ombre", "Vaniglia", "Editorial", "Velvet", "C
 def style(p, name):
     """Sceglie uno stile toccandone il nome; se non è in vista fa scorrere la riga."""
     before, calm = None, False
-    for _ in range(9):
+    for _ in range(18):
         nodes = p.dump()
         n = by_desc(p, f"Stile {name}", nodes)
         wide = p.find("rootLayout", nodes)
