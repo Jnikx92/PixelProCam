@@ -20,7 +20,12 @@ export ANDROID_AVD_HOME="$HOME/.android/avd"
 mkdir -p "$ANDROID_AVD_HOME"
 IMG="system-images;android-$API;$TAG;x86_64"
 yes | "$BIN/sdkmanager" --licenses >/dev/null 2>&1 || true
-"$BIN/sdkmanager" --install "emulator" "platform-tools" "$IMG" >/dev/null
+# Ogni tanto lo scaricamento si interrompe a metà: si riprova
+for volta in 1 2 3; do
+  "$BIN/sdkmanager" --install "emulator" "platform-tools" "$IMG" >/dev/null && break
+  [ "$volta" = 3 ] && exit 1
+  sleep 10
+done
 echo no | "$BIN/avdmanager" create avd --force -n tel -k "$IMG" -d "$PROFILE" >/dev/null
 INI="$ANDROID_AVD_HOME/tel.avd/config.ini"
 # Stesso schermo in dp ma con un quarto dei pixel: qui disegna il processore e a piena risoluzione va a 2 fotogrammi al secondo
