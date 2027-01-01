@@ -1851,6 +1851,47 @@ def t_bg(p):
     return msg
 
 
+@test("Aperta e chiusa 40 volte, anche di corsa, e 8 volte da zero", "ciclo")
+def t_open_close(p):
+    """Home, Indietro e recenti, poi di nuovo l'icona, con pause a caso da un decimo a due secondi."""
+    import random
+    rnd = random.Random(7)
+    p.fresh()
+    p.check_live("avvio", 15)
+
+    def memory():
+        m = re.search(r"TOTAL PSS:\s+(\d+)", p.sh(f"dumpsys meminfo {p.pkg}"))
+        return int(m.group(1)) // 1024 if m else 0
+
+    icon = f"monkey -p {p.pkg} -c android.intent.category.LAUNCHER 1"
+    first = 0
+    for k in range(40):
+        p.sh("input keyevent " + ("HOME", "BACK", "APP_SWITCH")[k % 3])
+        time.sleep(rnd.uniform(0.15, 1.6))
+        p.sh(icon)
+        time.sleep(rnd.uniform(0.2, 1.8))
+        if k % 10 == 9:
+            time.sleep(2)
+            p.vf = None
+            p.check_live(f"dopo {k + 1} volte", 20)
+            if copies(p) != 1:
+                raise Fail(f"dopo {k + 1} volte: {copies(p)} schermate")
+            first = first or memory()
+    last = memory()
+    cold = []
+    for k in range(8):
+        p.stop()
+        m = re.search(r"TotalTime: (\d+)", p.sh(f"am start -W -n {p.pkg}/{ACTIVITY}"))
+        cold.append(int(m.group(1)) if m else -1)
+        time.sleep(rnd.uniform(0.3, 3))
+    p.vf = None
+    p.check_live("dopo le aperture da zero", 20)
+    good_photo(p, p.shoot()[0])
+    if first and last > first * 1.35 + 40:
+        raise Fail(f"memoria da {first} a {last} MB")
+    return f"sempre viva, una schermata sola; memoria {first} > {last} MB; da zero {min(cold)}-{max(cold)} ms"
+
+
 @test("Blocco e sblocco dello schermo", "ciclo")
 def t_lock(p):
     p.fresh()
