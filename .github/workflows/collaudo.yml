@@ -63,6 +63,7 @@ jobs:
           gradle assembleProva assembleDebug assembleDebugAndroidTest -PabiProva=x86_64 --no-daemon --console=plain | tail -5
           mkdir -p apk
           cp app/build/outputs/apk/prova/*.apk apk/prova.apk
+          bash collaudo/profilo_dentro.sh apk/prova.apk app/build/outputs/apk/prova/baselineProfiles || echo "::warning::APK senza profilo"
           cp app/build/outputs/apk/debug/*.apk apk/debug.apk
           cp app/build/outputs/apk/androidTest/debug/*.apk apk/debug-test.apk
       - uses: actions/upload-artifact@v4

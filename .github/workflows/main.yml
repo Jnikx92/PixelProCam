@@ -54,6 +54,8 @@ jobs:
           gradle $TASKS --no-daemon --console=plain
           mkdir -p "$RUNNER_TEMP/apk"
           cp app/build/outputs/apk/$BUILD_KIND/*.apk "$RUNNER_TEMP/apk/GcamPro-$APP_VER_NAME-$BUILD_KIND.apk"
+          # Se non riesce l'APK resta com'era: è solo una preparazione in più
+          [ "$BUILD_KIND" = prova ] && { bash collaudo/profilo_dentro.sh "$RUNNER_TEMP/apk/GcamPro-$APP_VER_NAME-$BUILD_KIND.apk" app/build/outputs/apk/prova/baselineProfiles || echo "::warning::APK senza profilo"; }
           ls -la "$RUNNER_TEMP/apk"
 
       - uses: actions/upload-artifact@v4

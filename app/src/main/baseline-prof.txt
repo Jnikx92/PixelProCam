@@ -1,2 +1,11 @@
 HSPLcom/nico/pixelprocam/**->**(**)**
 Lcom/nico/pixelprocam/**;
+HSPLandroidx/camera/**->**(**)**
+Landroidx/camera/**;
+HSPLandroidx/concurrent/**->**(**)**
+HSPLkotlinx/coroutines/**->**(**)**
+Lkotlinx/coroutines/**;
+HSPLkotlin/collections/**->**(**)**
+HSPLkotlin/coroutines/**->**(**)**
+HSPLkotlin/math/**->**(**)**
+HSPLkotlin/ranges/**->**(**)**

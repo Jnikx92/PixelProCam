@@ -1,5 +1,6 @@
 package com.nico.pixelprocam
 
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -21,31 +22,68 @@ class MatteRefiner private constructor(
     private val small: Array<FloatArray>
 ) {
 
+    /**
+     * Riquadri dove il colore non conta più: [BACKGROUND] e [SUBJECT] sono certi qualunque pixel ci cada dentro, e sono quasi tutta la foto.
+     * Il conto vero serve solo a capelli e bordi.
+     */
+    private val sure: ByteArray by lazy {
+        val low = FloatArray(w * h) { offset[it] + min(0f, coefR[it]) + min(0f, coefG[it]) + min(0f, coefB[it]) }
+        val high = FloatArray(w * h) { offset[it] + max(0f, coefR[it]) + max(0f, coefG[it]) + max(0f, coefB[it]) }
+        val out = ByteArray(w * h)
+        for (y in 0 until h - 1) for (x in 0 until w - 1) {
+            val i = y * w + x
+            val j = i + w
+            out[i] = when {
+                max(max(high[i], high[i + 1]), max(high[j], high[j + 1])) <= LAST_LOW -> BACKGROUND
+                min(min(low[i], low[i + 1]), min(low[j], low[j + 1])) >= LAST_HIGH -> SUBJECT
+                else -> MIXED
+            }
+        }
+        out
+    }
+
+    /** Lo spazio che serve ad [alphaRow], da tenere da una riga all'altra. */
+    fun rowWork(): FloatArray = FloatArray(4 * w)
+
     /** Trasparenza (1 = soggetto, 0 = sfondo) di una riga della foto. */
-    fun alphaRow(argb: IntArray, argbOffset: Int, y: Int, fullW: Int, fullH: Int, out: FloatArray) {
+    fun alphaRow(argb: IntArray, argbOffset: Int, y: Int, fullW: Int, fullH: Int, out: FloatArray, work: FloatArray = rowWork()) {
         val fy = ((y + 0.5f) * h / fullH - 0.5f).coerceIn(0f, h - 1f)
         val y0 = min(fy.toInt(), h - 2)
         val ty = fy - y0
         val a = y0 * w
         val b = a + w
+        for (i in 0 until w) {
+            work[i] = coefR[a + i] + (coefR[b + i] - coefR[a + i]) * ty
+            work[w + i] = coefG[a + i] + (coefG[b + i] - coefG[a + i]) * ty
+            work[2 * w + i] = coefB[a + i] + (coefB[b + i] - coefB[a + i]) * ty
+            work[3 * w + i] = offset[a + i] + (offset[b + i] - offset[a + i]) * ty
+        }
         val scaleX = w / fullW.toFloat()
-        for (x in 0 until fullW) {
-            val fx = ((x + 0.5f) * scaleX - 0.5f).coerceIn(0f, w - 1f)
-            val x0 = min(fx.toInt(), w - 2)
-            val tx = fx - x0
-            val w00 = (1f - tx) * (1f - ty)
-            val w10 = tx * (1f - ty)
-            val w01 = (1f - tx) * ty
-            val w11 = tx * ty
-            val i = a + x0
-            val j = b + x0
-            val cr = coefR[i] * w00 + coefR[i + 1] * w10 + coefR[j] * w01 + coefR[j + 1] * w11
-            val cg = coefG[i] * w00 + coefG[i + 1] * w10 + coefG[j] * w01 + coefG[j + 1] * w11
-            val cb = coefB[i] * w00 + coefB[i + 1] * w10 + coefB[j] * w01 + coefB[j + 1] * w11
-            val c = offset[i] * w00 + offset[i + 1] * w10 + offset[j] * w01 + offset[j + 1] * w11
-            val p = argb[argbOffset + x]
-            val v = (cr * ((p shr 16) and 0xFF) + cg * ((p shr 8) and 0xFF) + cb * (p and 0xFF)) * (1f / 255f) + c
-            out[x] = stretch(v, LAST_LOW, LAST_HIGH)
+        var x = 0
+        for (cell in 0 until w - 1) {
+            // I pixel della foto fino alla colonna dopo
+            val end = if (cell == w - 2) fullW else min(fullW, ceil((cell + 1.5f) / scaleX - 0.5f).toInt())
+            when (sure[a + cell]) {
+                BACKGROUND -> while (x < end) out[x++] = 0f
+                SUBJECT -> while (x < end) out[x++] = 1f
+                else -> {
+                    val r0 = work[cell]
+                    val g0 = work[w + cell]
+                    val b0 = work[2 * w + cell]
+                    val c0 = work[3 * w + cell]
+                    val dr = work[cell + 1] - r0
+                    val dg = work[w + cell + 1] - g0
+                    val db = work[2 * w + cell + 1] - b0
+                    val dc = work[3 * w + cell + 1] - c0
+                    while (x < end) {
+                        val tx = ((x + 0.5f) * scaleX - 0.5f - cell).coerceIn(0f, 1f)
+                        val p = argb[argbOffset + x]
+                        val v = ((r0 + dr * tx) * ((p shr 16) and 0xFF) + (g0 + dg * tx) * ((p shr 8) and 0xFF) +
+                            (b0 + db * tx) * (p and 0xFF)) * (1f / 255f) + c0 + dc * tx
+                        out[x++] = stretch(v, LAST_LOW, LAST_HIGH)
+                    }
+                }
+            }
         }
     }
 
@@ -76,6 +114,9 @@ class MatteRefiner private constructor(
         private const val WORK_SIZE = 768
         private const val LAST_LOW = 0.05f
         private const val LAST_HIGH = 0.90f
+        private const val BACKGROUND: Byte = 0
+        private const val SUBJECT: Byte = 1
+        private const val MIXED: Byte = 2
 
         /**
          * [mask] è la maschera della rete ([maskW] x [maskH], 1 = soggetto) e [source] la foto intera, letta a fasce.

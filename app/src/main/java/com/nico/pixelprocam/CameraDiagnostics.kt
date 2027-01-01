@@ -105,6 +105,17 @@ object CameraDiagnostics {
                 android.os.Debug.getMemoryInfo(m)
                 "${m.totalPss / 1024} MB, grafica ${m.getMemoryStat("summary.graphics")?.toLongOrNull()?.div(1024) ?: "?"} MB"
             },
+            // Appena installata l'app gira a freddo finché il telefono non ne prepara il codice: i primi gesti sono meno fluidi
+            "Codice dell'app" to read {
+                val state = androidx.profileinstaller.ProfileVerifier.getCompilationStatusAsync()
+                if (!state.isDone) "non si sa ancora" else state.get().let {
+                    when {
+                        it.isCompiledWithProfile -> "già preparato dal telefono"
+                        it.hasProfileEnqueuedForCompilation() -> "a freddo, il telefono lo prepara quando è in carica"
+                        else -> "a freddo (${it.profileInstallResultCode})"
+                    }
+                }
+            },
             "Ritmo dello schermo" to read {
                 val power = context.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
                 val display = (context.getSystemService(Context.DISPLAY_SERVICE) as android.hardware.display.DisplayManager).getDisplay(android.view.Display.DEFAULT_DISPLAY)
