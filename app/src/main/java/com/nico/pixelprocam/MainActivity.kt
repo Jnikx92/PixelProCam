@@ -1483,6 +1483,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
             needsRebindOnResume = true
         }
         mainHandler.removeCallbacks(normalScreenRunnable)
+        numberMotion.stop()
         setPreviewRate(fast = false)
         // Un'altra schermata di GcamPro può essersi già presa il suo metronomo
         if (Motion.beat === onBeat) Motion.beat = null
@@ -5033,6 +5034,10 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         }
         zoomAnimator = anim
         anim.start()
+        if (zoomSync != null && Motion.wanted) {
+            numberUntilMs = SystemClock.elapsedRealtime() + durationMs + 1_200L
+            numberMotion.start()
+        }
     }
 
     // --- Mirino PiP Zoom >= 15x stile Google Camera (Live Moving Preview + Mosaico 3D) ---
@@ -6580,9 +6585,29 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         showZoom()
     }
 
+    /**
+     * Lo zoom da scrivere. Dopo un tocco su un numero è quello che si vede nell'immagine: lei riparte dalla velocità che ha, e a
+     * volte aspetta la fotocamera; i conti da soli la precederebbero (video del 1/1/2027: invertendo di colpo, un decimo di secondo).
+     */
+    private fun zoomToWrite(): Float {
+        val model = zoomFollower?.model ?: return desiredZoomRatio
+        if (isSmoothZoomLoopRunning || !model.isFed() || !(model.isRamping() || zoomAnimator?.isRunning == true)) return desiredZoomRatio
+        val shown = displayZoomFor(model.shownZoom(lastViewfinderZoom)).coerceIn(getEffectiveMinDisplayZoom(), getEffectiveMaxDisplayZoom())
+        return if (abs(ln(shown / desiredZoomRatio)) < 0.004f) desiredZoomRatio else shown
+    }
+
+    /** Dopo un tocco il numero segue l'immagine finché quella è arrivata, anche se i conti hanno già finito. */
+    private var numberUntilMs = 0L
+    private val numberMotion = Motion {
+        val late = SystemClock.elapsedRealtime() > numberUntilMs
+        val more = !late && (zoomAnimator?.isRunning == true || zoomFollower?.model?.isRamping() == true)
+        if (late) binding.zoomBar.zoom = desiredZoomRatio else showZoom()
+        more || (!late && binding.zoomBar.zoom != desiredZoomRatio)
+    }
+
     /** L'unico posto che scrive lo zoom sullo schermo: lo stesso valore che muove l'immagine. */
     private fun showZoom() {
-        binding.zoomBar.zoom = desiredZoomRatio
+        binding.zoomBar.zoom = zoomToWrite()
         val full = highResNow()
         if (full != shownFull) {
             shownFull = full
