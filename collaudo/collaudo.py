@@ -269,7 +269,8 @@ class Phone:
         return r
 
     def stop(self):
-        self.sh(f"am force-stop {self.pkg}")
+        # Anche l'elenco delle app per condividere, se un tocco della prova precedente l'ha aperto: resterebbe davanti a tutto
+        self.sh(f"am force-stop com.android.intentresolver; am force-stop {self.pkg}")
         time.sleep(0.8)
 
     # Il mirino a zoom fluido lo disegna la scheda grafica, che qui è il processore: ogni immagine costa cento volte più
@@ -963,6 +964,42 @@ def t_filmed(p):
     if dark:
         raise Fail(f"mirino buio per {len(dark) / 20:.2f} s, da {dark[0]:.2f} s del filmato (tocchi: {', '.join(steps)})")
     return f"{len(steps)} passaggi, luce da {light.min():.0f} a {light.max():.0f}"
+
+
+def copies(p):
+    """Quante schermate dell'app ci sono, una sopra l'altra."""
+    out = p.sh("dumpsys activity activities")
+    return len(set(re.findall(r"ActivityRecord\{(\w+) u\d+ " + re.escape(p.pkg) + r"/", out)))
+
+
+@test("Una sola schermata, da qualunque parte la si riapra", "ciclo")
+def t_one_screen(p):
+    """Aperta con il tasto di accensione e poi dall'icona, Android ne metteva una seconda copia sopra la prima."""
+    p.stop()
+    p.sh(f"am start -W -a android.media.action.STILL_IMAGE_CAMERA -p {p.pkg}")
+    time.sleep(5)
+    p.vf = None
+    p.check_live("aperta come fotocamera del telefono", 20)
+    seen = [copies(p)]
+    for k in range(3):
+        p.sh("input keyevent HOME")
+        time.sleep(2.5)
+        p.sh(f"monkey -p {p.pkg} -c android.intent.category.LAUNCHER 1")
+        time.sleep(3.5)
+        seen.append(copies(p))
+    p.vf = None
+    p.check_live("riaperta dall'icona", 20)
+    p.sh(f"am start -W -a android.media.action.VIDEO_CAMERA -p {p.pkg}")
+    time.sleep(4)
+    seen.append(copies(p))
+    p.vf = None
+    p.check_live("chiamata per un video", 20)
+    filming = "Registra" in (p.wait_id("btnShutter").desc or "")
+    if max(seen) != 1:
+        raise Fail(f"schermate aperte a ogni passo: {seen}")
+    if not filming:
+        raise Fail("chiamata per un video resta in Foto")
+    return f"sempre una; {seen}"
 
 
 @test("Apertura, uscita e rientro, ripresi dallo schermo", "zoom")
@@ -1854,7 +1891,7 @@ def t_kill(p):
 @test("Richiesta di foto e video da un'altra app", "ciclo")
 def t_external(p):
     p.stop()
-    p.sh(f"am start -W -a android.media.action.IMAGE_CAPTURE -n {p.pkg}/{ACTIVITY}")
+    p.sh(f"am start -W -a android.media.action.IMAGE_CAPTURE -p {p.pkg}")
     time.sleep(4)
     p.vf = None
     p.check_live("foto richiesta da fuori", 12)
@@ -1863,7 +1900,7 @@ def t_external(p):
     time.sleep(6)
     done = not p.focused()
     p.stop()
-    p.sh(f"am start -W -a android.media.action.VIDEO_CAPTURE -n {p.pkg}/{ACTIVITY}")
+    p.sh(f"am start -W -a android.media.action.VIDEO_CAPTURE -p {p.pkg}")
     time.sleep(5)
     p.vf = None
     p.check_live("video richiesto da fuori", 12)
@@ -1878,7 +1915,7 @@ def t_two_screens(p):
     """WhatsApp apre GcamPro per una foto mentre GcamPro è già aperta: al ritorno il mirino deve esserci ancora."""
     p.fresh()
     p.check_live("prima schermata")
-    p.sh(f"am start -W -a android.media.action.IMAGE_CAPTURE -n {p.pkg}/{ACTIVITY}")
+    p.sh(f"am start -W -a android.media.action.IMAGE_CAPTURE -p {p.pkg}")
     time.sleep(4)
     p.vf = None
     p.check_live("seconda schermata", 12)

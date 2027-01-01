@@ -68,6 +68,7 @@ import android.view.Surface
 import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.view.animation.AnimationUtils
 import android.view.animation.Interpolator
@@ -149,7 +150,7 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
-class MainActivity : AppCompatActivity(), SensorEventListener {
+open class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private companion object {
         /** Cambio di modalità: l'ultima immagine resta nitida e si scurisce fin qui, poi lascia il posto alla nuova. */
@@ -1003,6 +1004,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         handleIncomingIntent(intent)
         setupScreen()
+        placeBeforeDrawing()
         applySystemBarInsets()
         setupOrientationListener()
         setupUiListeners()
@@ -1147,6 +1149,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         secondCameraMiniature = false
         burstFusionEnabled = true
         lensMemory = prefs.getString("lens_memory_photo", null).orEmpty()
+        minZoomRatio = prefs.getFloat("rear_min_zoom", 0.5f).takeIf { it in 0.3f..1f } ?: 0.5f
         lensMemoryVideo = prefs.getString("lens_memory_video", null).orEmpty()
         nightTakesFocus = prefs.getString("night_focus", null) == Build.FINGERPRINT
         prefs.getString("refused_4k", null)?.split('|')?.let { if (it.first() == Build.FINGERPRINT) refused4k.addAll(it.drop(1)) }
@@ -1193,6 +1196,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             .putBoolean("hand_on", handOn)
             .remove("lens_memory")
             .putString("lens_memory_photo", lensMemory)
+            .apply { if (!isFrontCamera && !isBoundDirectlyToPhysicalSensor && camera != null) putFloat("rear_min_zoom", minZoomRatio) }
             .putString("lens_memory_video", lensMemoryVideo)
             .apply()
     }
@@ -1218,6 +1222,21 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             }
         }
         if (isVideoMode) flashMode = FlashMode.OFF
+    }
+
+    /**
+     * L'app è già aperta e la si chiama ancora: dall'icona, con il tasto di accensione, da un'altra app. Si riusa questa schermata, con
+     * lo zoom e la modalità che ha; prima, se la prima volta non era stata aperta dall'icona, Android ne metteva una seconda copia sopra.
+     */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        step("richiamata")
+        if (externalCaptureAction != null || isRecordingNow || isCapturing) return
+        when (intent.action) {
+            MediaStore.INTENT_ACTION_VIDEO_CAMERA -> goToVideo()
+            MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA -> goToPhoto()
+        }
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
@@ -6221,20 +6240,58 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         shownBadges = ""
     }
 
-    private fun applySystemBarInsets() {
-        ViewCompat.setOnApplyWindowInsetsListener(binding.rootLayout) { _, windowInsets ->
-            // Anche con l'ora nascosta il suo posto resta contato: i tasti non si devono muovere quando sparisce
-            val bars = windowInsets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.systemBars())
-            val hole = windowInsets.getInsets(WindowInsetsCompat.Type.displayCutout())
-            val top = max(bars.top, hole.top)
-            val bottom = max(bars.bottom, hole.bottom)
-            val gesture = windowInsets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.mandatorySystemGestures()).bottom
-            if (top != insetTopPx || bottom != insetBottomPx || gesture != insetGesturePx) {
-                insetTopPx = top
-                insetBottomPx = bottom
-                insetGesturePx = gesture
+    /** Le misure dello schermo e delle sue barre sono arrivate. */
+    private var insetsKnown = false
+
+    /**
+     * I comandi vanno al loro posto prima del primo disegno, non subito dopo: riaprendo l'app si vedevano per un attimo tutti ammucchiati
+     * in alto a sinistra. Le misure della finestra Android le dice già adesso; se poi non fossero quelle vere, il primo disegno aspetta.
+     */
+    private fun placeBeforeDrawing() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                val metrics = windowManager.currentWindowMetrics
+                takeInsets(WindowInsetsCompat.toWindowInsetsCompat(metrics.windowInsets))
+                buildStage(metrics.bounds.width(), metrics.bounds.height())
+            } catch (_: Exception) {
                 stage = null
             }
+        }
+        val root = binding.root
+        root.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+            private var held = 0
+
+            override fun onPreDraw(): Boolean {
+                // Al più qualche fotogramma: l'apertura non deve mai aspettare davvero
+                if (held++ < 4) {
+                    if (stage == null && insetsKnown) buildStage()
+                    if (stage == null || root.isLayoutRequested) return false
+                }
+                root.viewTreeObserver.removeOnPreDrawListener(this)
+                return true
+            }
+        })
+    }
+
+    /** True se sono cambiate. */
+    private fun takeInsets(windowInsets: WindowInsetsCompat): Boolean {
+        // Anche con l'ora nascosta il suo posto resta contato: i tasti non si devono muovere quando sparisce
+        val bars = windowInsets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.systemBars())
+        val hole = windowInsets.getInsets(WindowInsetsCompat.Type.displayCutout())
+        val top = max(bars.top, hole.top)
+        val bottom = max(bars.bottom, hole.bottom)
+        val gesture = windowInsets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.mandatorySystemGestures()).bottom
+        if (top == insetTopPx && bottom == insetBottomPx && gesture == insetGesturePx) return false
+        insetTopPx = top
+        insetBottomPx = bottom
+        insetGesturePx = gesture
+        return true
+    }
+
+    private fun applySystemBarInsets() {
+        ViewCompat.setOnApplyWindowInsetsListener(binding.rootLayout) { _, windowInsets ->
+            insetsKnown = true
+            if (takeInsets(windowInsets)) stage = null
             if (stage == null) binding.rootLayout.post { buildStage() }
             windowInsets
         }
@@ -6242,10 +6299,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     /** Mette i tasti al loro posto: si fa una volta, e di nuovo solo se lo schermo cambia misura. */
-    private fun buildStage() {
+    private fun buildStage(w: Int = binding.rootLayout.width, h: Int = binding.rootLayout.height) {
         val b = binding
-        val w = b.rootLayout.width
-        val h = b.rootLayout.height
         if (w == 0 || h == 0 || isDestroyed) return
         val d = dens
         val g = StageGeometry(w / d, h / d, insetTopPx / d, insetBottomPx / d, insetGesturePx / d)
@@ -10069,6 +10124,19 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     /** Una foto più nuova è già in mostra: quella appena rifinita non le passa davanti. */
     private fun isOutdated(uri: Uri): Boolean = freshPhoto.let { it != null && it != uri }
 
+    /** Aprendo l'app il tondo è vuoto: la prima miniatura arriva sfumando, non di colpo. */
+    private fun showInGallery(image: Bitmap) {
+        val view = binding.ivLastPhoto
+        val first = view.drawable == null
+        view.setImageBitmap(image)
+        view.animate().cancel()
+        view.alpha = 1f
+        if (first && Motion.wanted) {
+            view.alpha = 0f
+            view.animate().alpha(1f).setDuration(160L).start()
+        }
+    }
+
     private fun loadPhotoThumbnail(uri: Uri) {
         if (isOutdated(uri)) return
         runGalleryJob {
@@ -10098,7 +10166,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
                 runOnUiThread {
                     if (isOutdated(uri)) return@runOnUiThread
-                    binding.ivLastPhoto.setImageBitmap(finalBmp)
+                    showInGallery(finalBmp)
                     if (uri != shownInGallery) { shownInGallery = uri; binding.btnGallery.bounce() }
                     binding.ivVideoThumbBadge.visibility = View.GONE
                 }
@@ -10116,7 +10184,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 val frame = retriever.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 384, 384)
                 runOnUiThread {
                     if (frame != null) {
-                        binding.ivLastPhoto.setImageBitmap(frame)
+                        showInGallery(frame)
                         if (uri != shownInGallery) { shownInGallery = uri; binding.btnGallery.bounce() }
                     }
                     binding.ivVideoThumbBadge.visibility = View.VISIBLE
