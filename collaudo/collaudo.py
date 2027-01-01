@@ -1012,6 +1012,10 @@ def t_gallery_home(p):
     def front():
         return p.sh("dumpsys window | grep mCurrentFocus").strip()
 
+    def at_camera():
+        # Aperta dall'icona la finestra porta il nome dell'icona, non quello della schermata
+        return p.pkg in front() and "LockedActivity" not in front()
+
     def look_at_photo():
         p.tap("btnGallery", settle=4)
         if p.pkg in front():
@@ -1020,7 +1024,7 @@ def t_gallery_home(p):
     look_at_photo()
     p.sh("input keyevent BACK")
     time.sleep(3)
-    if "MainActivity" not in front():
+    if not at_camera():
         raise Fail("tornando indietro dalla foto non c'è la fotocamera: " + front()[-90:])
     done = []
     for way, how in (("icona", f"monkey -p {p.pkg} -c android.intent.category.LAUNCHER 1"),
@@ -1030,7 +1034,7 @@ def t_gallery_home(p):
         time.sleep(2.5)
         p.sh(how)
         time.sleep(4)
-        if "MainActivity" not in front():
+        if not at_camera():
             raise Fail(f"{way}: davanti non c'è la fotocamera ma {front()[-90:]}")
         if copies(p) != 1:
             raise Fail(f"{way}: schermate aperte {copies(p)}")

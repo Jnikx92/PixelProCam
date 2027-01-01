@@ -1426,7 +1426,11 @@ def t_lock_twice(p):
         p.sh(f"monkey -p {p.pkg} -c android.intent.category.LAUNCHER 1")
         time.sleep(5)
         pic(p, "blocco_poi_icona")
-        if "MainActivity" not in front() or c.copies(p) != 1:
+        # Quella di prima si chiude quando Android ha finito di mostrare la schermata Home: su un telefono emulato ci vuole un po'
+        end = time.time() + 20
+        while c.copies(p) != 1 and time.time() < end:
+            time.sleep(1)
+        if p.pkg not in front() or "LockedActivity" in front() or c.copies(p) != 1:
             raise Fail(f"dall'icona: {c.copies(p)} schermate, davanti {front()[-90:]}")
         p.vf = None
         p.check_live("aperta dall'icona", 20)
