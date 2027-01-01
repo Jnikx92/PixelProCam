@@ -309,6 +309,10 @@ class LensMemory {
 
     private val moves = HashMap<String, Move>()
     private val scales = HashMap<String, Move>()
+    /** Passando da una lente all'altra: di quanto cambia la scala vera rispetto a quella dichiarata (ln). Dipende quasi solo dalle lenti. */
+    private val steps = HashMap<String, Move>()
+    /** Quanto tarda in più del solito ogni lente ad accendersi (ns): vedi [ZoomSyncModel.lensWakes]. */
+    @Volatile var wakesNs = DoubleArray(0)
     @Volatile var latencyNs = 0L
     private val homes = HashMap<Int, String>()
 
@@ -326,6 +330,24 @@ class LensMemory {
     fun learn(from: String, to: String, x: Double, y: Double, nowNs: Long) {
         record("$from>$to", x, y, nowNs = nowNs)
         record("$to>$from", -x, -y, nowNs = nowNs)
+    }
+
+    @Synchronized
+    fun learnStep(from: String, to: String, scale: Double) {
+        if (abs(scale) > 0.17) return
+        record("$from>$to", scale, 0.0, steps)
+        record("$to>$from", -scale, 0.0, steps)
+    }
+
+    /**
+     * Dove andrà la lente [to] venendo da [from]: scala (ln), x, y. Lo spostamento dipende dalla distanza di ciò che si inquadra: vale
+     * solo se è di poco fa, se no si parte da zero e lo dirà il confronto. Null = da questa a quella non si è mai passati.
+     */
+    @Synchronized
+    fun leap(from: String, to: String, nowNs: Long): DoubleArray? {
+        val scale = steps["$from>$to"] ?: return null
+        val move = expected(from, to, nowNs)
+        return doubleArrayOf(scale.x, move?.get(0) ?: 0.0, move?.get(1) ?: 0.0)
     }
 
     /** Finita una corsa tra due zoom (ln), l'immagine è risultata ingrandita [shift] in più del dichiarato (ln). */
@@ -377,6 +399,8 @@ class LensMemory {
     fun save(): String =
         (homes.map { "z;${it.key};${it.value}" } +
             scales.map { "s;${it.key};${it.value.x}" } +
+            steps.map { "d;${it.key};%.5f".format(java.util.Locale.US, it.value.x) } +
+            wakesNs.withIndex().filter { !it.value.isNaN() }.map { "w;${it.index};${it.value.toLong()}" } +
             tints.map { (k, t) -> "t;$k;${t.rgb.joinToString(";") { "%.4f".format(java.util.Locale.US, it) }};${min(t.seen, 20)}" } + (if (latencyNs > 0L) listOf("l;$latencyNs") else emptyList())).joinToString("|")
 
     @Synchronized
@@ -388,6 +412,16 @@ class LensMemory {
                 f.size == 3 && f[0] == "s" -> {
                     val x = f[2].toDoubleOrNull() ?: continue
                     if (abs(x) < 0.2) scales[f[1]] = Move(x, 0.0, 2)
+                }
+                f.size == 3 && f[0] == "d" -> {
+                    val x = f[2].toDoubleOrNull() ?: continue
+                    if (abs(x) < 0.17) steps[f[1]] = Move(x, 0.0, 2)
+                }
+                f.size == 3 && f[0] == "w" -> {
+                    val k = f[1].toIntOrNull()?.takeIf { it in 0..7 } ?: continue
+                    val late = f[2].toDoubleOrNull() ?: continue
+                    if (k >= wakesNs.size) wakesNs = DoubleArray(k + 1) { wakesNs.getOrElse(it) { Double.NaN } }
+                    if (late in -6e7..2.6e8) wakesNs[k] = late
                 }
                 f.size == 6 && f[0] == "t" -> {
                     val rgb = DoubleArray(3) { f[2 + it].toDoubleOrNull() ?: Double.NaN }

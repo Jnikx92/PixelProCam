@@ -373,7 +373,7 @@ class ZoomMiniature {
     }
 
     /** Ciò che si inquadra è troppo uniforme per ritrovarlo in quella immagine: per un po' ci si fida del sensore di movimento. */
-    fun believe(index: Int, ts: Long) {
+    fun believe(index: Int = kept.size - 1, ts: Long) {
         for (i in 0..index) kept[i]?.let {
             if ((i == index || it.tied) && ts - it.sureTs < BACK_BLIND_NS && ts - it.goodTs < BACK_FRESH_NS * 2) it.goodTs = max(it.goodTs, ts)
         }

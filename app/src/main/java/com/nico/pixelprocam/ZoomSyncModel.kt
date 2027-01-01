@@ -837,7 +837,8 @@ class ZoomSyncModel {
             var best = Double.NEGATIVE_INFINITY
             for (i in 0 until count) if (!slotLog[i].isNaN() && slotLog[i] <= here + FIT_TOLERANCE) best = max(best, slotLog[i])
             val upscale = here - best
-            if (upscale > SOFT_UPSCALE) goal = (1.0 - (upscale - SOFT_UPSCALE) / UPSCALE_RANGE).coerceIn(0.25, 1.0)
+            // Nessun fotogramma così largo: è la fotocamera a essere avanti, e rallentare vorrebbe dire restare ancora più indietro
+            if (best > Double.NEGATIVE_INFINITY && upscale > SOFT_UPSCALE) goal = (1.0 - (upscale - SOFT_UPSCALE) / UPSCALE_RANGE).coerceIn(0.25, 1.0)
         } else if (widest > r.to + 0.004) {
             wideMissing = true
             val room = here - wall
