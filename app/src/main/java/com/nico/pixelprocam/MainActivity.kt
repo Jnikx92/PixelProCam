@@ -454,6 +454,8 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
 
     // Capacità hardware del Pixel + Zoom ibrido fino a 120x
     private var minZoomRatio: Float = 0.5f
+    /** Com'era l'ultima volta, di dietro: aprendo l'app la barra dello zoom ha subito i numeri giusti e non cambia forma. */
+    private var rearMinZoom: Float = 0.5f
     private var maxHardwareZoomRatio: Float = 30.0f
     private val maxContinuousZoom: Float = 120.0f
     private var desiredZoomRatio: Float = 1.0f
@@ -1154,7 +1156,8 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         secondCameraMiniature = false
         burstFusionEnabled = true
         lensMemory = prefs.getString("lens_memory_photo", null).orEmpty()
-        minZoomRatio = prefs.getFloat("rear_min_zoom", 0.5f).takeIf { it in 0.3f..1f } ?: 0.5f
+        rearMinZoom = prefs.getFloat("rear_min_zoom", 0.5f).takeIf { it in 0.3f..1f } ?: 0.5f
+        minZoomRatio = rearMinZoom
         lensMemoryVideo = prefs.getString("lens_memory_video", null).orEmpty()
         nightTakesFocus = prefs.getString("night_focus", null) == Build.FINGERPRINT
         prefs.getString("refused_4k", null)?.split('|')?.let { if (it.first() == Build.FINGERPRINT) refused4k.addAll(it.drop(1)) }
@@ -1201,7 +1204,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
             .putBoolean("hand_on", handOn)
             .remove("lens_memory")
             .putString("lens_memory_photo", lensMemory)
-            .apply { if (!isFrontCamera && !isBoundDirectlyToPhysicalSensor && camera != null) putFloat("rear_min_zoom", minZoomRatio) }
+            .putFloat("rear_min_zoom", rearMinZoom)
             .putString("lens_memory_video", lensMemoryVideo)
             .apply()
     }
@@ -2561,7 +2564,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         val backdrop = binding.transitionBackdrop
         // Già coperto in attesa della fotocamera: si resta su quella copertura. Se invece l'immagine nuova si vede già, anche a metà di un
         // passaggio, si riparte da lei: la copertura vecchia è di due modalità fa, e tornerebbe di colpo su fondo nero
-        if (!waitingForReveal || snap.visibility != View.VISIBLE || snap.drawable == null || snap.alpha < 0.05f) {
+        if (!(waitingForReveal || crispHeld) || snap.visibility != View.VISIBLE || snap.drawable == null || snap.alpha < 0.05f) {
             // Nessuna immagine da mostrare (es. primissimo avvio): si lascia com'è
             val began = SystemClock.elapsedRealtime()
             val live = captureFastPreviewSnapshot() ?: run { endPassage(); return }
@@ -2583,6 +2586,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         } else {
             snap.animate().cancel()
         }
+        crispHeld = false
         endPassage()
         // Il nero sta dietro: lasciandolo trasparire l'immagine si scurisce
         backdrop.animate().cancel()
@@ -2827,6 +2831,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun clearTransitionSnapshot() {
+        crispHeld = false
         val snap = binding.ivTransitionSnapshot
         snap.colorFilter = null
         // Non GONE: deve restare impaginata, perché quando la cornice cambia misura cresca con lei dal punto giusto
@@ -4164,6 +4169,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         boundCamera.cameraInfo.zoomState.value?.let { initialState ->
             minZoomRatio = initialState.minZoomRatio
             maxHardwareZoomRatio = initialState.maxZoomRatio
+            if (!isFrontCamera && !isBoundDirectlyToPhysicalSensor) rearMinZoom = minZoomRatio
         }
         // La stessa fotocamera si riapre tante volte: l'ascolto di prima va tolto, se no ne resta uno per ogni cambio di modalità
         zoomStates?.removeObservers(this)
@@ -4175,6 +4181,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
             if (!rangeChanged) return@observe
 
             minZoomRatio = state.minZoomRatio
+            if (!isFrontCamera && !isBoundDirectlyToPhysicalSensor) rearMinZoom = minZoomRatio
             maxHardwareZoomRatio = state.maxZoomRatio
             tuneZoomFollower()
             syncZoomBar()
@@ -5136,6 +5143,8 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         if (bmp == null || bmp.isRecycled) return
         // Se un cambio di modalità si sta ancora scoprendo finisce qui, o continuerebbe a sfumare anche questa
         endPassage()
+        crispHeld = true
+        coverSmall = null
         binding.ivTransitionSnapshot.apply {
             animate().cancel()
             setImageBitmap(bmp)
@@ -5149,7 +5158,11 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
+    /** L'immagine nitida di uno scatto copre il mirino, che sotto si sta riaprendo. */
+    private var crispHeld = false
+
     private fun hideCrispHandoffSnapshot() {
+        crispHeld = false
         if (binding.ivTransitionSnapshot.visibility != View.VISIBLE) return
         binding.ivTransitionSnapshot.animate().cancel()
         binding.ivTransitionSnapshot.animate()
