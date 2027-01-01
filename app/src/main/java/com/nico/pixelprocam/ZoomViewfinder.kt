@@ -43,7 +43,7 @@ interface ZoomPainter {
     /** Ciò che si vede nel mirino durante uno zoom. */
     fun paintViewfinder(compositor: ZoomCompositor, matrix: FloatArray)
 
-    /** L'immagine per il filmato durante uno zoom. [camera] > 0 = dalla fotocamera, a piena risoluzione. */
+    /** L'immagine per il filmato durante uno zoom. [camera]: vedi [ZoomCompositor.drawRecording]. */
     fun paintRecording(compositor: ZoomCompositor, matrix: FloatArray, camera: Int)
 
     /** Il riquadro che oltre 15x mostra dove si punta, grande [width] x [height]. */
@@ -100,7 +100,7 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
     // -4 = Process.THREAD_PRIORITY_DISPLAY
     private val glThread = HandlerThread(name, -4).apply { start() }
     private val glHandler = Handler(glThread.looper)
-    // Anche nei video il confronto si fa altrove: sul posto teneva fermo il mirino a ogni fotogramma. Vedi [filmTs]
+    // Anche nei video il confronto si fa altrove: sul posto teneva fermo il mirino a ogni fotogramma. Vedi [filmFrame]
     private val alignWorker = Executors.newSingleThreadExecutor { job -> Thread(job, "GcamPro-Lenti") }
     val executor: Executor = Executor { cmd -> glHandler.post(cmd) }
 
@@ -196,11 +196,6 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
         c.films = painter != null
     }
     private val drawMatrix = FloatArray(16)
-    /**
-     * Fotogramma (ora dello scatto) che il filmato aspetta di sapere dove mettere. Si scrive appena il confronto finisce, al
-     * più tardi quando arriva il prossimo: è ancora sulla superficie della fotocamera, a piena risoluzione. 0 = nessuno.
-     */
-    private var filmTs = 0L
     private var activeInput: Input? = null
     private val outputs = ArrayList<Output>()
 
@@ -454,8 +449,15 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
     }
 
     fun closeOutput(output: Output) {
-        // L'ultimo fotogramma del filmato, se stava ancora aspettando
-        if (output.recording && filmTs != 0L) activeInput?.let { input -> painter?.let { film(input, it, moving = true) } }
+        // Gli ultimi fotogrammi del filmato, se stavano ancora aspettando
+        if (output.recording && painter != null && glState == 1) {
+            try {
+                while (compositor.filmWaiting != 0L) writeWaiting(painter)
+            } catch (_: Throwable) {
+            }
+            makeDummyCurrent()
+            compositor.closeFilm()
+        }
         if (!outputs.remove(output)) return
         if (outputs.isEmpty()) activeInput?.let { drain(it) }
         try {
@@ -639,8 +641,6 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
         repeat(count) {
             try {
                 makeDummyCurrent()
-                // Il fotogramma di prima sta per lasciare la superficie: se il filmato lo aspettava ancora si scrive adesso
-                if (filmTs != 0L) film(input, painter, moving = true)
                 latchOne(input)
                 // Durante uno zoom il tempo è quello dello schermo: un fotogramma che arriva a metà tra due aggiornamenti
                 // non deve far avanzare la corsa, o sul mirino i passi diventerebbero disuguali
@@ -652,8 +652,7 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
                     // Con la Macro l'immagine è ingrandita anche a zoom fermo, e il filmato con lei
                     compositor.known && (compositor.animating || !model.isIdle(now) || compositor.upscale > 1.003)
                 }
-                val films = moving || compositor.filming
-                if (films && compositor.isWaiting(input.ts)) filmTs = input.ts else film(input, painter, films)
+                filmFrame(input, painter, moving || compositor.filming)
                 if (moving) {
                     startLoop()
                     compare()
@@ -676,29 +675,49 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
         }
     }
 
-    /** Scrive nel filmato il fotogramma che c'è adesso sulla superficie della fotocamera. */
-    private fun film(input: Input, painter: ZoomPainter, moving: Boolean) {
-        filmTs = 0L
-        if (input.released || outputs.none { it.recording }) return
-        if (!moving) compositor.filmStill()
-        val direct = !moving || compositor.prepareRecording(input.ts)
-        for (output in outputs) {
-            if (!output.recording) continue
-            paint(output, input.matrix, input.ts) { matrix ->
-                if (moving) painter.paintRecording(compositor, matrix, if (direct) input.textureId else 0)
-                else painter.paintCamera(input.textureId, input.width, input.height, matrix, compositor.restGain, true)
-            }
+    /**
+     * Il fotogramma appena arrivato va nel filmato: subito, o in coda. Durante uno zoom prima di scriverlo bisogna sapere dove
+     * metterlo, e il confronto dura un po': intanto ne arrivano altri, ma nel filmato entrano in ordine, ognuno con la sua ora.
+     */
+    private fun filmFrame(input: Input, painter: ZoomPainter, changing: Boolean) {
+        if (outputs.none { it.recording }) return
+        if (!changing) {
+            while (compositor.filmWaiting != 0L) writeWaiting(painter)
+            compositor.filmStill()
+            film(input.matrix, input.ts) { painter.paintCamera(input.textureId, input.width, input.height, it, compositor.restGain, true) }
+            return
         }
+        if (compositor.filmIsFull) writeWaiting(painter)
+        val first = compositor.filmWaiting == 0L && !compositor.isWaiting(input.ts)
+        if (!first) makeDummyCurrent()
+        if (first || !compositor.holdForFilm(input.textureId, input.matrix, input.ts)) {
+            while (compositor.filmWaiting != 0L) writeWaiting(painter)
+            val whole = compositor.prepareRecording(input.ts)
+            film(input.matrix, input.ts) { painter.paintRecording(compositor, it, if (whole) input.textureId else 0) }
+        }
+        releaseFilm()
     }
 
-    /** Si è saputo dove va messo il fotogramma che il filmato aspettava: si può scrivere. */
+    private inline fun film(source: FloatArray, ts: Long, content: (FloatArray) -> Unit) {
+        for (output in outputs) if (output.recording) paint(output, source, ts) { content(it) }
+    }
+
+    /** Scrive nel filmato il fotogramma che aspetta da più tempo. */
+    private fun writeWaiting(painter: ZoomPainter) {
+        val ts = compositor.filmWaiting
+        val source = compositor.filmMatrix ?: return
+        val whole = compositor.prepareRecording(ts)
+        film(source, ts) { painter.paintRecording(compositor, it, if (whole) -1 else 0) }
+        compositor.filmDone()
+    }
+
+    /** Di quelli che il filmato aspettava si sa dove vanno: si scrivono. */
     private fun releaseFilm() {
-        val input = activeInput ?: return
         val painter = painter ?: return
-        if (filmTs == 0L || compositor.isWaiting(filmTs)) return
+        if (compositor.filmWaiting == 0L || compositor.isWaiting(compositor.filmWaiting)) return
         try {
             makeDummyCurrent()
-            film(input, painter, moving = true)
+            while (compositor.filmWaiting != 0L && !compositor.isWaiting(compositor.filmWaiting)) writeWaiting(painter)
             makeDummyCurrent()
         } catch (e: Throwable) {
             recover(e)

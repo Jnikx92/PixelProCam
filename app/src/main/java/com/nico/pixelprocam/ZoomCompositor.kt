@@ -36,6 +36,9 @@ class ZoomCompositor(
 
     companion object {
         private const val RING = 6
+        /** Con un filmato da scrivere: i suoi fotogrammi aspettano il loro turno, e il mirino ha bisogno degli altri. */
+        private const val RING_FILM = 10
+        private const val FILM_QUEUE = 4
         /** Lato massimo dei fotogrammi in memoria video: di più, sullo schermo di un telefono, non si vedrebbe. */
         private const val MAX_SIDE = 1600
         private const val THUMB_W = 144
@@ -433,10 +436,10 @@ class ZoomCompositor(
     private var thumbBuffer: ByteBuffer? = null
     private var spare: Array<Pair<ByteArray, ByteArray>> = emptyArray()
     private var spareIndex = 0
-    private val planTs = LongArray(RING)
-    private val planArrived = LongArray(RING)
-    private val planShift = DoubleArray(RING)
-    private val planSlots = arrayOfNulls<Slot>(RING)
+    private val planTs = LongArray(RING_FILM)
+    private val planArrived = LongArray(RING_FILM)
+    private val planShift = DoubleArray(RING_FILM)
+    private val planSlots = arrayOfNulls<Slot>(RING_FILM)
 
     private var comparison: Comparison? = null
     private var views = 0
@@ -585,7 +588,7 @@ class ZoomCompositor(
         val shrink = min(1f, MAX_SIDE.toFloat() / max(w, h))
         width = (w * shrink).roundToInt().coerceAtLeast(1)
         height = (h * shrink).roundToInt().coerceAtLeast(1)
-        repeat(RING) { slots.add(Slot(picture(width, height))) }
+        repeat(if (films) RING_FILM else RING) { slots.add(Slot(picture(width, height))) }
         for (i in 0..1) {
             screen.old[i] = picture(width, height)
             if (films) film.old[i] = picture(width, height)
@@ -618,6 +621,7 @@ class ZoomCompositor(
         film.bridge.clear()
         film.look.slot = null
         filmedTs = 0L
+        while (filmQueue.isNotEmpty()) filmDone()
         lensStep = null
         rushing = false
         model.rushing = false
@@ -724,16 +728,7 @@ class ZoomCompositor(
     /** Copia nella memoria video il fotogramma appena agganciato alla texture della fotocamera. */
     fun store(cameraTexture: Int, matrix: FloatArray, ts: Long, nowNs: Long) {
         val slot = freeSlot() ?: return
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, slot.picture.fbo)
-        GLES20.glViewport(0, 0, width, height)
-        GLES20.glUseProgram(copyProgram)
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cameraTexture)
-        GLES20.glUniform1i(copyCamera, 0)
-        GLES20.glUniformMatrix4fv(copyMatrix, 1, false, IDENTITY, 0)
-        quad(copyPosition, copyTexCoord)
-        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0)
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        copy(cameraTexture, slot.picture, width, height)
         if (comparison?.let { it.fresh === slot || it.old === slot } == true) comparison = null
         slot.ts = ts
         slot.arrivedNs = nowNs
@@ -742,6 +737,19 @@ class ZoomCompositor(
         slot.placed = false
         slot.lens = null
         matrix.copyInto(slot.matrix)
+    }
+
+    private fun copy(cameraTexture: Int, to: Picture, w: Int, h: Int) {
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, to.fbo)
+        GLES20.glViewport(0, 0, w, h)
+        GLES20.glUseProgram(copyProgram)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cameraTexture)
+        GLES20.glUniform1i(copyCamera, 0)
+        GLES20.glUniformMatrix4fv(copyMatrix, 1, false, IDENTITY, 0)
+        quad(copyPosition, copyTexCoord)
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
     }
 
     /**
@@ -1715,6 +1723,55 @@ class ZoomCompositor(
     }
 
     /**
+     * Un fotogramma a piena risoluzione che aspetta di entrare nel filmato. Per sapere dove metterlo serve un confronto, e intanto
+     * ne arriva un altro che prende il suo posto sulla superficie della fotocamera: se ne tiene una copia.
+     */
+    private class Filmed(val picture: Picture) {
+        var ts = 0L
+        val matrix = FloatArray(16)
+    }
+
+    private val filmQueue = java.util.ArrayDeque<Filmed>()
+    private val filmSpare = java.util.ArrayDeque<Filmed>()
+    private var filmMade = 0
+
+    /** L'ora del fotogramma che aspetta da più tempo di entrare nel filmato; 0 = nessuno. */
+    val filmWaiting: Long get() = filmQueue.peekFirst()?.ts ?: 0L
+    val filmMatrix: FloatArray? get() = filmQueue.peekFirst()?.matrix
+    val filmIsFull: Boolean get() = filmQueue.size >= FILM_QUEUE
+
+    /** Mette in attesa il fotogramma che sta sulla superficie della fotocamera. False se manca la memoria. */
+    fun holdForFilm(cameraTexture: Int, matrix: FloatArray, ts: Long): Boolean {
+        val f = filmSpare.pollFirst() ?: if (filmMade >= FILM_QUEUE || bufferW == 0) return false else try {
+            Filmed(picture(bufferW, bufferH)).also { filmMade++ }
+        } catch (_: Throwable) {
+            filmMade = FILM_QUEUE
+            return false
+        }
+        copy(cameraTexture, f.picture, bufferW, bufferH)
+        f.ts = ts
+        matrix.copyInto(f.matrix)
+        filmQueue.addLast(f)
+        return true
+    }
+
+    /** Il più vecchio è nel filmato: la sua copia serve per il prossimo. */
+    fun filmDone() {
+        filmQueue.pollFirst()?.let { filmSpare.addLast(it) }
+    }
+
+    /** Finita la registrazione le copie a piena risoluzione (33 MB l'una in 4K) si liberano. */
+    fun closeFilm() {
+        for (f in filmQueue + filmSpare) {
+            GLES20.glDeleteFramebuffers(1, intArrayOf(f.picture.fbo), 0)
+            GLES20.glDeleteTextures(1, intArrayOf(f.picture.texture), 0)
+        }
+        filmQueue.clear()
+        filmSpare.clear()
+        filmMade = 0
+    }
+
+    /**
      * Prepara l'immagine per il filmato: il fotogramma [ts], appena arrivato, con lo zoom che gli spetta ([FilmZoom]). Il filmato ha
      * i suoi passaggi tra lenti, perché nel mirino possono essere già finiti. Ritorna true se si può prendere dalla fotocamera a
      * piena risoluzione; false se di quel fotogramma non si sa ancora abbastanza: allora si ripete quello di prima.
@@ -1730,7 +1787,8 @@ class ZoomCompositor(
         }
         filmedTs = ts
         val before = l.slot
-        val fresh = slots.firstOrNull { it.filled && it.ts == ts && it.known && it.placed }
+        val own = slots.firstOrNull { it.filled && it.ts == ts && it.known }
+        val fresh = if (own?.placed == true) own else beside(before, own, ts)
         if (fresh == null) {
             val same = before ?: look.slot ?: return false
             val wall = same.zoom + same.shift
@@ -1768,6 +1826,25 @@ class ZoomCompositor(
         return true
     }
 
+    /**
+     * Un fotogramma del filmato di cui il confronto non è arrivato in tempo, o che il mirino ha saltato. Se la lente è quella di
+     * prima sta di sicuro accanto a [before]; se no, null.
+     */
+    private fun beside(before: Slot?, own: Slot?, ts: Long): Slot? {
+        before ?: return null
+        val zoom = own?.zoom ?: model.zoomLogOf(ts)
+        if (zoom.isNaN() || zoneOf(zoom) != zoneOf(before.zoom) || (own != null && own.lens != before.lens)) return null
+        return Slot(before.picture).also {
+            it.follow(before)
+            it.ts = ts
+            it.zoom = zoom
+            it.lens = before.lens
+            it.filled = true
+            it.known = true
+            it.placed = true
+        }
+    }
+
     /** Come [steer], per il filmato: dove sta andando si sa già, perché il mirino c'è passato poco fa. */
     private fun steerFilm(nowNs: Long, slot: Slot, shown: Double) {
         val b = film.bridge
@@ -1780,8 +1857,12 @@ class ZoomCompositor(
         if (ahead == null) b.update(nowNs, 0.0, 0.0, -1.0, shown) else b.update(nowNs, -ahead[0], -ahead[1], within, shown)
     }
 
-    /** Disegna l'immagine preparata da [prepareRecording]. [camera] > 0 = texture della fotocamera da usare al posto della copia. */
-    fun drawRecording(pass: Pass, matrix: FloatArray, camera: Int) = bind(pass, matrix, film, camera)
+    /**
+     * Disegna l'immagine preparata da [prepareRecording]. [camera] > 0 = texture della fotocamera da usare al posto della copia
+     * piccola; minore di zero = la copia a piena risoluzione che aspetta da più tempo.
+     */
+    fun drawRecording(pass: Pass, matrix: FloatArray, camera: Int) =
+        bind(pass, matrix, film, max(0, camera), if (camera < 0) filmQueue.peekFirst()?.picture?.texture ?: 0 else 0)
 
     /** Libera la memoria video dei fotogrammi: si ricrea da sola al prossimo [setUp]. */
     fun trim() {
@@ -1894,13 +1975,13 @@ class ZoomCompositor(
         l.blend[2] = ((span - 1.0) * 0.5).coerceIn(0.0005, 0.12).toFloat()
     }
 
-    private fun bind(pass: Pass, matrix: FloatArray, scene: Scene, camera: Int = 0) {
+    private fun bind(pass: Pass, matrix: FloatArray, scene: Scene, camera: Int = 0, whole: Int = 0) {
         val l = scene.look
         val now = l.slot ?: return
         GLES20.glUseProgram(pass.program)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         if (camera > 0) GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, camera)
-        else GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, now.picture.texture)
+        else GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, if (whole > 0) whole else now.picture.texture)
         GLES20.glUniform1i(pass.now, 0)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, scene.oldTexture)
@@ -1916,7 +1997,7 @@ class ZoomCompositor(
         GLES20.glUniform1i(pass.back, 2)
         GLES20.glUniform4fv(pass.backMap, 1, l.backMap, 0)
         GLES20.glUniform4fv(pass.backGain, 1, l.backGain, 0)
-        if (camera > 0) GLES20.glUniform2f(pass.nowSize, bufferW.toFloat(), bufferH.toFloat())
+        if (camera > 0 || whole > 0) GLES20.glUniform2f(pass.nowSize, bufferW.toFloat(), bufferH.toFloat())
         else GLES20.glUniform2f(pass.nowSize, width.toFloat(), height.toFloat())
         quad(pass.position, pass.texCoord)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
@@ -2081,6 +2162,7 @@ class ZoomCompositor(
     }
 
     private fun freePictures() {
+        closeFilm()
         dropReading()
         freeReadBuffer()
         val all = slots.map { it.picture } + screen.old.filterNotNull() + film.old.filterNotNull() + listOfNotNull(thumb)
