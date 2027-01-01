@@ -4271,11 +4271,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun setPreviewRate(fast: Boolean) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) return
         findPreviewTextureView(binding.previewView)?.setRequestedFrameRate(
-            when {
-                !fast -> View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT
-                binding.pace.top > 0f -> binding.pace.top
-                else -> View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
-            }
+            // Nessuna richiesta quando la fa qualcun altro: due diverse insieme si darebbero fastidio
+            if (fast && binding.pace.way == ScreenPace.Way.RATE && binding.pace.top > 0f) binding.pace.top
+            else View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT
         )
     }
 
