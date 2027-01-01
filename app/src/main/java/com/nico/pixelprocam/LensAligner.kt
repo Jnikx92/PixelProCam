@@ -42,6 +42,8 @@ class LensAligner(val windowW: Int, val windowH: Int) {
         // Quanto può essere incerta una misura, in frazioni della finestra, prima di considerarla inventata
         private const val DOUBT = 0.008f
         private const val SPREAD = 0.11
+        /** Sotto questa differenza (ln) l'ingrandimento è lo stesso: è solo l'errore della misura. */
+        private const val SAME_SCALE = 0.012f
         /** A parità di somiglianza (righe ripetute) vince lo spostamento più piccolo. */
         private const val DISTANCE_COST = 0.02f
     }
@@ -108,11 +110,17 @@ class LensAligner(val windowW: Int, val windowH: Int) {
 
     /**
      * Miniature RGBA. Nell'immagine ampia alfa = 0 vuol dire "fuori da ciò che la lente vede". [far] = le due immagini
-     * possono venire da lenti diverse: si cerca anche molto lontano.
+     * possono venire da lenti diverse: si cerca anche molto lontano. [fine] = stessa lente e stesso zoom, e serve la misura più
+     * precisa possibile dello spostamento: l'ingrandimento si guarda solo per accorgersi se non è vero.
      */
-    fun match(narrowRgba: ByteArray, wideRgba: ByteArray, far: Boolean = true): Match {
+    fun match(narrowRgba: ByteArray, wideRgba: ByteArray, far: Boolean = true, fine: Boolean = false): Match {
         load(narrowRgba, narrow)
         load(wideRgba, wide)
+        if (fine) {
+            // A metà strada tra due punti la grana si compensa, e il conto finirebbe sempre lì: meglio toglierla prima
+            soften(narrow)
+            soften(wide)
+        }
         shrink(narrow, narrowMid, MID)
         shrink(wide, wideMid, MID)
         detail(narrowMid, 6)
@@ -123,7 +131,13 @@ class LensAligner(val windowW: Int, val windowH: Int) {
         val texture = deviation(narrowMid)
         var best = Pose()
         var second = -2f
-        polish(best)
+        if (fine) {
+            // Si parte già da vicino: bastano pochi giri, e il tempo conta a ogni fotogramma
+            descend(narrowMid, wideMid, MID.toFloat(), 1, 4, best)
+            if (best.score < EASY) best = Pose().also { polish(it) }
+        } else {
+            polish(best)
+        }
         var easy = best.score >= EASY
         if (!easy) {
             shrink(narrowMid, narrowLow, COARSE)
@@ -140,6 +154,14 @@ class LensAligner(val windowW: Int, val windowH: Int) {
             }
             for (p in tries) if (p !== best && apart(p, best)) second = max(second, p.score)
             easy = best.score >= 0.97f
+        }
+        if (fine && best.score > 0.5f) {
+            descend(narrow, wide, 1f, 2, 3, best)
+            if (abs(best.s) < SAME_SCALE) {
+                best.s = 0f
+                descend(narrow, wide, 1f, 2, 3, best, scaling = false)
+            }
+            if (best.score > -1f) keepSeen(best)
         }
 
         val sx = best.x / windowW
@@ -528,6 +550,22 @@ class LensAligner(val windowW: Int, val windowH: Int) {
             p.ok[i] = if ((rgba[q + 3].toInt() and 255) > 127) 1f else 0f
             p.v[i] = 0.299f * r + 0.587f * g + 0.114f * b
             q += 4
+        }
+    }
+
+    private val line = FloatArray(max(canvasW, canvasH) + 2)
+
+    /** Media pesata 1-2-1 con i vicini, due volte per verso. */
+    private fun soften(p: Plane) {
+        fun pass(from: Int, step: Int, n: Int) {
+            for (i in 0 until n) line[i + 1] = p.v[from + i * step]
+            line[0] = line[1]
+            line[n + 1] = line[n]
+            for (i in 0 until n) p.v[from + i * step] = (line[i] + 2f * line[i + 1] + line[i + 2]) * 0.25f
+        }
+        repeat(2) {
+            for (y in 0 until p.h) pass(y * p.w, 1, p.w)
+            for (x in 0 until p.w) pass(x, p.w, p.h)
         }
     }
 

@@ -191,17 +191,37 @@ class CameraChoicesTest {
             for ((zoom, ratio) in listOf(FrontZoom.PHOTO to 1.26f, FrontZoom.VIDEO to 1.4f)) {
                 val wide = zoom.toHardware(zoom.wide, least, most)
                 assertEquals("$zoom, primo pulsante: tutto il campo", least, wide, 0.001f)
-                assertEquals("$zoom, secondo pulsante", ratio, zoom.toHardware(zoom.close, least, most) / wide, 0.001f)
+                assertEquals("$zoom, secondo pulsante", ratio, zoom.toHardware(zoom.second, least, most) / wide, 0.001f)
                 for (stop in zoom.stops) {
                     assertEquals("$zoom, andata e ritorno", stop, zoom.toDisplay(zoom.toHardware(stop, least, most), least), 0.001f)
                 }
-                assertTrue("si apre su uno dei due pulsanti", FrontZoom.START == zoom.wide || FrontZoom.START == zoom.close)
+                assertTrue("si apre su uno dei due pulsanti", FrontZoom.START == zoom.wide || FrontZoom.START == zoom.second)
                 assertEquals(zoom.wide, zoom.stops.first(), 0f)
-                assertEquals(zoom.close, zoom.stops.last(), 0f)
+                assertEquals(zoom.second, zoom.stops.last(), 0f)
             }
         }
         assertEquals("nei video 1,2x è davvero 1,2", 1.2f, FrontZoom.VIDEO.toHardware(1.2f, 1f, 8f), 0.001f)
         assertEquals("mai oltre i limiti della fotocamera", 1.2f, FrontZoom.VIDEO.toHardware(1.4f, 1f, 1.2f), 0.001f)
+    }
+
+    @Test
+    fun `davanti con le dita si arriva dove arriva la Fotocamera Pixel`() {
+        assertEquals("in Foto 2,9x", 2.9f, FrontZoom.PHOTO.most(1f, 8f), 0.001f)
+        assertEquals("nei video 4x", 4f, FrontZoom.VIDEO.most(1f, 8f), 0.001f)
+        assertEquals("da 1x a 2,9x ingrandisce davvero di 2,9", 2.9f, FrontZoom.PHOTO.toHardware(2.9f, 1f, 8f) / FrontZoom.PHOTO.toHardware(1f, 1f, 8f), 0.01f)
+        for (zoom in FrontZoom.entries) {
+            val limit = zoom.most(1f, 3f)
+            assertTrue("$zoom: il numero più alto è raggiungibile", zoom.toHardware(limit, 1f, 3f) <= 3.0001f && limit >= zoom.second)
+            var before = 0f
+            var display = zoom.wide
+            while (display <= zoom.close) {
+                val hardware = zoom.toHardware(display, 1f, 8f)
+                assertTrue("$zoom: cresce sempre ($display)", hardware > before)
+                assertEquals("$zoom: andata e ritorno a $display", display, zoom.toDisplay(hardware, 1f), 0.002f)
+                before = hardware
+                display += 0.05f
+            }
+        }
     }
 
     // ------------------------------------------------------------------ modi supportati

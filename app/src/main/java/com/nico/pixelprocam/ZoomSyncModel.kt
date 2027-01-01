@@ -630,8 +630,12 @@ class ZoomSyncModel {
     private fun gliding(): Boolean =
         !glided.isNaN() && wantCount > 0 && abs(wantLog[(wantCount - 1) % WANT_RING] - glided) > 1e-5
 
-    /** Quanto del valore richiesto supera ciò che la fotocamera sa fare: è solo ingrandimento. */
-    private fun beyondTop(): Double = if (lastWant.isNaN()) 0.0 else max(0.0, lastWant - topLog)
+    /** Quanto del valore richiesto supera ciò che si è chiesto alla fotocamera, o che lei sa fare: è solo ingrandimento. */
+    private fun beyondTop(): Double {
+        if (lastWant.isNaN()) return 0.0
+        val asked = if (cmdCount == 0) topLog else min(topLog, cmdLog[(cmdCount - 1) % CMD_RING])
+        return max(0.0, lastWant - asked)
+    }
 
     /** Avvicina [driftLog] al valore misurato: durante una corsa ci arriva insieme a lei, da fermo in un attimo. */
     private fun followDrift(dt: Double) {

@@ -149,6 +149,14 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
         set(value) {
             compositor.mayGlance = value
         }
+    /** La mano è accesa: l'immagine resta ferma sulla scena. La fotocamera deve riprendere più largo: vedi [HoldStill]. */
+    var holding: Boolean
+        get() = compositor.holding
+        set(value) {
+            compositor.holding = value
+        }
+    /** Che cosa stava al centro dello schermo nel fotogramma ripreso all'ora [ts]: vedi [ZoomCompositor.centreAt]. */
+    fun centreAt(ts: Long): FloatArray? = compositor.centreAt(ts)
     /** Chiamato dal thread di disegno: true = serve il campo largo, false = si torna allo zoom scelto. */
     @Volatile var onGlance: ((Boolean) -> Unit)? = null
     val glances: Int get() = compositor.glances

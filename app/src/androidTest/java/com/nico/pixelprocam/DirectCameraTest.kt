@@ -318,7 +318,7 @@ class DirectCameraTest {
             }
             note(
                 "fotocamera ${facts.cameraId}: foto $photo, 60 fps in 1080p=${facts.videoFps(60, 1920, 1080) == 60}, " +
-                    "4K=${video.records4k}, 10 bit=${video.hlg10}, stabilizzazione video=${video.stabilization}, " +
+                    "4K=${video.records4k}, HDR=${video.hdr}, stabilizzazione video=${video.stabilization}, " +
                     "manuale=${facts.manualSensor}, fps ${facts.fps}"
             )
         }

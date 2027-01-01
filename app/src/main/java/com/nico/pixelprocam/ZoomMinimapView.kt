@@ -161,6 +161,7 @@ class ZoomMinimapView @JvmOverloads constructor(
             }
         }
 
+    /** La mano è accesa: il bordo diventa giallo, come nella Fotocamera Pixel. */
     var isStabilized: Boolean = false
         set(value) {
             if (field != value) {
@@ -222,12 +223,6 @@ class ZoomMinimapView @JvmOverloads constructor(
     private val reticleYellowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFFFDD663.toInt()
         strokeWidth = 2.2f * density
-        style = Paint.Style.STROKE
-    }
-
-    private val reticleStablePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFFFFEA59.toInt()
-        strokeWidth = 2.6f * density
         style = Paint.Style.STROKE
     }
 
@@ -379,8 +374,7 @@ class ZoomMinimapView @JvmOverloads constructor(
         // Se il riquadro mostra già tutto e solo ciò che si inquadra non c'è niente da delimitare
         if (fov < currentZoom * 0.95f) {
             canvas.drawRoundRect(reticleRect, rCorner, rCorner, reticleShadowPaint)
-            val strokePaint = if (isStabilized) reticleStablePaint else reticleYellowPaint
-            canvas.drawRoundRect(reticleRect, rCorner, rCorner, strokePaint)
+            canvas.drawRoundRect(reticleRect, rCorner, rCorner, reticleYellowPaint)
         }
 
         // Mirino a croce centrale su zoom spinti (>= 35x)
@@ -404,7 +398,8 @@ class ZoomMinimapView @JvmOverloads constructor(
 
         canvas.restore()
 
-        // 4. Bordo bianco nitido esterno
+        // 4. Bordo esterno: bianco, o giallo con la mano accesa
+        borderPaint.color = if (isStabilized) 0xFFFDD663.toInt() else 0xEBFFFFFF.toInt()
         val halfStroke = borderPaint.strokeWidth * 0.5f
         canvas.drawRoundRect(
             halfStroke,
