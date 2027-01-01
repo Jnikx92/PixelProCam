@@ -569,6 +569,8 @@ class ZoomCompositor(
     // si sposta meno di quanto giri il telefono: anche questo si impara
     private var motionTrust = 0.0
     private var motionGain = 1.0
+    private var weighed = 0
+    private var weighedNs = 0L
     // Fascia di zoom appena attraversata per cui un cambio di lente si è già visto
     private var crossingSeen = false
     private var lastAnchorNs = 0L
@@ -600,6 +602,9 @@ class ZoomCompositor(
     /** La mano è accesa: l'immagine resta ferma sulla scena anche se il telefono trema. */
     @Volatile var holding = false
     private val hold = HoldStill()
+    private val pan = SmoothPan()
+    /** Ci si sta spostando: il mirino si ridisegna a ogni aggiornamento dello schermo. */
+    val panning: Boolean get() = pan.active
     /** Con chi si confrontano i fotogrammi mentre si tiene fermo: sempre lo stesso, così gli errori non si sommano. */
     private var anchor: Slot? = null
     private var anchorTs = 0L
@@ -607,7 +612,7 @@ class ZoomCompositor(
     private val seenAt = Array(64) { FloatArray(3) }
     private var seenCount = 0
 
-    val animating: Boolean get() = bridge.active || hold.moving || screen.settling || comparison?.aside == false
+    val animating: Boolean get() = bridge.active || hold.moving || pan.active || screen.settling || comparison?.aside == false
     /** C'è un confronto da avviare: vedi [compare]. */
     val comparing: Boolean get() = comparison != null
     val shownLog: Double get() = plan.shownZoom
@@ -688,11 +693,15 @@ class ZoomCompositor(
         glance.reset()
         glancedUntilNs = 0L
         hold.clear()
+        pan.rest()
         anchor = null
         synchronized(seenTs) { seenCount = 0 }
         handUntilNs = 0L
-        motionTrust = 0.0
-        motionGain = 1.0
+        // Si riparte da ciò che si sapeva di questa fotocamera, ma con riserva: le prime misure lo confermano o lo smentiscono
+        weighed = if (memory.motion == null) 0 else 3
+        motionTrust = memory.motion?.get(0) ?: 0.0
+        motionGain = memory.motion?.get(1) ?: 1.0
+        weighedNs = 0L
         restZoom = Double.NaN
         backedNs = 0L
         lastBackNs = 0L
@@ -888,7 +897,13 @@ class ZoomCompositor(
         hold.update(nowNs, slot.x - slot.lensX, slot.y - slot.lensY, plan.shownLog, frame, mini.unitLog, holding && plan.known)
         look.heldX = hold.x
         look.heldY = hold.y
-        compose(screen, slot, plan.shownLog, plan.frameLog, bridge.visibleX + hold.x, bridge.visibleY + hold.y)
+        // Nei video le immagini sono già 60 al secondo, e a zoom fermo il mirino è l'immagine della fotocamera così com'è
+        val spare = max(0.0, (exp(-frame) - exp(-plan.shownLog)) / 2.0)
+        pan.update(
+            nowNs, slot.ts, motion, exp(plan.shownLog), max(0.0, spare - abs(bridge.visibleX)), max(0.0, spare - abs(bridge.visibleY)),
+            motionTrust, motionGain, allowed = !films && !holding && !guesses && plan.known && !glance.active
+        )
+        compose(screen, slot, plan.shownLog, plan.frameLog, bridge.visibleX + hold.x - pan.x, bridge.visibleY + hold.y - pan.y)
         dressBack(slot, nowNs, backed)
         remember(slot.ts)
 
@@ -1253,7 +1268,14 @@ class ZoomCompositor(
                     // In corsa non si confronta: le immagini larghe restano buone finché il sensore sa dire dove sono
                     if (rush && keepsWide && motionTrust > -0.2) mini.believe(ts = fresh.ts)
                 }
-                if (told && waiting == 1 && comparison == null && !rush && !rest && fresh.ts < watchUntil) track(fresh, old, nowNs)
+                if (waiting == 1 && comparison == null && !rest && !guesses) {
+                    if (told && !rush && fresh.ts < watchUntil) track(fresh, old, nowNs)
+                    else if (!films && !holding && pan.travelling && (!rush || weighed < 6) && nowNs - weighedNs > (if (weighed < 6) 70_000_000L else 500_000_000L)) {
+                        // Per scorrere con il sensore bisogna sapere quanto dice il vero: ogni tanto, spostandosi, lo si chiede alle immagini
+                        weighedNs = nowNs
+                        track(fresh, old, nowNs)
+                    }
+                }
                 if (keepsWide) {
                     keep(fresh, moving = glance.active)
                     if (comparison == null) {
@@ -1782,8 +1804,11 @@ class ZoomCompositor(
         val b = hypot(moved[0], moved[1])
         if (min(a, b) < 0.012 * field) return
         val same = (x * moved[0] + y * moved[1]) / (a * b)
-        motionTrust += (same - motionTrust) * 0.08
-        if (b > 0.004 * field) motionGain += (((a / b) * same).coerceIn(0.0, 1.4) - motionGain) * 0.08
+        // Le prime misure contano di più: dopo due o tre spostamenti si sa già se ci si può fidare
+        val k = max(0.08, 1.0 / (++weighed + 1))
+        motionTrust += (same - motionTrust) * k
+        if (b > 0.004 * field) motionGain += (((a / b) * same).coerceIn(0.0, 1.4) - motionGain) * k
+        memory.motion = doubleArrayOf(motionTrust, motionGain)
     }
 
     /** Risultato di un confronto fatto per la miniatura: aggiusta la posizione stimata di questo fotogramma e dei seguenti. */
@@ -2371,8 +2396,10 @@ class ZoomCompositor(
         GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        // Di un soffio oltre il bordo, scorrendo, si vede l'immagine specchiata: stirare l'ultima riga si noterebbe (vedi [SmoothPan])
+        val edge = if (readsLater) GLES20.GL_MIRRORED_REPEAT else GLES20.GL_CLAMP_TO_EDGE
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, edge)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, edge)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
         GLES20.glGenFramebuffers(1, ids, 0)
         val fbo = ids[0]

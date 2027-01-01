@@ -502,8 +502,8 @@ class ZoomMiniature {
 class MotionTrack {
 
     private companion object {
-        // Cinque secondi a cento letture al secondo: durante uno scatto lungo il mirino può restare fermo anche tre
-        private const val SIZE = 512
+        // Cinque secondi a duecento letture al secondo: durante uno scatto lungo il mirino può restare fermo anche tre
+        private const val SIZE = 1024
         private const val STALE_NS = 160_000_000L
         private const val SPEED_NS = 45_000_000L
     }

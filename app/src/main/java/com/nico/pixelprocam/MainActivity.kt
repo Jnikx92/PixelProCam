@@ -1540,7 +1540,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     /**
-     * Movimenti del telefono per il mirino, cento volte al secondo: servono a sapere quando si muove in fretta, e allora le
+     * Movimenti del telefono per il mirino, duecento volte al secondo: servono a sapere quando si muove in fretta, e allora le
      * immagini vanno dritte sullo schermo. Arrivano su un thread loro: la schermata, anche occupata, non li ritarda.
      */
     private fun startMotionFeed() {
@@ -1551,7 +1551,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val thread = HandlerThread("GcamPro-Movimento", Process.THREAD_PRIORITY_DISPLAY).apply { start() }
         motionThread = thread
         try {
-            sensors.registerListener(motionFeed, sensor, 10_000, Handler(thread.looper))
+            sensors.registerListener(motionFeed, sensor, 5_000, Handler(thread.looper))
         } catch (_: Exception) {
             stopMotionFeed()
         }
@@ -4365,6 +4365,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         follower.zoomUnit = if (isBoundDirectlyToPhysicalSensor) directSensorOpticalFactor.coerceAtLeast(0.1f) else 1f
         follower.mayGlance = photo && follower.keepsWide && !isBoundDirectlyToPhysicalSensor
         follower.onGlance = { wide -> mainHandler.post { glanceWide(follower, wide) } }
+        follower.onPan = { mainHandler.post { useFastScreenForZoom() } }
         tuneMotionTrack(follower)
         val stored = if (photo) lensMemory.ifEmpty { LensMemory.measuredOn(Build.MODEL) } else lensMemoryVideo
         if (stored.isNotEmpty() && follower.lensMemory.save().isEmpty()) {

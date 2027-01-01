@@ -327,6 +327,8 @@ class LensMemory {
     private val steps = HashMap<String, Move>()
     /** Quanto tarda in più del solito ogni lente ad accendersi (ns): vedi [ZoomSyncModel.lensWakes]. */
     @Volatile var wakesNs = DoubleArray(0)
+    /** Quanto vanno d'accordo sensore di movimento e immagini (-1..1), e di quanto si sposta l'immagine per ogni spostamento sentito. */
+    @Volatile var motion: DoubleArray? = null
     @Volatile var latencyNs = 0L
     private val homes = HashMap<Int, String>()
 
@@ -415,6 +417,7 @@ class LensMemory {
             scales.map { "s;${it.key};${it.value.x}" } +
             steps.map { "d;${it.key};%.5f".format(java.util.Locale.US, it.value.x) } +
             wakesNs.withIndex().filter { !it.value.isNaN() }.map { "w;${it.index};${it.value.toLong()}" } +
+            (motion?.let { listOf("g;%.3f;%.3f".format(java.util.Locale.US, it[0], it[1])) } ?: emptyList()) +
             tints.map { (k, t) -> "t;$k;${t.rgb.joinToString(";") { "%.4f".format(java.util.Locale.US, it) }};${min(t.seen, 20)}" } + (if (latencyNs > 0L) listOf("l;$latencyNs") else emptyList())).joinToString("|")
 
     @Synchronized
@@ -430,6 +433,10 @@ class LensMemory {
                 f.size == 3 && f[0] == "d" -> {
                     val x = f[2].toDoubleOrNull() ?: continue
                     if (abs(x) < 0.17) steps[f[1]] = Move(x, 0.0, 2)
+                }
+                f.size == 3 && f[0] == "g" -> {
+                    val trust = f[1].toDoubleOrNull()?.takeIf { it in -1.0..1.0 } ?: continue
+                    motion = doubleArrayOf(trust, f[2].toDoubleOrNull()?.takeIf { it in 0.0..1.4 } ?: continue)
                 }
                 f.size == 3 && f[0] == "w" -> {
                     val k = f[1].toIntOrNull()?.takeIf { it in 0..7 } ?: continue

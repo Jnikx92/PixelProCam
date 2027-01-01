@@ -185,6 +185,9 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
     fun centreAt(ts: Long): FloatArray? = compositor.centreAt(ts)
     /** Chiamato dal thread di disegno: true = serve il campo largo, false = si torna allo zoom scelto. */
     @Volatile var onGlance: ((Boolean) -> Unit)? = null
+    /** Ci si sta spostando, e l'immagine scorre a ogni aggiornamento dello schermo: conviene che siano tanti. */
+    @Volatile var onPan: (() -> Unit)? = null
+    private var pannedNs = 0L
     val glances: Int get() = compositor.glances
     /** La miniatura è sullo schermo: vedi [openMiniature]. */
     var showsMiniature: Boolean
@@ -768,6 +771,10 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
         try {
             makeDummyCurrent()
             val changed = compositor.prepare(nowNs)
+            if (compositor.panning && nowNs - pannedNs !in 0L..400_000_000L) {
+                pannedNs = nowNs
+                onPan?.invoke()
+            }
             if (!changed && !force) return
             note(nowNs)
             val source = compositor.frameMatrix() ?: return

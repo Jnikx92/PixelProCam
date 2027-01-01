@@ -264,6 +264,49 @@ class ZoomFluidityTest {
         assertEquals("mai misurata", ZoomRamp.LENS_WAKE_S, again.lensWakes()[0], 1e-9)
     }
 
+    /** Telefono che gira piano di lato, fotocamera a [fps]: di quanto avanza la scena a ogni aggiornamento dello schermo (120 Hz). */
+    private fun scroll(fps: Double, speed: Double, trust: Double, tremor: Boolean = false): List<Double> {
+        val motion = MotionTrack()
+        motion.setField(1f, 1.33f, 0)
+        fun angle(ms: Double) = if (tremor) 0.004 * kotlin.math.sin(ms / 28) else speed * ms / 1000
+        // Da che parte va la scena girando in su questo angolo
+        val side = doubleArrayOf(0.0, 0.0)
+        val pan = SmoothPan()
+        val places = ArrayList<Double>()
+        var t = 0.0
+        var sensed = -10.0
+        while (t < 700) {
+            while (sensed <= t) {
+                val a = angle(sensed).toFloat()
+                val ns = ((sensed + 1000) * 1e6).toLong()
+                motion.add(ns, floatArrayOf(kotlin.math.cos(a), 0f, kotlin.math.sin(a), 0f, 1f, 0f, -kotlin.math.sin(a), 0f, kotlin.math.cos(a)), ns)
+                sensed += 5.0
+            }
+            // L'immagine sullo schermo: l'ultima arrivata, ripresa 60 ms prima di arrivare
+            val frame = kotlin.math.floor((t - 60) / (1000 / fps)) * (1000 / fps)
+            if (frame >= 0) {
+                pan.update(((t + 1000) * 1e6).toLong(), ((frame + 1000) * 1e6).toLong(), motion, 1.0, 0.0, 0.0, trust, 1.0, allowed = true)
+                if (abs(side[0]) < 1e-9) motion.moved(1_000_000_000L, ((t + 1000) * 1e6).toLong(), side)
+                places.add(angle(frame) * (if (side[0] < 0) -1 else 1) + pan.x)
+            }
+            t += 1000.0 / 120
+        }
+        return places.drop(45).zipWithNext { a, b -> abs(b - a) }
+    }
+
+    @Test
+    fun `spostando il telefono la scena scorre a ogni aggiornamento dello schermo anche con poche immagini`() {
+        for (fps in listOf(30.0, 24.0)) {
+            val steps = scroll(fps, 0.5, trust = 0.9)
+            val mean = steps.average()
+            assertEquals("$fps f/s: avanza quanto gira il telefono", 0.5 / 120, mean, 0.0006)
+            assertTrue("$fps f/s: passi da ${steps.min()} a ${steps.max()}", steps.max() < mean * 1.35 && steps.min() > mean * 0.65)
+            // Senza sapere se il sensore dice il vero non si tocca niente: tre aggiornamenti su quattro con la stessa immagine
+            assertTrue(scroll(fps, 0.5, trust = 0.0).count { it < 1e-6 } > steps.size * 0.6)
+        }
+        assertTrue("il tremolio non si insegue", scroll(30.0, 0.0, trust = 0.9, tremor = true).count { it < 1e-6 } > 20)
+    }
+
     @Test
     fun `tornando indietro di colpo l'immagine riparte presto`() {
         // Nella registrazione del 29/12 restava ferma 150-250 ms e poi cadeva tutta insieme
