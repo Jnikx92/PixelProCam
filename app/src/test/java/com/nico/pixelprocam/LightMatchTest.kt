@@ -3,6 +3,7 @@ package com.nico.pixelprocam
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.exp
 
 /** La luce tra due lenti si pareggia senza toccare il bianco: la stessa formula di lit() nel programma grafico. */
 class LightMatchTest {
@@ -27,5 +28,21 @@ class LightMatchTest {
             val curve = (0..255).map { lit(it / 255.0, g) }
             assertTrue("$ratio $level", curve.zipWithNext().all { (a, b) -> b > a })
         }
+    }
+
+    /** La scena del video di Nico del 1/1/2027: una fiamma in mezzo, un muro chiaro attorno che tornando al grandangolo diventava azzurro. */
+    @Test
+    fun `una fiamma in mezzo non tinge il muro attorno`() {
+        for (light in listOf(-0.6, -0.3, 0.25, 0.6)) for (red in listOf(-0.9, -0.4, 0.0, 0.5)) {
+            val d = doubleArrayOf(light + red, light, light + 0.03)
+            ZoomCompositor.balance(d)
+            val brightness = (0.70 + 0.30 + 0.22) / 3.0
+            val wall = DoubleArray(3) { lit(0.46, ZoomCompositor.gainFor(exp(d[it]), brightness).toDouble()) }
+            for (c in listOf(0, 2)) assertEquals("luce $light, rosso $red", 1.0, wall[c] / wall[1], 0.085)
+        }
+        val same = doubleArrayOf(-0.4, -0.4, -0.4)
+        ZoomCompositor.balance(same)
+        val g = same.map { ZoomCompositor.gainFor(exp(it), 0.41) }
+        assertTrue("stessa luce in meno sui tre colori, un grigio resta grigio", g.all { it == g[0] })
     }
 }

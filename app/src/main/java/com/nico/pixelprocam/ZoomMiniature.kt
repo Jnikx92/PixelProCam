@@ -339,7 +339,7 @@ class ZoomMiniature {
         out.map[0] = (0.5 + (centerX + k.x - x) * z).toFloat()
         out.map[1] = (0.5 + (centerY + k.y - y) * z).toFloat()
         out.map[2] = exp(k.log - shown).toFloat()
-        for (c in 0..2) out.gain[c] = exp((tone[c] - k.tone[c]).coerceIn(-1.1, 1.1)).toFloat()
+        gainsOf(k, tone, out.gain)
         return true
     }
 
@@ -358,6 +358,15 @@ class ZoomMiniature {
 
     /** True se un fotogramma con questo zoom (ln, dichiarato) si mette da parte. */
     fun wants(zoom: Double): Boolean = zoom + unitLog <= TOPS.last()
+
+    /** Di quanto schiarire e tingere l'immagine [k] perché somigli a quella dal vivo, chiara [tone]. */
+    private fun gainsOf(k: Kept, tone: DoubleArray, out: FloatArray) {
+        for (c in 0..2) gap[c] = tone[c] - k.tone[c]
+        ZoomCompositor.balance(gap, 1.1)
+        for (c in 0..2) out[c] = exp(gap[c]).toFloat()
+    }
+
+    private val gap = DoubleArray(3)
 
     /**
      * L'immagine nel posto [index] combacia ancora con quella dal vivo, ripresa all'ora [ts]; [tone] = la sua luminosità
@@ -434,7 +443,7 @@ class ZoomMiniature {
         for (k in arrayOf(wide, medium)) if (k != null) {
             k.map[2] = exp(k.log - window).toFloat()
             // L'esposizione intanto è cambiata: il contorno segue quella di adesso, come farebbe un'immagine dal vivo
-            for (c in 0..2) k.gain[c] = exp((tone[c] - k.tone[c]).coerceIn(-1.1, 1.1)).toFloat()
+            gainsOf(k, tone, k.gain)
             k.gain[3] = 1f
         }
         margin = spare(nowMap)

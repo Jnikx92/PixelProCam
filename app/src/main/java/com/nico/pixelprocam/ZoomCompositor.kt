@@ -176,7 +176,24 @@ class ZoomCompositor(
             }
         """
 
-        /** Il valore per lit() con cui un'immagine che in media sta a [level] (0-1) diventa [ratio] volte più chiara. */
+        /** Di quanto si aggiunge o si toglie luce, al massimo, e quanto possono differire i tre colori tra loro (ln): due lenti vere si scostano di pochi centesimi. */
+        private const val MOST_LIGHT = 0.6
+        private const val MOST_TINT = 0.04
+
+        /**
+         * Da una differenza [d] tra due immagini (ln, per rosso, verde e blu) la luce, uguale per i tre colori, e la tinta, sempre poca.
+         * Con una fiamma o un'insegna nella zona in comune i conti fatti colore per colore tingevano tutto il resto: i muri diventavano
+         * azzurri, o marroni, a ogni cambio di lente (visto da Nico, 1/1/2027).
+         */
+        internal fun balance(d: DoubleArray, most: Double = MOST_LIGHT) {
+            val light = (d[0] + d[1] + d[2]) / 3.0
+            for (c in 0..2) d[c] = light.coerceIn(-most, most) + (d[c] - light).coerceIn(-MOST_TINT, MOST_TINT)
+        }
+
+        /**
+         * Il valore per lit() con cui un'immagine che in media sta a [level] (0-1) diventa [ratio] volte più chiara. [level] è lo stesso per
+         * i tre colori: con tre valori diversi un grigio non resterebbe grigio.
+         */
         internal fun gainFor(ratio: Double, level: Double): Float {
             val m = level.coerceIn(0.01, 0.80)
             val r = min(ratio, 0.96 / m)
@@ -372,6 +389,7 @@ class ZoomCompositor(
         val tone = DoubleArray(3)
         /** E quanto sono chiari in media (0-1), dall'ultimo confronto: vedi [gainFor]. */
         val level = doubleArrayOf(0.35, 0.35, 0.35)
+        val brightness: Double get() = (level[0] + level[1] + level[2]) / 3.0
         /** Cambia ogni volta che cambia la lente o il modo di riprendere. */
         var view = 0
         var label = ""
@@ -982,7 +1000,10 @@ class ZoomCompositor(
         if (backedNs == 0L) backedNs = nowNs
         l.back = around.texture
         around.map.copyInto(l.backMap)
-        for (c in 0..2) l.backGain[c] = gainFor(around.gain[c] * l.ratio[c], slot.level[c] / around.gain[c].coerceAtLeast(0.05f))
+        for (c in 0..2) toBack[c] = ln(around.gain[c].toDouble().coerceAtLeast(0.05)) + ln(l.ratio[c])
+        balance(toBack)
+        val around1 = (around.gain[0] + around.gain[1] + around.gain[2]) / 3.0
+        for (c in 0..2) l.backGain[c] = gainFor(exp(toBack[c]), slot.brightness / around1.coerceAtLeast(0.05))
         // L'immagine dal vivo non deve mai diventare un riquadro in mezzo allo schermo: appena comincia a non riempirlo il suo bordo
         // sfuma largo, e quando ne copre due terzi si è già sciolta nell'altra. Luce e nitidezza delle due non sono mai proprio uguali
         val open = (l.nowMap[2] - 1f).coerceAtLeast(0f)
@@ -2254,10 +2275,13 @@ class ZoomCompositor(
     val restGain: FloatArray
         get() {
             val even = look.slot?.let { lift(it.label) }
-            for (c in 0..2) restGains[c] = if (even == null) 1f else gainFor(exp(even[c]), look.slot?.level?.get(c) ?: 0.35)
+            for (c in 0..2) restGains[c] = if (even == null) 1f else gainFor(exp(even[c]), look.slot?.brightness ?: 0.35)
             return restGains
         }
     private val restGains = floatArrayOf(1f, 1f, 1f)
+    private val toNow = DoubleArray(3)
+    private val toOld = DoubleArray(3)
+    private val toBack = DoubleArray(3)
 
     private fun compose(scene: Scene, slot: Slot, shown: Double, frameLog: Double, x: Double, y: Double) {
         val b = scene.bridge
@@ -2276,12 +2300,18 @@ class ZoomCompositor(
         val even = lift(slot.label)
         for (c in 0..2) {
             val light = lightOf(scene, slot, even, c)
-            val ratio = exp((light - slot.tone[c] + scene.slackTone[c]).coerceIn(-0.6, 0.6))
-            val past = exp((light - scene.light[c]).coerceIn(-0.6, 0.6))
+            toNow[c] = light - slot.tone[c] + scene.slackTone[c]
+            toOld[c] = light - scene.light[c]
+        }
+        balance(toNow)
+        balance(toOld)
+        for (c in 0..2) {
+            val ratio = exp(toNow[c])
+            val past = exp(toOld[c])
             l.ratio[c] = ratio
-            l.nowGain[c] = gainFor(ratio, slot.level[c])
+            l.nowGain[c] = gainFor(ratio, slot.brightness)
             // La vecchia immagine e la nuova, corrette, in media sono chiare uguali
-            l.oldGain[c] = gainFor(past, slot.level[c] * ratio / past)
+            l.oldGain[c] = gainFor(past, slot.brightness * ratio / past)
         }
         l.backGain[3] = -1f
         if (!b.oldValid) {
