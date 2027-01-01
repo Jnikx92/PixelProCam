@@ -9298,7 +9298,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         Locale.US, "fusione %s%s: %d di %d scatti, rif. %d, fermi %s%%, rumore %.1f, %d ms%s",
                         burstPlan.reason, if (outcome.graphics) " grafica" else "", outcome.merged, outcome.captured, sharpest + 1,
                         outcome.still.joinToString("/") { "${(it * 100).roundToInt()}" }, outcome.noise, outcome.millis,
-                        if (outcome.graphics || FusionGl.trouble.isEmpty()) "" else " (${FusionGl.trouble})"
+                        if (outcome.graphics || FusionGl.trouble.isEmpty()) (if (outcome.steps.isEmpty()) "" else " [${outcome.steps}]") else " (${FusionGl.trouble})"
                     )
                 }
             }

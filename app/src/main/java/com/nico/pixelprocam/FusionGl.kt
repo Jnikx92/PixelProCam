@@ -52,26 +52,39 @@ internal class FusionGl private constructor(private val gl: Bench, private val w
     var measuredNoise = 0f
         private set
 
+    /** Quanto è durata ogni parte, in millesimi, per la diagnostica. La scheda grafica lavora per conto suo: il conto lo paga chi rilegge. */
+    private val spent = LinkedHashMap<String, Long>()
+    val steps: String get() = spent.entries.joinToString(" ") { "${it.key} ${it.value / 1_000_000}" }
+
+    inline fun <T> timed(name: String, work: () -> T): T {
+        val began = System.nanoTime()
+        try { return work() } finally { note(name, System.nanoTime() - began) }
+    }
+
+    fun note(name: String, ns: Long) { spent[name] = (spent[name] ?: 0L) + ns }
+
     /** Da quale bitmap parte: diventa il riferimento, ciò a cui gli altri si allineano. */
     fun setReference(bitmap: Bitmap) {
-        load(bitmap, reference)
+        timed("carico") { load(bitmap, reference) }
         pass(START, sum, BANDS) { it.texture("uSrc", 0, reference.texture) }
         pass(HALF, refHalf) { it.texture("uSrc", 0, reference.texture) }
-        readLuma(reference, moves.refLevels[0])
+        timed("luce") { readLuma(reference, moves.refLevels[0]) }
         moves.shrink(moves.refLevels)
         framesMerged = 1
     }
 
     /** Allinea [bitmap] al riferimento e la somma dove coincide. Finito, la bitmap non serve più. */
     fun addFrame(bitmap: Bitmap): BurstFusion.FrameReport {
-        load(bitmap, other)
+        timed("carico") { load(bitmap, other) }
         pass(HALF, otherHalf) { it.texture("uSrc", 0, other.texture) }
-        readLuma(other, moves.altLevels[0])
-        moves.shrink(moves.altLevels)
-        moves.align()
+        timed("luce") { readLuma(other, moves.altLevels[0]) }
+        timed("confronto") {
+            moves.shrink(moves.altLevels)
+            moves.align()
+        }
         loadGrid()
         val gains = channelGains()
-        val still = buildWeights(gains)
+        val still = timed("pesi") { buildWeights(gains) }
         val taken = still >= BurstFusion.MIN_STATIC_FRACTION
         if (taken) {
             GLES30.glEnable(GLES30.GL_BLEND)
@@ -90,11 +103,11 @@ internal class FusionGl private constructor(private val gl: Bench, private val w
 
     /** Scrive il risultato in [target]. Come [BurstFusion.writeResult]; [toneBoost] è la forza della curva notturna, 0 = nessuna. */
     fun finish(target: Bitmap, toneBoost: Float, cleanup: Float, sharpen: Float) {
-        val grain = if (cleanup > 0f || sharpen > 0f) remainingGrain() else FloatArray(256)
+        val grain = timed("grana") { if (cleanup > 0f || sharpen > 0f) remainingGrain() else FloatArray(256) }
         val grainTable = texture(GLES30.GL_NEAREST)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, grainTable)
         GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_R32F, 256, 1, 0, GLES30.GL_RED, GLES30.GL_FLOAT, floats(grain))
-        val tone = if (toneBoost > 0f) toneMap(toneBoost) else null
+        val tone = timed("toni") { if (toneBoost > 0f) toneMap(toneBoost) else null }
         val toneTable = IntArray(1)
         try {
             // Senza curva serve lo stesso qualcosa di valido da leggere: una tabella che non cambia niente
@@ -125,7 +138,7 @@ internal class FusionGl private constructor(private val gl: Bench, private val w
             }
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + 2)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, 0)
-            unload(other, target)
+            timed("lettura") { unload(other, target) }
         } finally {
             GLES30.glDeleteTextures(1, toneTable, 0)
             GLES30.glDeleteTextures(1, intArrayOf(grainTable), 0)

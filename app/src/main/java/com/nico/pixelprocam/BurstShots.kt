@@ -140,7 +140,11 @@ class BurstCapture(
 object BurstMerger {
 
     /** [still] = quanta parte di foto era ferma in ogni scatto aggiunto, da 0 a 1: sotto 0,28 lo scatto si butta. */
-    class Outcome(val merged: Int, val captured: Int, val millis: Long, val noise: Float, val still: List<Float>, val graphics: Boolean)
+    class Outcome(
+        val merged: Int, val captured: Int, val millis: Long, val noise: Float, val still: List<Float>, val graphics: Boolean,
+        /** Quanto è durata ogni parte, in millesimi. */
+        val steps: String = ""
+    )
 
     private class BitmapRows(private val bitmap: Bitmap) : BurstFusion.PixelSource, BurstFusion.PixelSink {
         override fun readRows(top: Int, rows: Int, out: IntArray) {
@@ -277,7 +281,7 @@ object BurstMerger {
                 fusion.setReference(target)
                 val still = ArrayList<Float>()
                 while (coming.isNotEmpty()) {
-                    val other = coming.removeFirst().get()
+                    val other = fusion.timed("apro") { coming.removeFirst().get() }
                     ask()
                     if (other == null) continue
                     if (other.width == w && other.height == h) still.add(fusion.addFrame(other).staticFraction)
@@ -290,7 +294,8 @@ object BurstMerger {
                     millis = SystemClock.elapsedRealtime() - started,
                     noise = fusion.measuredNoise,
                     still = still,
-                    graphics = true
+                    graphics = true,
+                    steps = fusion.steps
                 )
             }
         } finally {
