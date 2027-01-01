@@ -633,6 +633,7 @@ class ZoomCompositor(
         handUntilNs = 0L
         motionTrust = 0.0
         motionGain = 1.0
+        restZoom = Double.NaN
         backedNs = 0L
         lastBackNs = 0L
         look.back = 0
@@ -785,6 +786,7 @@ class ZoomCompositor(
 
         val before = look.slot
         val backed = plan.known && model.backLog < plan.frameLog && plan.frameLog > plan.shownLog + BACK_GAP
+        if (backed && !restZoom.isNaN()) memory.scale(restZoom, plan.shownZoom).let { if (it != 0.0) model.expect(it) }
         if (rushing) {
             bridge.rush()
             if (before != null && plan.known && slot.view != before.view) relight(screen, before)
@@ -950,7 +952,12 @@ class ZoomCompositor(
         learnTint()
         if (bridge.oldValid || comparison != null || nowNs < lastSettleNs + 100_000_000L) return
         lastSettleNs = nowNs
-        if (model.drift == 0.0 || !model.isIdle(nowNs) || newest { true }?.let { it.placed && it.ts >= watchUntil } != true) return
+        if (!model.isIdle(nowNs) || newest { true }?.let { it.placed && it.ts >= watchUntil } != true) return
+        if (model.drift == 0.0) {
+            restZoom = plan.shownZoom
+            return
+        }
+        restZoom = plan.shownZoom
         val d = model.settle()
         for (s in slots) s.shift -= d
         mini.rebase(d)
@@ -987,6 +994,8 @@ class ZoomCompositor(
     }
 
     private var tripTs = 0L
+    /** Zoom (ln, dichiarato) a cui ci si è fermati l'ultima volta: la scala vera riparte da lì. */
+    private var restZoom = Double.NaN
     private var tripView = -1
     private var tripFrames = 0
     private var lastSettleNs = 0L

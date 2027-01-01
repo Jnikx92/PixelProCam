@@ -104,6 +104,7 @@ class ZoomSyncModel {
         private const val DRIFT_RAMP_S = 0.20
         private const val DRIFT_S = 0.32
         private const val MAX_DRIFT = 0.40
+        private const val BACKED_NEAR = 0.12
     }
 
     /** Cosa disegnare in questo istante. */
@@ -304,8 +305,18 @@ class ZoomSyncModel {
         if (r == null && !lastWant.isNaN() && abs(zoomLog - min(lastWant, topLog)) > 0.06 &&
             lastVsyncNs - lastWantChangeNs > PAUSE_NS
         ) return@synchronized
+        // Lo sfondo ha già portato il mirino ben oltre questo fotogramma: conta solo l'immagine di dove si arriva
+        if (r == null && backed && !lastWant.isNaN() && abs(zoomLog - min(lastWant, topLog)) > BACKED_NEAR) return@synchronized
         driftExpected = false
         driftGoal = shift
+    }
+
+    /**
+     * Con lo sfondo il mirino arriva prima della fotocamera: se le altre volte, a questo zoom, l'immagine era [shift] più
+     * ingrandita del dichiarato ci si va subito, invece di assestarsi dopo.
+     */
+    fun expect(shift: Double) = synchronized(lock) {
+        if (ramp == null && backed) driftGoal = shift.coerceIn(-MAX_DRIFT, MAX_DRIFT)
     }
 
     /** Non c'è un fotogramma precedente con cui confrontarsi: la differenza resta quella di adesso, che viene restituita. */
