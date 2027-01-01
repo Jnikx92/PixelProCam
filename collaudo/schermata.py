@@ -1443,6 +1443,70 @@ def t_lock_twice(p):
         time.sleep(2)
 
 
+@test("Vibrazione: ogni comando si sente, una volta sola", "vibra")
+def t_buzz(p):
+    """Dal registro delle vibrazioni del telefono: quante ne ha chieste l'app dopo ogni tocco, e di che tipo."""
+    fresh(p, clear=True)
+    p.check_live("foto")
+
+    def log():
+        return [" ".join(x.split()) for x in p.sh("dumpsys vibrator_manager").splitlines() if p.pkg in x]
+
+    def kinds(lines):
+        return [(re.search(r"constant=(\w+)", x) or re.search(r"(effect=[^,|)]+)", x) or re.search(r"(\w+)", x)).group(1) for x in lines]
+
+    out, silent = [], []
+    sample = ""
+
+    def heard(name, act, settle=1.4):
+        nonlocal sample
+        before = log()
+        act()
+        time.sleep(settle)
+        after = log()
+        # Il registro ne tiene un numero limitato: conta che cosa c'è in più in fondo, o in cima
+        fresh_ones = [x for x in after if x not in before]
+        if fresh_ones:
+            sample = sample or fresh_ones[0][:260]
+            out.append(f"{name}: {'+'.join(kinds(fresh_ones))}")
+        else:
+            silent.append(name)
+
+    def tap(rid):
+        return lambda: p.tap(rid, settle=0.4)
+
+    def desc(text):
+        return lambda: tap_desc(p, text, settle=0.4)
+
+    heard("impostazioni", tap("btnCameraSettings"), 2.5)
+    if not log():
+        raise Skip("questo telefono emulato non tiene il registro delle vibrazioni")
+    heard("voce delle impostazioni", desc("Timer: 3"))
+    heard("voce rimessa", desc("Timer: Off"))
+    heard("Altro", desc("Altro"), 2.5)
+    heard("interruttore acceso", desc("Griglia"))
+    heard("interruttore spento", desc("Griglia"))
+    heard("chiudi impostazioni", desc(CLOSE), 2.5)
+    heard("stili", tap("btnStylesToggle"), 3)
+    heard("stili chiusi", tap("btnStylesToggle"), 2)
+    heard("numero dello zoom", lambda: p.tap_xy(*(lambda b: (b.l + b.w * 0.38, b.cy))(p.wait_id("zoomBar"))), 2)
+    heard("Zoom+", tap("btnOneHandZoom"), 2)
+    heard("Ritratto", desc("Modalità Ritratto"), 3)
+    heard("Foto", desc("Modalità Foto"), 3)
+    heard("Video", desc("Video"), 3)
+    heard("Foto dal gruppo in basso", desc("Foto"), 3)
+    heard("girare la fotocamera", tap("btnSwitchCamera"), 4)
+    heard("tornare dietro", tap("btnSwitchCamera"), 4)
+    b = picture(p)
+    heard("fuoco", lambda: p.tap_xy((b[0] + b[2]) // 2, b[1] + (b[3] - b[1]) // 3), 2)
+    heard("scatto", tap("btnShutter"), 3)
+    heard("condividi", tap("btnQuickShareToggle"), 2)
+    print("esempio del registro:", sample)
+    if silent:
+        raise Fail("senza vibrazione: " + ", ".join(silent) + " | " + "; ".join(out))
+    return "; ".join(out)
+
+
 @test("Icona: finite le feste passa da sola a quella definitiva", "icona")
 def t_icon(p):
     fresh(p)
