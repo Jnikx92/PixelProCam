@@ -912,6 +912,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (isTrial) {
+            CloseNotes.listen(this)
+            CloseNotes.story = { sessionStory() }
+            step("aperta" + if (savedInstanceState != null) " di nuovo" else "")
+        }
         // La fotocamera comincia a svegliarsi mentre si prepara la schermata, non dopo
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             ProcessCameraProvider.getInstance(this)
@@ -1282,6 +1287,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         cameraWasStopped = true
         leftAtMs = SystemClock.elapsedRealtime()
         super.onStop()
+        step("in secondo piano")
+        if (isTrial && SystemClock.elapsedRealtime() - storyKeptMs > 3_000L) {
+            storyKeptMs = SystemClock.elapsedRealtime()
+            val story = sessionStory()
+            runPhotoJob { CloseNotes.keep(applicationContext, story) }
+        }
         // A schermo spento sopra il blocco non deve restare niente
         if (onLockScreen) finish()
     }
@@ -6553,6 +6564,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         haptics.click(binding.primaryModeSwitch)
         closePanels()
         isVideoMode = false
+        step("foto")
         syncNightQuickMode()
         startCameraTransition()
         enterSection()
@@ -6573,6 +6585,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         haptics.click(binding.primaryModeSwitch)
         closePanels()
         isVideoMode = true
+        step("video")
         syncNightQuickMode()
         startCameraTransition()
         enterSection()
@@ -6616,6 +6629,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         currentFrontHwZoom = -1f
         lastSentRearHwZoom = -1f
         isFrontCamera = goingToFront
+        step(if (goingToFront) "fotocamera davanti" else "fotocamera dietro")
         syncNightQuickMode()
         if (enterSection()) syncStage()
         if (isFrontCamera) {
@@ -7383,6 +7397,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         setManualVisible(false)
         hideFocus()
         resetManualControls(applyNow = false)
+        step("modalità ${mode.label}${if (isFrontCamera) " davanti" else ""}")
 
         // Impostazioni dedicate per ogni modalità GCam (rispettando il sensore se bloccato)
         val targetZoom = openingZoom(mode, zoomNow)
@@ -7418,6 +7433,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         if (activeRecording != null || subMode == currentVideoSubMode) return
         haptics.click(view)
         currentVideoSubMode = subMode
+        step("modalità ${subMode.label}")
         nightSightQuickMode = if (subMode == VideoSubMode.NIGHT) NightSightQuickMode.ON else NightSightQuickMode.AUTO
         enterSection()
         setManualVisible(false)
@@ -9455,6 +9471,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                 pending = pending.withAudioEnabled()
             }
+            step("registra: " + filmAsked())
             recording = pending.start(ContextCompat.getMainExecutor(this), onEvent)
             activeRecording = recording
             stopAsked = false
@@ -10185,6 +10202,38 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         refreshScreen()
     }
 
+    // ---- che cosa è successo in questa sessione: serve se l'app si chiude di colpo, e alla diagnostica fatta dopo averla riaperta
+
+    private val steps = java.util.ArrayDeque<String>()
+    private var storyKeptMs = 0L
+
+    /** Un passo di chi usa l'app (modalità, fotocamera, registrazione), con l'ora. Solo nell'app di prova. */
+    private fun step(what: String) {
+        if (!isTrial) return
+        synchronized(steps) {
+            steps.addLast("${SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())} $what")
+            while (steps.size > 60) steps.removeFirst()
+        }
+    }
+
+    private fun sessionStory(): String = buildString {
+        fun part(name: String, lines: () -> List<String>) {
+            val all = try { lines() } catch (_: Throwable) { emptyList() }
+            if (all.isNotEmpty()) append(name).append(":\n").append(all.joinToString("") { "    ${it.take(420)}\n" })
+        }
+        part("Passi") { synchronized(steps) { steps.toList() } }
+        part("Ultimi zoom") { zoomFollower?.diary?.lines().orEmpty() }
+        part("Misure del mirino") { viewfinderLog?.lines().orEmpty() }
+        part("Eventi") { shotLog.eventLines() }
+        part("Scatti") { shotLog.lines() }
+    }
+
+    /** La misura del video che si è chiesta e quella che la fotocamera ha dato. */
+    private fun filmAsked(): String = videoCapture?.let { v ->
+        val got = try { v.selectedQuality?.let { q -> mapOf(Quality.UHD to "4K", Quality.FHD to "Full HD", Quality.HD to "HD")[q] ?: "altro" } } catch (_: Throwable) { null }
+        "scelto ${if (videoTargetSize().first > 1920) "4K" else "Full HD"} a ${realVideoFps()}, avuto ${got ?: "?"}"
+    } ?: "-"
+
     // Rapporto tecnico: cosa espone davvero questo telefono alle app (lenti, estensioni, formati, fps, zoom)
     private fun shareCameraDiagnostics() {
         showStatus("Preparo la diagnostica fotocamera...")
@@ -10203,10 +10252,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             "Ultra HDR richiesto/attivo" to "$ultraHdrEnabled / $activePhotoUsingUltraHdr",
             "Immagini al secondo chieste" to ((if (isVideoMode) activeVideoLockedFpsRange else activePhotoPreviewFpsRange)?.toString() ?: "decide il telefono"),
             "Immagini dalla fotocamera" to (zoomFollower?.frameSize ?: "-"),
-            "Filmato" to (videoCapture?.let { v ->
-                val got = try { v.selectedQuality?.let { q -> mapOf(Quality.UHD to "4K", Quality.FHD to "Full HD", Quality.HD to "HD")[q] ?: "altro" } } catch (_: Throwable) { null }
-                "scelto ${if (videoTargetSize().first > 1920) "4K" else "Full HD"} a ${realVideoFps()}, avuto ${got ?: "?"}"
-            } ?: "-"),
+            "Filmato" to filmAsked(),
             "Lenti chieste in anticipo di" to (zoomFollower?.wakes ?: "-"),
             "Zoom" to String.format(Locale.US, "%.2f (hw %.2f-%.2f)", desiredZoomRatio, minZoomRatio, maxHardwareZoomRatio),
             "Zoom override HAL" to supportsZoomSettingsOverride.toString(),

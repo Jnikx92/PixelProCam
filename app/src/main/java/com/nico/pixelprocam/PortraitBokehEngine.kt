@@ -166,15 +166,14 @@ class PortraitBokehEngine {
         }
     }
 
+    /**
+     * Prepara i due riconoscitori senza farli lavorare. Provarli con un'immagine minuscola e vuota, sul Pixel 11 Pro XL, faceva chiudere
+     * l'app appena si apriva Ritratto: un errore nel codice nativo non si può intercettare. Lavorano solo sulle foto vere.
+     */
     fun warmupNeuralModels() {
         if (!warmupTriggered.compareAndSet(false, true)) return
-        try {
-            // Mai liberarla a mano: il riconoscimento la legge dopo, da un suo thread, e trovandola vuota farebbe chiudere l'app
-            val img = InputImage.fromBitmap(Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888), 0)
-            getOrCreateSelfieSegmenter()?.process(img)
-            getOrCreateSubjectSegmenter()?.process(img)
-        } catch (_: Throwable) {
-        }
+        getOrCreateSelfieSegmenter()
+        getOrCreateSubjectSegmenter()
     }
 
     fun close() {
