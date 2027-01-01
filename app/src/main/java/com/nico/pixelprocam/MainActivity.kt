@@ -3841,10 +3841,13 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         }
 
         val facts = activeFacts
-        if (facts != null && facts.video == null) {
+        // Anche quelli dell'altra fotocamera: leggendoli girandola, nei video, l'animazione si fermava un attimo
+        val other = cameraProvider?.let { CameraFacts.of(it, if (isFrontCamera) CameraSelector.DEFAULT_BACK_CAMERA else CameraSelector.DEFAULT_FRONT_CAMERA) }
+        val unread = listOfNotNull(facts, other).filter { it.video == null }
+        if (unread.isNotEmpty()) {
             // In Foto i limiti del video servono solo al pannello Impostazioni: si leggono senza fermare il mirino
             Thread({
-                facts.readVideo()
+                for (f in unread) f.readVideo()
                 runOnUiThread { if (!isDestroyed && activeFacts === facts) refreshScreen() }
             }, "GcamPro-Limiti").start()
         }
@@ -7403,7 +7406,9 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
             setStylesPanelVisible(false)
             setManualVisible(false)
             hideFocus()
-            activeFacts?.readVideo()
+            // Le voci dei video servono solo nei video. In Foto le si leggeva lo stesso, qui: aprendo il pannello appena partita l'app si
+            // aspettava il telefono, e l'animazione cominciava con uno scatto
+            if (isVideoMode) activeFacts?.readVideo()
             hushHandleNow()
             syncRows()
             sheet.openUp(Motion.wanted)
