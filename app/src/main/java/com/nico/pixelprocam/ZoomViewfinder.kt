@@ -101,9 +101,28 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
     private val glThread = HandlerThread(name, -4).apply { start() }
     private val glHandler = Handler(glThread.looper)
     // Anche nei video il confronto si fa altrove: sul posto teneva fermo il mirino a ogni fotogramma. Vedi [filmFrame]
-    private val alignWorker = Executors.newSingleThreadExecutor { job -> Thread(job, "GcamPro-Lenti") }
+    private val alignWorker = Executors.newSingleThreadExecutor { job ->
+        Thread({
+            // Da questo confronto dipende dove va la prossima immagine: sui core veloci, come chi la disegna
+            try {
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY)
+            } catch (_: Throwable) {
+            }
+            pace?.join()
+            job.run()
+        }, "GcamPro-Lenti")
+    }
+    /** Il ritmo del lavoro, da dire ad Android: vedi [WorkPace]. Si sceglie prima di aprire la fotocamera. */
+    @Volatile var pace: WorkPace? = null
+        set(value) {
+            field = value
+            if (value != null) glHandler.post { value.join() }
+        }
     val executor: Executor = Executor { cmd -> glHandler.post(cmd) }
 
+    /** La scheda grafica e il suo programma di controllo, per la diagnostica. */
+    @Volatile var graphics = ""
+        private set
     /** Fotogrammi realmente disegnati: se dopo il bind resta fermo, MainActivity torna al mirino classico. */
     @Volatile var framesRendered: Long = 0L
         private set
@@ -227,11 +246,13 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
     private val step: Runnable = Runnable {
         val input = activeInput
         if (isReleased || !isLoopRunning || input == null || outputs.isEmpty()) return@Runnable
+        val began = System.nanoTime()
         // Nei video i fotogrammi si agganciano appena arrivano, per dare al filmato una cadenza esatta
         if (painter == null) latch(input)
         drawScreens(vsyncNs, force = false)
         releaseFilm()
         compare()
+        pace?.report(System.nanoTime() - began, periodNs)
         if (model.isIdle(System.nanoTime()) && !compositor.animating) {
             isLoopRunning = false
             Choreographer.getInstance().removeFrameCallback(vsyncCallback)
@@ -490,6 +511,7 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
                 glState = -1
             } catch (_: Throwable) {
             } finally {
+                pace?.close()
                 alignWorker.shutdownNow()
                 glThread.quitSafely()
             }
@@ -638,6 +660,7 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
     private fun onVideoFrame(input: Input, painter: ZoomPainter) {
         val count = input.pending
         input.pending = 0
+        val began = System.nanoTime()
         repeat(count) {
             try {
                 makeDummyCurrent()
@@ -673,6 +696,7 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
                 recover(e)
             }
         }
+        if (count > 0) pace?.report((System.nanoTime() - began) / count, model.frameNs())
     }
 
     /**
@@ -706,6 +730,7 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
     private fun writeWaiting(painter: ZoomPainter) {
         val ts = compositor.filmWaiting
         val source = compositor.filmMatrix ?: return
+        makeDummyCurrent()
         val whole = compositor.prepareRecording(ts)
         film(source, ts) { painter.paintRecording(compositor, it, if (whole) -1 else 0) }
         compositor.filmDone()
@@ -855,6 +880,7 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
         )
         check(dummySurface != EGL14.EGL_NO_SURFACE) { "eglCreatePbufferSurface" }
         makeDummyCurrent()
+        graphics = "${GLES20.glGetString(GLES20.GL_RENDERER).orEmpty()}, ${GLES20.glGetString(GLES20.GL_VERSION).orEmpty()}"
         compositor.readsLater = GLES20.glGetString(GLES20.GL_VERSION).orEmpty().startsWith("OpenGL ES 3")
         if (painter != null) {
             painter.setUp()

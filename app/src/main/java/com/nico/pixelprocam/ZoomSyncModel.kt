@@ -692,6 +692,9 @@ class ZoomSyncModel {
         (max(latencyNs, frameIntervalNs * 2.4).coerceIn(MIN_LATENCY_NS, MAX_LATENCY_NS) / 1e6).toFloat()
     }
 
+    /** Tempo tra due fotogrammi della fotocamera, in media. */
+    fun frameNs(): Long = synchronized(lock) { frameIntervalNs.toLong() }
+
     /** Fotogrammi al secondo reali del mirino misurati dai CaptureResult. */
     fun measuredFps(): Float = synchronized(lock) { (1e9 / frameIntervalNs).toFloat() }
 

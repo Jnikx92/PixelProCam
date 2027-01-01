@@ -69,6 +69,47 @@ object CameraDiagnostics {
         return sb.toString()
     }
 
+    /** Processore, memoria e temperatura in questo momento. Ogni voce è protetta: non tutti i telefoni le lasciano leggere. */
+    fun describePhone(context: Context): List<Pair<String, String>> {
+        fun read(block: () -> String): String = try {
+            block()
+        } catch (_: Exception) {
+            "non leggibile"
+        }
+        return listOf(
+            "Processore" to read {
+                val cores = Runtime.getRuntime().availableProcessors()
+                val speeds = (0 until cores).mapNotNull {
+                    java.io.File("/sys/devices/system/cpu/cpu$it/cpufreq/cpuinfo_max_freq").takeIf { f -> f.canRead() }?.readText()?.trim()?.toLongOrNull()
+                }
+                "$cores core" + (if (speeds.isEmpty()) "" else speeds.groupingBy { it }.eachCount().entries.sortedByDescending { it.key }
+                    .joinToString(prefix = ": ") { (hz, n) -> String.format(Locale.US, "%d da %.2f GHz", n, hz / 1e6) }) +
+                    (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) ", ${Build.SOC_MANUFACTURER} ${Build.SOC_MODEL}" else "")
+            },
+            "Memoria del telefono" to read {
+                val info = android.app.ActivityManager.MemoryInfo()
+                (context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager).getMemoryInfo(info)
+                String.format(Locale.US, "%.1f GB, liberi %.1f GB", info.totalMem / 1e9, info.availMem / 1e9)
+            },
+            "Memoria usata dall'app" to read {
+                val m = android.os.Debug.MemoryInfo()
+                android.os.Debug.getMemoryInfo(m)
+                "${m.totalPss / 1024} MB, grafica ${m.getMemoryStat("summary.graphics")?.toLongOrNull()?.div(1024) ?: "?"} MB"
+            },
+            "Temperatura" to read {
+                val power = context.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+                val state = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) when (power.currentThermalStatus) {
+                    android.os.PowerManager.THERMAL_STATUS_NONE -> "normale"
+                    android.os.PowerManager.THERMAL_STATUS_LIGHT -> "tiepido"
+                    android.os.PowerManager.THERMAL_STATUS_MODERATE -> "caldo, il telefono comincia a rallentare"
+                    else -> "molto caldo (${power.currentThermalStatus})"
+                } else "?"
+                val room = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) power.getThermalHeadroom(0) else Float.NaN
+                state + if (room.isNaN()) "" else String.format(Locale.US, ", %.0f%% del limite", room * 100)
+            }
+        )
+    }
+
     fun saveToDownloads(context: Context, report: String): Uri? {
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val values = ContentValues().apply {
@@ -115,6 +156,17 @@ object CameraDiagnostics {
         line("sensore mm") {
             c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)?.let { "${it.width} x ${it.height}" }
         }
+        line("punti del sensore") {
+            val size = c.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE) ?: return@line null
+            val mm = c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+            val whole = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) c.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE_MAXIMUM_RESOLUTION) else null
+            fun pitch(w: Int) = if (mm == null) "" else String.format(Locale.US, " da %.2f micron", mm.width * 1000 / w)
+            "${size.width}x${size.height}${pitch(size.width)}" + (whole?.let { ", interi ${it.width}x${it.height}${pitch(it.width)}" } ?: "")
+        }
+        line("punti uniti insieme") { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) c.get(CameraCharacteristics.SENSOR_INFO_BINNING_FACTOR) else null }
+        line("filtro colore") { c.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT) }
+        line("versione del produttore") { c.get(CameraCharacteristics.INFO_VERSION) }
+        line("voci del produttore") { c.keys.map { it.name }.filterNot { it.startsWith("android.") }.take(80).joinToString() }
         line("fuoco minimo (diottrie)") { c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) }
         line("ISO") { c.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)?.let { "${it.lower}-${it.upper}" } }
         line("ISO analogico max") { c.get(CameraCharacteristics.SENSOR_MAX_ANALOG_SENSITIVITY) }

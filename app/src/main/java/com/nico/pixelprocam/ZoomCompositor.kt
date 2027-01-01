@@ -233,6 +233,16 @@ class ZoomCompositor(
         private val posBuffer = floatBuffer(QUAD_POS)
         private val texBuffer = floatBuffer(QUAD_TEX)
 
+        private val COLOR_ONLY = intArrayOf(GLES20.GL_COLOR_ATTACHMENT0)
+
+        /**
+         * Ciò che c'era in questa immagine non serve più: la si ridisegna tutta. Le schede grafiche dei telefoni lavorano a
+         * riquadri, e senza saperlo li ricaricherebbero dalla memoria prima di ogni disegno: in 4K sono 33 MB per volta.
+         */
+        fun startOver(modern: Boolean) {
+            if (modern) GLES30.glInvalidateFramebuffer(GLES20.GL_FRAMEBUFFER, 1, COLOR_ONLY, 0) else GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+        }
+
         /** Disegna un rettangolo grande quanto la superficie attiva. */
         fun quad(position: Int, texCoord: Int) {
             GLES20.glEnableVertexAttribArray(position)
@@ -456,6 +466,10 @@ class ZoomCompositor(
      * secondo, e il video ne mostrava 30 invece di 60.
      */
     @Volatile var readsLater = false
+        set(value) {
+            field = value
+            mini.modern = value
+        }
     private var reading: Comparison? = null
     private var readFence = 0L
     private var readBuffer = 0
@@ -742,6 +756,7 @@ class ZoomCompositor(
 
     private fun copy(cameraTexture: Int, to: Picture, w: Int, h: Int) {
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, to.fbo)
+        startOver(readsLater)
         GLES20.glViewport(0, 0, w, h)
         GLES20.glUseProgram(copyProgram)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
@@ -1900,6 +1915,7 @@ class ZoomCompositor(
         val pass = plain ?: return
         val before = look.slot ?: return
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, target.fbo)
+        startOver(readsLater)
         GLES20.glViewport(0, 0, width, height)
         bind(pass, IDENTITY, scene)
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
@@ -1936,6 +1952,8 @@ class ZoomCompositor(
 
     /** Di quanto correggere (ln) una lente perché abbia la luce e i colori della principale: l'hanno detto i passaggi di prima. */
     private fun lift(label: String): DoubleArray? {
+        // In Foto la correzione arriverà insieme a quella del file salvato: il mirino non deve promettere colori diversi
+        if (!films) return null
         val zone = zoneOf(0.0)
         val main = (if (declared.size > 1) memory.home(zone) else "fascia$zone") ?: return null
         return if (label == main) null else memory.evenOut(main, label)

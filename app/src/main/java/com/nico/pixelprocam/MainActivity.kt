@@ -1706,7 +1706,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun initCameraX() {
         cameraStartRequested = true
         if (zoomSyncEnabled && zoomSyncProcessor == null) {
-            zoomSyncProcessor = ZoomSyncPreviewProcessor().also { it.viewfinder.log = viewfinderLog; it.viewfinder.warmUp() }
+            zoomSyncProcessor = ZoomSyncPreviewProcessor().also { it.viewfinder.log = viewfinderLog; it.viewfinder.pace = workPace(); it.viewfinder.warmUp() }
         }
         val providerFuture = ProcessCameraProvider.getInstance(this)
         providerFuture.addListener({
@@ -3335,7 +3335,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun fluidViewfinderWanted(): Boolean {
         if (!zoomSyncEnabled || zoomSyncFailedThisSession || simpleSession || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
         if (zoomSyncKey in zoomSyncRefused) return false
-        val processor = zoomSyncProcessor ?: ZoomSyncPreviewProcessor().also { it.viewfinder.log = viewfinderLog; zoomSyncProcessor = it }
+        val processor = zoomSyncProcessor ?: ZoomSyncPreviewProcessor().also {
+            it.viewfinder.log = viewfinderLog
+            it.viewfinder.pace = workPace()
+            zoomSyncProcessor = it
+        }
         if (processor.viewfinder.prepare(timeoutMs = 900L)) return true
         // Se è solo lenta si riprova al prossimo aggancio
         if (processor.viewfinder.isUnavailable) zoomSyncFailedThisSession = true
@@ -9853,8 +9857,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     /** I programmi grafici dei video si preparano una volta sola: rifarli a ogni passaggio Foto/Video allungava l'attesa. */
     private fun videoGraphics(): AppleGradeSurfaceProcessor = videoProcessor ?: AppleGradeSurfaceProcessor().also {
         it.viewfinder.log = viewfinderLog
+        it.viewfinder.pace = workPace()
         videoProcessor = it
     }
+
+    /** Il mirino dice ad Android quanto lavora, così ha i core veloci quando servono: vedi [WorkPace]. */
+    private fun workPace() = WorkPace(
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) getSystemService(android.os.PerformanceHintManager::class.java) else null
+    )
 
     private fun releaseActiveVideoGlEffect() {
         isVideoGlEffectActive = false
@@ -10291,6 +10301,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             "Miniatura oltre 15x" to (if (secondCameraMiniature) "seconda ripresa" else "disegnata dal mirino"),
             "Ultimi zoom" to (follower?.diary?.lines()?.takeIf { it.isNotEmpty() }?.joinToString("") { "\n    $it" } ?: "-"),
             "Lenti imparate" to (follower?.lensMemory?.save()?.ifEmpty { null } ?: "-"),
+            "Luce e colori tra le lenti" to (follower?.lensMemory?.describeTints()?.ifEmpty { null } ?: "ancora nessuna misura"),
+            "Grafica" to (follower?.graphics?.ifEmpty { null } ?: "-"),
+            "Ritmo del mirino" to (follower?.pace?.let {
+                String.format(Locale.US, "%s, di solito %.1f ms per immagine, al massimo %.1f", if (it.active) "comunicato ad Android" else "non comunicato", it.usualMs, it.longestMs)
+            } ?: "-"),
             "Sguardi larghi per il riquadro" to (follower?.glances?.toString() ?: "-"),
             "Misure del mirino" to (viewfinderLog?.lines()?.takeIf { it.isNotEmpty() }?.joinToString("") { "\n    $it" } ?: "-"),
             "Ultima esposizione" to String.format(Locale.US, "ISO %d, %.1f ms", lastAutoIso, lastAutoExposureNs / 1_000_000.0),
@@ -10314,6 +10329,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             "Schermo" to String.format(Locale.US, "%.0f x %.0f dp, alto %.0f, basso %.0f", binding.rootLayout.width / dens, binding.rootLayout.height / dens, insetTopPx / dens, insetBottomPx / dens),
             "Ultimo messaggio" to lastStatus,
             "Memoria app" to "${Runtime.getRuntime().maxMemory() / 1_048_576} MB"
+        ) + CameraDiagnostics.describePhone(this) + listOf(
+            "Fine sessione" to SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
         ) + shotLog.eventLines().map { "Evento" to it } +
             shotLog.lines().mapIndexed { i, line -> "Scatto ${i + 1}" to line }
         runPhotoJob {

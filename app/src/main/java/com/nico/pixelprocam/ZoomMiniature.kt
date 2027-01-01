@@ -183,6 +183,8 @@ class ZoomMiniature {
     /** Zoom (ln, come sui pulsanti) inquadrato dal riquadro in questo momento. */
     @Volatile var windowLog = WINDOW_LOG
         private set
+    /** Questa scheda grafica sa l'OpenGL ES 3. */
+    var modern = false
     /** C'è almeno un'immagine ampia da mettere attorno. */
     @Volatile var hasWide = false
         private set
@@ -232,6 +234,7 @@ class ZoomMiniature {
             if (log > k.log + SAME_WIDTH && ts - k.goodTs in 0L..BACK_FRESH_NS) return
         }
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, k.fbo)
+        ZoomCompositor.startOver(modern)
         GLES20.glViewport(0, 0, k.width, k.height)
         GLES20.glUseProgram(keepProgram)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
