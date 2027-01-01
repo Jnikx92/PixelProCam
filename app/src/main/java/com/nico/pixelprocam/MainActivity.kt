@@ -165,6 +165,11 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         /** Due cambi di fila entro questo tempo: il secondo aspetta un attimo, nel caso ne arrivi un terzo. */
         const val REOPEN_AGAIN_MS = 600L
         const val REOPEN_WAIT_MS = 140L
+        /**
+         * Agganciare la Notturna del telefono ferma la schermata per due decimi buoni, e CameraX lo può fare solo lì: nella registrazione
+         * del 1/1 toccando il nome non si muoveva niente per 0,22 s. Prima si lascia arrivare il tasto, poi si aggancia, a schermo fermo.
+         */
+        const val SLOW_BIND_MS = 120L
         /** Fuori dall'app per più di così, tornarci è riaprirla. */
         const val REOPENED_MS = 180_000L
         /** Dopo quanto tempo senza toccare niente uno stile si toglie da solo. */
@@ -2845,7 +2850,8 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         }
         pendingRebindRunnable = runnable
         val again = SystemClock.elapsedRealtime() - boundAtMs < REOPEN_AGAIN_MS
-        val wait = if (delayMs == 0L && again) REOPEN_WAIT_MS else delayMs
+        val slow = Motion.wanted && resolveExtensionForCurrentPhotoMode() != ExtensionMode.NONE
+        val wait = if (delayMs == 0L) max(if (again) REOPEN_WAIT_MS else 0L, if (slow) SLOW_BIND_MS else 0L) else delayMs
         if (wait == 0L) mainHandler.postAtFrontOfQueue(runnable) else mainHandler.postDelayed(runnable, wait)
     }
 
