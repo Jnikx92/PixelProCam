@@ -67,20 +67,6 @@ class ZoomViewfinderTest {
 
     private fun note(text: String) = Log.i("GcamProTest", text)
 
-    /** Le macchie di un'immagine, da guardare: il blu, un punto ogni STEP. */
-    private fun keepPicture(name: String, blue: ByteArray) {
-        try {
-            val w = W / STEP
-            val h = H / STEP
-            val px = IntArray(w * h) { i -> val v = blue[(i / w * STEP) * W + (i % w) * STEP].toInt() and 255; (255 shl 24) or (v shl 16) or (v shl 8) or v }
-            val dir = java.io.File(androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext.getExternalFilesDir(null), "prove").apply { mkdirs() }
-            java.io.FileOutputStream(java.io.File(dir, "$name.png")).use {
-                android.graphics.Bitmap.createBitmap(px, w, h, android.graphics.Bitmap.Config.ARGB_8888).compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
-            }
-        } catch (_: Exception) {
-        }
-    }
-
     /** Macchie casuali grandi, medie e piccole, senza motivi che si ripetono: servono ad allineare le immagini. */
     private val spots = scatter(5, 26 to 50, 9 to 45, 3 to 130)
 
@@ -517,7 +503,6 @@ class ZoomViewfinderTest {
                     onGl(view) { view.describe() }
                 )
             )
-            keepPicture("riquadro_${where.replace(' ', '_')}_${System.currentTimeMillis() % 100000}", frame.pattern)
             assertTrue("$where: nella miniatura non c'è la vista ampia (somiglianza ${m[3]})", m[3] > 0.7)
             assertEquals("$where: zoom della miniatura", 8.0 * TRUTH[2], m[0], 0.5)
             // Il riquadro è largo un ottavo del campo a 1x: qui 0.02 è il 16% del riquadro

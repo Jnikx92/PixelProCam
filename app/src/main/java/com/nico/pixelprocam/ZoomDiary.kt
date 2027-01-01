@@ -27,6 +27,7 @@ class ZoomDiary {
     private var prevLog = Double.NaN
     private var prevNs = 0L
     private var troubles = 0
+    private val screens = java.util.TreeMap<Int, Int>()
     private var lastTrouble = ""
 
     /** Una nuova immagine sullo schermo: [askedNs] = momento dell'ultimo tocco sullo zoom. */
@@ -70,8 +71,16 @@ class ZoomDiary {
         lastTrouble = text.take(160)
     }
 
+    /** A quante immagini al secondo lavorava lo schermo subito dopo uno zoom, quando gli si chiede il massimo. */
     @Synchronized
-    fun lines(): List<String> = trips() + (if (troubles > 0) listOf("errori del disegno: $troubles, ultimo $lastTrouble") else emptyList())
+    fun screen(hz: Float) {
+        if (hz > 1f) screens.merge(Math.round(hz), 1, Int::plus)
+    }
+
+    @Synchronized
+    fun lines(): List<String> = trips() +
+        (if (screens.isNotEmpty()) listOf("schermo durante gli zoom: " + screens.entries.joinToString(", ") { "${it.key} Hz (${it.value})" }) else emptyList()) +
+        (if (troubles > 0) listOf("errori del disegno: $troubles, ultimo $lastTrouble") else emptyList())
 
     private fun trips(): List<String> = (past + listOfNotNull(trip)).map { t ->
         String.format(

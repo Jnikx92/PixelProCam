@@ -528,6 +528,11 @@ internal class FusionGl private constructor(private val gl: Bench, private val w
             }
             return try {
                 check(max(w, h) <= b.biggest) { "foto troppo grande" }
+                // Se l'ultima volta qualcosa è andato storto a metà, qui non ne deve restare niente
+                GLES30.glDisable(GLES30.GL_BLEND)
+                GLES30.glDisable(GLES30.GL_SCISSOR_TEST)
+                GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0)
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
                 while (GLES30.glGetError() != GLES30.GL_NO_ERROR) Unit
                 FusionGl(b, w, h, threads).use(work)
             } catch (t: Throwable) {

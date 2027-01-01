@@ -76,6 +76,14 @@ class PortraitBokehEngine(private val sight: Sight) {
 
     companion object {
         private const val VOGEL_TAPS = 48
+        /** Quanta parte dei dintorni del punto a fuoco dev'essere del soggetto perché sia certamente lui. */
+        private const val SURELY_IN = 0.60f
+        /** Dove comincia e dove finisce di ammorbidirsi il corpo, in mezze larghezze del viso dal suo centro, e quanto al massimo. */
+        private const val BODY_FROM = 1.7f
+        private const val BODY_TO = 3.8f
+        private const val BODY_MOST = 0.75f
+        /** Da questa distanza in poi uno sfondo è sfocato del tutto (vedi [blurAmount]). */
+        private const val FULL_BLUR_Z = 0.2401f
         private const val GOLDEN_ANGLE = 2.3999632297286533
         private const val TWO_PI = (2.0 * PI).toFloat()
         private const val LIN_LUT_SIZE = 16384
@@ -234,11 +242,12 @@ class PortraitBokehEngine(private val sight: Sight) {
         // - 1x grandangolo: bokeh Auto sobrio e naturale (quadri/mobili riconoscibili, manuale f/1.4 resta spinto)
         // - 2x ritratto classico: bilanciamento naturale stile Pixel (credenza morbida ma non completamente fusa)
         // - 5x periscopio: bokeh computazionale leggero in Auto perché la lente 5x genera già PdC ottica reale!
+        // Misurata sui ritratti fatti da Nico con la Fotocamera Pixel (1/1/2027): un bordo dello sfondo diventa largo l'1,7% della foto
         val focalFactor = when {
-            isFrontCamera -> if (isAuto) 0.68f else 0.85f
-            zoomRatio <= 1.28f -> if (isAuto) 0.50f else 0.72f
-            zoomRatio <= 3.1f -> if (isAuto) 0.92f else 1.00f
-            else -> if (isAuto) 0.74f else 1.05f
+            isFrontCamera -> if (isAuto) 0.52f else 0.85f
+            zoomRatio <= 1.28f -> if (isAuto) 0.52f else 0.72f
+            zoomRatio <= 3.1f -> if (isAuto) 0.68f else 1.00f
+            else -> if (isAuto) 0.56f else 1.05f
         }
         val minAutoRadius = if (isFrontCamera || zoomRatio <= 1.28f) 0.0075f else 0.0105f
 
@@ -488,6 +497,7 @@ class PortraitBokehEngine(private val sight: Sight) {
             null
         }
         val layers = splitDepthLayers(depthResult, matte, mw, mh, isPerson = subjectType == SubjectType.PERSON)
+        val body = if (subjectType == SubjectType.PERSON) bodySoftness(matte?.alphaMap(mw, mh) ?: subjectMask, mw, mh) else null
 
         // 5. Sfondo sfocato in LUCE LINEARE (disco a 48 campioni) guidato dalla mappa 3D Z(x, y)
         val blurScale = min(1f, 840f / max(fullW, fullH).toFloat())
@@ -501,6 +511,7 @@ class PortraitBokehEngine(private val sight: Sight) {
 
         val bgBlurredPixels: IntArray
         val nearBackground: IntArray?
+        var softened: IntArray? = null
         try {
             val blurPixels = IntArray(bw * bh)
             blurSrcBmp.getPixels(blurPixels, 0, bw, 0, 0, bw, bh)
@@ -516,6 +527,7 @@ class PortraitBokehEngine(private val sight: Sight) {
                 bloomBoost = effectiveBloom
             )
             nearBackground = matte?.let { localBackground(blurPixels, it.alphaMap(bw, bh), bgBlurredPixels, bw, bh) }
+            if (body != null) softened = soften(blurPixels, bw, bh)
         } finally {
             if (blurSrcBmp !== bitmap && !blurSrcBmp.isRecycled) {
                 blurSrcBmp.recycle()
@@ -530,6 +542,8 @@ class PortraitBokehEngine(private val sight: Sight) {
             matte = matte,
             blurred = bgBlurredPixels,
             nearBackground = nearBackground,
+            body = body,
+            softened = softened,
             bw = bw,
             bh = bh,
             popGain = when {
@@ -626,7 +640,7 @@ class PortraitBokehEngine(private val sight: Sight) {
      */
     private fun composite(
         bitmap: Bitmap, layers: DepthLayers, mw: Int, mh: Int, matte: MatteRefiner?,
-        blurred: IntArray, nearBackground: IntArray?, bw: Int, bh: Int,
+        blurred: IntArray, nearBackground: IntArray?, body: FloatArray?, softened: IntArray?, bw: Int, bh: Int,
         popGain: Float, sharpAmount: Float, sharpDeadzone: Float
     ) {
         val fullW = bitmap.width
@@ -640,8 +654,15 @@ class PortraitBokehEngine(private val sight: Sight) {
         val below = Array(bands) { i ->
             IntArray(fullW).also { bitmap.getPixels(it, 0, fullW, 0, min(fullH - 1, (i + 1) * bandRows), fullW, 1) }
         }
-        val invW = 1f / max(1, fullW - 1).toFloat()
         val invH = 1f / max(1, fullH - 1).toFloat()
+        // Dove cade ogni colonna nelle mappe piccole e nello sfondo sfocato: è uguale per tutte le righe
+        val mapColumn = Columns(fullW, mw)
+        val blurColumn = Columns(fullW, bw)
+        val mapAt = mapColumn.at
+        val mapPart = mapColumn.part
+        val blurAt = blurColumn.at
+        val blurPart = blurColumn.part
+        val shoulders = body != null && softened != null
 
         PhotoWorkers.rows(fullH, bandRows) { top, rows ->
             val band = top / bandRows
@@ -652,69 +673,71 @@ class PortraitBokehEngine(private val sight: Sight) {
             System.arraycopy(below[band], 0, pixels, (rows + 1) * fullW, fullW)
             val out = IntArray(rows * fullW)
             val alphaRow = FloatArray(fullW)
+            val matteWork = matte?.rowWork()
+            val backRow = FloatArray(mw)
+            val subjectRow = FloatArray(mw)
+            val bodyRow = FloatArray(mw)
+            val blurRow = ColorRow(bw)
+            val nearRow = ColorRow(bw)
+            val softRow = ColorRow(bw)
+            // Luminosità delle tre righe che servono alla nitidezza, e la loro somma in verticale (1 2 1)
+            var lumaAbove = FloatArray(fullW)
+            var lumaHere = FloatArray(fullW)
+            var lumaUnder = FloatArray(fullW)
+            val column = FloatArray(fullW)
+            lumaOf(pixels, 0, lumaAbove)
+            lumaOf(pixels, fullW, lumaHere)
 
             for (row in 0 until rows) {
                 val y = top + row
                 val v = y * invH
-                val fyM = v * (mh - 1)
-                val my0 = fyM.toInt().coerceIn(0, mh - 1)
-                val my1 = (my0 + 1).coerceAtMost(mh - 1)
-                val wyM = fyM - my0
-                val mRow0 = my0 * mw
-                val mRow1 = my1 * mw
-                val fyB = v * (bh - 1)
-                val by0 = fyB.toInt().coerceIn(0, bh - 1)
-                val by1 = (by0 + 1).coerceAtMost(bh - 1)
-                val wyB = fyB - by0
-                val bRow0 = by0 * bw
-                val bRow1 = by1 * bw
+                blendRows(layers.background, mw, mh, v, backRow)
+                blendRows(layers.subject, mw, mh, v, subjectRow)
+                if (body != null) blendRows(body, mw, mh, v, bodyRow)
+                blurRow.blend(blurred, bw, bh, v)
+                if (nearBackground != null) nearRow.blend(nearBackground, bw, bh, v)
+                if (softened != null) softRow.blend(softened, bw, bh, v)
                 val dyCenter = (v - 0.5f) * 2f
                 val center = (row + 1) * fullW
-                matte?.alphaRow(pixels, center, y, fullW, fullH, alphaRow)
+                val to = row * fullW
+                matte?.alphaRow(pixels, center, y, fullW, fullH, alphaRow, matteWork!!)
+                lumaOf(pixels, center + fullW, lumaUnder)
+                for (x in 0 until fullW) column[x] = lumaAbove[x] + 2f * lumaHere[x] + lumaUnder[x]
 
                 for (x in 0 until fullW) {
-                    val u = x * invW
-                    val fxM = u * (mw - 1)
-                    val mx0 = fxM.toInt().coerceIn(0, mw - 1)
-                    val mx1 = (mx0 + 1).coerceAtMost(mw - 1)
-                    val wxM = fxM - mx0
                     val a = alphaRow[x]
-                    val zBack = if (a >= 1f) {
-                        0f
-                    } else {
-                        val z = layers.background
-                        val up = z[mRow0 + mx0] + (z[mRow0 + mx1] - z[mRow0 + mx0]) * wxM
-                        val down = z[mRow1 + mx0] + (z[mRow1 + mx1] - z[mRow1 + mx0]) * wxM
-                        (up + (down - up) * wyM).coerceIn(0f, 1f)
-                    }
-                    val zSubject = if (a <= 0f) {
-                        0f
-                    } else {
-                        val z = layers.subject
-                        val up = z[mRow0 + mx0] + (z[mRow0 + mx1] - z[mRow0 + mx0]) * wxM
-                        val down = z[mRow1 + mx0] + (z[mRow1 + mx1] - z[mRow1 + mx0]) * wxM
-                        (up + (down - up) * wyM).coerceIn(0f, 1f)
+                    val m = mapAt[x]
+                    val wm = mapPart[x]
+                    val px = pixels[center + x]
+                    val zBack = if (a >= 1f) 0f else (backRow[m] + (backRow[m + 1] - backRow[m]) * wm).coerceIn(0f, 1f)
+
+                    // Tutto sfondo e sfocato del tutto: dell'originale non resta niente, non serve nemmeno guardarlo
+                    if (a <= 0f && zBack >= FULL_BLUR_Z) {
+                        val k = blurAt[x]
+                        val w = blurPart[x]
+                        val shade = vignette(zBack, x, fullW, dyCenter)
+                        out[to + x] = pack(
+                            px, (blurRow.r[k] + (blurRow.r[k + 1] - blurRow.r[k]) * w) * shade,
+                            (blurRow.g[k] + (blurRow.g[k + 1] - blurRow.g[k]) * w) * shade,
+                            (blurRow.b[k] + (blurRow.b[k + 1] - blurRow.b[k]) * w) * shade
+                        )
+                        continue
                     }
 
-                    val i = center + x
-                    val px = pixels[i]
+                    val zSubject = if (a <= 0f) 0f else (subjectRow[m] + (subjectRow[m + 1] - subjectRow[m]) * wm).coerceIn(0f, 1f)
                     var r = ((px shr 16) and 0xFF).toFloat()
                     var g = ((px shr 8) and 0xFF).toFloat()
                     var b = (px and 0xFF).toFloat()
 
+                    // Le spalle e il petto sono su un altro piano rispetto al viso: si ammorbidiscono allontanandosene
+                    val away = if (!shoulders || a <= 0f) 0f else (bodyRow[m] + (bodyRow[m + 1] - bodyRow[m]) * wm) * a
+
                     // Quanto questo pixel è a fuoco (1 = piano nitido)
-                    val focus = a * (1f - zSubject / 0.12f).coerceIn(0f, 1f) +
-                        (1f - a) * (1f - zBack / 0.12f).coerceIn(0f, 1f)
+                    val focus = (a * (1f - zSubject / 0.12f).coerceIn(0f, 1f) +
+                        (1f - a) * (1f - zBack / 0.12f).coerceIn(0f, 1f)) * (1f - away)
                     if (focus > 0f) {
-                        val xl = if (x > 0) -1 else 0
-                        val xr = if (x + 1 < fullW) 1 else 0
-                        val luma = lumaOf(px)
-                        val soft = (
-                            lumaOf(pixels[i - fullW + xl]) + lumaOf(pixels[i - fullW]) * 2f + lumaOf(pixels[i - fullW + xr]) +
-                            lumaOf(pixels[i + xl]) * 2f + luma * 4f + lumaOf(pixels[i + xr]) * 2f +
-                            lumaOf(pixels[i + fullW + xl]) + lumaOf(pixels[i + fullW]) * 2f + lumaOf(pixels[i + fullW + xr])
-                        ) * 0.0625f
-                        val detail = luma - soft
+                        val detail = lumaHere[x] - (column[if (x > 0) x - 1 else 0] + 2f * column[x] +
+                            column[if (x + 1 < fullW) x + 1 else x]) * 0.0625f
                         // Zona morta: la pelle liscia non si granula, occhi, capelli e tessuti diventano incisivi
                         val gated = if (detail > sharpDeadzone) {
                             detail - sharpDeadzone
@@ -731,40 +754,23 @@ class PortraitBokehEngine(private val sight: Sight) {
                     }
 
                     val blurBack = blurAmount(zBack)
-                    val blurSubject = blurAmount(zSubject)
-                    val total = a * blurSubject + (1f - a) * blurBack
+                    val total = a * blurAmount(zSubject) + (1f - a) * blurBack
+                    val k = blurAt[x]
+                    val w = blurPart[x]
+                    if (away > 0.002f) {
+                        r += (softRow.r[k] + (softRow.r[k + 1] - softRow.r[k]) * w - r) * away
+                        g += (softRow.g[k] + (softRow.g[k + 1] - softRow.g[k]) * w - g) * away
+                        b += (softRow.b[k] + (softRow.b[k + 1] - softRow.b[k]) * w - b) * away
+                    }
                     if (total <= 0.002f) {
-                        out[row * fullW + x] = pack(px, r, g, b)
+                        out[to + x] = pack(px, r, g, b)
                         continue
                     }
 
-                    val fxB = u * (bw - 1)
-                    val bx0 = fxB.toInt().coerceIn(0, bw - 1)
-                    val bx1 = (bx0 + 1).coerceAtMost(bw - 1)
-                    val wxB = fxB - bx0
-                    val w00 = (1f - wxB) * (1f - wyB)
-                    val w10 = wxB * (1f - wyB)
-                    val w01 = (1f - wxB) * wyB
-                    val w11 = wxB * wyB
-                    val p00 = blurred[bRow0 + bx0]
-                    val p10 = blurred[bRow0 + bx1]
-                    val p01 = blurred[bRow1 + bx0]
-                    val p11 = blurred[bRow1 + bx1]
-                    var bgR = ((p00 shr 16) and 0xFF) * w00 + ((p10 shr 16) and 0xFF) * w10 +
-                        ((p01 shr 16) and 0xFF) * w01 + ((p11 shr 16) and 0xFF) * w11
-                    var bgG = ((p00 shr 8) and 0xFF) * w00 + ((p10 shr 8) and 0xFF) * w10 +
-                        ((p01 shr 8) and 0xFF) * w01 + ((p11 shr 8) and 0xFF) * w11
-                    var bgB = (p00 and 0xFF) * w00 + (p10 and 0xFF) * w10 + (p01 and 0xFF) * w01 + (p11 and 0xFF) * w11
-                    if (zBack > 0.35f) {
-                        val dxCenter = (u - 0.5f) * 2f
-                        val r2 = (dxCenter * dxCenter + dyCenter * dyCenter).coerceIn(0f, 2f)
-                        val strength = ((zBack - 0.35f) / 0.65f).coerceIn(0f, 1f)
-                        val vignette = (1f - 0.028f * r2 * strength).coerceIn(0.93f, 1f)
-                        bgR *= vignette
-                        bgG *= vignette
-                        bgB *= vignette
-                    }
-
+                    val shade = vignette(zBack, x, fullW, dyCenter)
+                    val bgR = (blurRow.r[k] + (blurRow.r[k + 1] - blurRow.r[k]) * w) * shade
+                    val bgG = (blurRow.g[k] + (blurRow.g[k + 1] - blurRow.g[k]) * w) * shade
+                    val bgB = (blurRow.b[k] + (blurRow.b[k + 1] - blurRow.b[k]) * w) * shade
                     if (a <= 0f || a >= 1f || nearBackground == null) {
                         r += (bgR - r) * total
                         g += (bgG - g) * total
@@ -772,29 +778,142 @@ class PortraitBokehEngine(private val sight: Sight) {
                     } else {
                         // Pixel misto (capelli, bordo): si separa la parte del soggetto da quella dello sfondo che ci
                         // traspare dentro, e si sfoca solo la seconda
-                        val q00 = nearBackground[bRow0 + bx0]
-                        val q10 = nearBackground[bRow0 + bx1]
-                        val q01 = nearBackground[bRow1 + bx0]
-                        val q11 = nearBackground[bRow1 + bx1]
-                        val nR = ((q00 shr 16) and 0xFF) * w00 + ((q10 shr 16) and 0xFF) * w10 +
-                            ((q01 shr 16) and 0xFF) * w01 + ((q11 shr 16) and 0xFF) * w11
-                        val nG = ((q00 shr 8) and 0xFF) * w00 + ((q10 shr 8) and 0xFF) * w10 +
-                            ((q01 shr 8) and 0xFF) * w01 + ((q11 shr 8) and 0xFF) * w11
-                        val nB = (q00 and 0xFF) * w00 + (q10 and 0xFF) * w10 + (q01 and 0xFF) * w01 + (q11 and 0xFF) * w11
                         val rest = 1f - a
                         val cap = 255f * a
-                        val sR = (r - rest * nR).coerceIn(0f, cap)
-                        val sG = (g - rest * nG).coerceIn(0f, cap)
-                        val sB = (b - rest * nB).coerceIn(0f, cap)
+                        val sR = (r - rest * (nearRow.r[k] + (nearRow.r[k + 1] - nearRow.r[k]) * w)).coerceIn(0f, cap)
+                        val sG = (g - rest * (nearRow.g[k] + (nearRow.g[k + 1] - nearRow.g[k]) * w)).coerceIn(0f, cap)
+                        val sB = (b - rest * (nearRow.b[k] + (nearRow.b[k + 1] - nearRow.b[k]) * w)).coerceIn(0f, cap)
                         r = sR + (r - sR) * (1f - blurBack) + rest * bgR * blurBack
                         g = sG + (g - sG) * (1f - blurBack) + rest * bgG * blurBack
                         b = sB + (b - sB) * (1f - blurBack) + rest * bgB * blurBack
                     }
-                    out[row * fullW + x] = pack(px, r, g, b)
+                    out[to + x] = pack(px, r, g, b)
                 }
+                val free = lumaAbove
+                lumaAbove = lumaHere
+                lumaHere = lumaUnder
+                lumaUnder = free
             }
             bitmap.setPixels(out, 0, fullW, 0, top, fullW, rows)
         }
+    }
+
+    /** Per ogni colonna della foto, le due di una mappa piccola tra cui cade e quanto pesa la seconda. */
+    private class Columns(fullW: Int, small: Int) {
+        val at = IntArray(fullW)
+        val part = FloatArray(fullW)
+
+        init {
+            val step = (small - 1) / max(1, fullW - 1).toFloat()
+            for (x in 0 until fullW) {
+                val f = x * step
+                at[x] = f.toInt().coerceIn(0, small - 2)
+                part[x] = (f - at[x]).coerceIn(0f, 1f)
+            }
+        }
+    }
+
+    /** Una riga a colori tra due righe di un'immagine piccola. */
+    private class ColorRow(w: Int) {
+        val r = FloatArray(w)
+        val g = FloatArray(w)
+        val b = FloatArray(w)
+
+        fun blend(src: IntArray, w: Int, h: Int, v: Float) {
+            val f = v * (h - 1)
+            val first = f.toInt().coerceIn(0, h - 2)
+            val part = (f - first).coerceIn(0f, 1f)
+            val up = first * w
+            val down = up + w
+            for (i in 0 until w) {
+                val p = src[up + i]
+                val q = src[down + i]
+                val pr = ((p shr 16) and 0xFF).toFloat()
+                val pg = ((p shr 8) and 0xFF).toFloat()
+                val pb = (p and 0xFF).toFloat()
+                r[i] = pr + (((q shr 16) and 0xFF) - pr) * part
+                g[i] = pg + (((q shr 8) and 0xFF) - pg) * part
+                b[i] = pb + ((q and 0xFF) - pb) * part
+            }
+        }
+    }
+
+    /** Una riga tra due righe di una mappa piccola: [v] va da 0 in alto a 1 in basso. */
+    private fun blendRows(src: FloatArray, w: Int, h: Int, v: Float, out: FloatArray) {
+        val f = v * (h - 1)
+        val first = f.toInt().coerceIn(0, h - 2)
+        val part = (f - first).coerceIn(0f, 1f)
+        val up = first * w
+        val down = up + w
+        for (i in 0 until w) out[i] = src[up + i] + (src[down + i] - src[up + i]) * part
+    }
+
+    /** Lo sfondo lontano si scurisce appena verso gli angoli. */
+    private fun vignette(z: Float, x: Int, fullW: Int, dy: Float): Float {
+        if (z <= 0.35f) return 1f
+        val dx = (x / max(1, fullW - 1).toFloat() - 0.5f) * 2f
+        return 1f - 0.028f * (dx * dx + dy * dy) * ((z - 0.35f) / 0.65f).coerceIn(0f, 1f)
+    }
+
+    private fun lumaOf(pixels: IntArray, from: Int, out: FloatArray) {
+        for (x in out.indices) out[x] = lumaOf(pixels[from + x])
+    }
+
+    /**
+     * Quanto ammorbidire la persona in ogni punto: niente sul viso, un po' su spalle e petto, come fa una lente vera messa a fuoco sugli
+     * occhi. Tutta nitida fino al bordo, sembrava ritagliata e incollata. Il viso è la parte alta della sagoma, e dalla sua larghezza si
+     * capisce quanto è vicina: di una figura intera, o di più persone insieme, non si tocca niente.
+     */
+    private fun bodySoftness(mask: FloatArray, w: Int, h: Int): FloatArray? {
+        val wide = IntArray(h)
+        val middle = FloatArray(h)
+        for (y in 0 until h) {
+            var n = 0
+            var sum = 0
+            for (x in 0 until w) if (mask[y * w + x] > 0.5f) { n++; sum += x }
+            wide[y] = n
+            middle[y] = if (n > 0) sum.toFloat() / n else 0f
+        }
+        val top = (0 until h).firstOrNull { wide[it] > w * 0.03f } ?: return null
+        val bottom = (h - 1 downTo 0).first { wide[it] > 0 }
+        val tall = bottom - top + 1
+        // Un mezzo busto arriva in fondo all'immagine, e lì è largo
+        if (tall < h * 0.45f || bottom < h * 0.96f || wide[bottom] < w * 0.45f) return null
+        val head = (top + tall / 10)..(top + tall * 35 / 100)
+        val half = head.map { wide[it] }.sorted().let { it[it.size / 2] } / 2f
+        if (half < w * 0.09f) return null
+        val cx = head.map { middle[it] }.average().toFloat()
+        val cy = top + half * 1.25f
+        return FloatArray(w * h) { i ->
+            val dx = i % w - cx
+            val dy = i / w - cy
+            val far = ((sqrt(dx * dx + dy * dy) / half - BODY_FROM) / (BODY_TO - BODY_FROM)).coerceIn(0f, 1f)
+            far * far * (3f - 2f * far) * BODY_MOST
+        }
+    }
+
+    /** Ogni punto con i vicini: insieme al rimpicciolimento fa una sfocatura leggera. */
+    private fun soften(src: IntArray, w: Int, h: Int): IntArray {
+        val out = IntArray(w * h)
+        PhotoWorkers.rows(h, 32) { top, rows ->
+            for (y in top until top + rows) for (x in 0 until w) {
+                var r = 0
+                var g = 0
+                var b = 0
+                for (j in -1..1) {
+                    val row = (y + j).coerceIn(0, h - 1) * w
+                    for (k in -1..1) {
+                        val p = src[row + (x + k).coerceIn(0, w - 1)]
+                        val n = (2 - abs(j)) * (2 - abs(k))
+                        r += ((p shr 16) and 0xFF) * n
+                        g += ((p shr 8) and 0xFF) * n
+                        b += (p and 0xFF) * n
+                    }
+                }
+                out[y * w + x] = (0xFF shl 24) or (((r + 8) shr 4) shl 16) or (((g + 8) shr 4) shl 8) or ((b + 8) shr 4)
+            }
+        }
+        return out
     }
 
     private fun blurAmount(z: Float): Float {
@@ -823,7 +942,8 @@ class PortraitBokehEngine(private val sight: Sight) {
             if (stats.focusHitScore < 0.28f) return false
         } else {
             if (max(stats.focusHitScore, stats.centerHitScore) < 0.24f) return false
-            if (stats.centroidDistFromFocus > 0.36f) return false
+            // In un primo piano il busto riempie l'immagine e il suo centro cade ben sotto il viso: se il punto a fuoco è dentro, è lui
+            if (stats.centroidDistFromFocus > 0.36f && stats.focusHitScore < SURELY_IN) return false
         }
         return true
     }
@@ -837,7 +957,8 @@ class PortraitBokehEngine(private val sight: Sight) {
         return if (hasExplicitTap) {
             stats.focusHitScore >= 0.22f
         } else {
-            max(stats.focusHitScore, stats.centerHitScore) >= 0.20f && stats.centroidDistFromFocus <= 0.42f
+            max(stats.focusHitScore, stats.centerHitScore) >= 0.20f &&
+                (stats.centroidDistFromFocus <= 0.42f || stats.focusHitScore >= SURELY_IN)
         }
     }
 

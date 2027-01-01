@@ -2043,6 +2043,7 @@ def main():
     if a.apk:
         p.sh(f"pm uninstall {a.pkg}")
         print(run(["adb", "install", "-r", a.apk], 300).strip()[-200:], flush=True)
+        print("Codice preparato all'installazione:", " ".join(p.sh(f"dumpsys package dexopt | grep -A4 '{a.pkg}]'").split())[:300], flush=True)
     p.sh("svc power stayon true; settings put system screen_off_timeout 1800000")
     # Un telefono emulato lento mostra "System UI isn't responding" sopra a tutto. I blocchi dell'app si leggono dal registro
     p.sh("settings put global hide_error_dialogs 1")

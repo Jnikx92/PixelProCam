@@ -157,6 +157,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         const val MODE_DIM = 0.60f
         const val MODE_SHOW_MS = 150L
         const val MODE_LEAST_MS = 90L
+        /** Cambiando fotocamera, quanto si aspetta al massimo che trovi luce e colori prima di farla vedere. */
+        const val FLIP_LIGHT_MS = 220L
         /** Due cambi di fila entro questo tempo: il secondo aspetta un attimo, nel caso ne arrivi un terzo. */
         const val REOPEN_AGAIN_MS = 600L
         const val REOPEN_WAIT_MS = 140L
@@ -646,6 +648,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private val filmLight: FilmLight? by lazy { if (isTrial) FilmLight() else null }
     @Volatile private var lastAfState: Int = CaptureResult.CONTROL_AF_STATE_INACTIVE
     @Volatile private var lastAeState: Int = CaptureResult.CONTROL_AE_STATE_INACTIVE
+    @Volatile private var lastAwbState: Int = CaptureResult.CONTROL_AWB_STATE_INACTIVE
     /** La lente si sta spostando adesso per mettere a fuoco. */
     @Volatile private var lensMoving = false
     @Volatile private var lastTelemetryMs: Long = 0L
@@ -1301,6 +1304,27 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         ViewCompat.requestApplyInsets(binding.rootLayout)
     }
 
+    /** Quanto passa da quando l'app si apre, o torna davanti, alla prima immagine dal vivo: si legge nella Diagnostica. */
+    private var openedAtMs = 0L
+    private var openedTs = 0L
+    private val openingWatch = object : Runnable {
+        override fun run() {
+            val ts = findPreviewTextureView(binding.previewView)?.surfaceTexture?.timestamp ?: 0L
+            val ms = SystemClock.elapsedRealtime() - openedAtMs
+            if (ts != 0L && ts != openedTs) step("prima immagine dopo $ms ms")
+            else if (ms < 10_000L) mainHandler.postDelayed(this, 16L)
+        }
+    }
+
+    /** [since]: il momento da cui si conta, l'avvio dell'app se è appena partita. */
+    private fun watchOpening(since: Long) {
+        if (!isTrial) return
+        openedAtMs = since
+        openedTs = findPreviewTextureView(binding.previewView)?.surfaceTexture?.timestamp ?: 0L
+        mainHandler.removeCallbacks(openingWatch)
+        mainHandler.post(openingWatch)
+    }
+
     override fun onStart() {
         super.onStart()
         registerMediaStoreObserver()
@@ -1343,6 +1367,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             // Al rientro un'altra app potrebbe tenersi ancora la fotocamera: si controlla anche qui
             camera?.let { watchViewfinder(it) }
             if (cameraWasStopped) restoreCameraAfterReturn()
+        }
+        if (cameraWasStopped) watchOpening(SystemClock.elapsedRealtime())
+        else if (openedAtMs == 0L) {
+            val started = android.os.Process.getStartElapsedRealtime()
+            watchOpening(if (SystemClock.elapsedRealtime() - started < 5_000L) started else SystemClock.elapsedRealtime())
         }
         cameraWasStopped = false
         needsRebindOnResume = false
@@ -1397,6 +1426,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         dimScreen()
         cancelActiveZoomTransition(resetPreviewScale = true)
         mainHandler.removeCallbacks(zoomSyncWatchdogRunnable)
+        mainHandler.removeCallbacks(openingWatch)
         mainHandler.removeCallbacks(zoomProbe)
         if (autoNightShotActive) {
             autoNightShotActive = false
@@ -2505,6 +2535,17 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         mainHandler.post(revealRunnable)
     }
 
+    /** Si è passati dalla fotocamera dietro a quella davanti, o al contrario, e la nuova immagine non si vede ancora. */
+    private var flipped = false
+
+    /** La fotocamera ha deciso quanta luce e quali colori usare. */
+    private fun lightFound(): Boolean {
+        val light = lastAeState == CaptureResult.CONTROL_AE_STATE_CONVERGED || lastAeState == CaptureResult.CONTROL_AE_STATE_LOCKED ||
+            lastAeState == CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED
+        val colors = lastAwbState == CaptureResult.CONTROL_AWB_STATE_CONVERGED || lastAwbState == CaptureResult.CONTROL_AWB_STATE_LOCKED
+        return light && colors
+    }
+
     /**
      * True quando sullo schermo c'è la fotocamera nuova, allo zoom scelto. Che il telefono dica "sto trasmettendo" non
      * basta: tra quel momento e la prima immagine disegnata passa qualche fotogramma, e scoprendo prima si vedeva nero.
@@ -2520,6 +2561,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
         if (liveImages < 2) return false
         if (now - liveSinceMs > 500L) return true
+        // Appena accesa, l'altra fotocamera non ha ancora trovato luce e colori: per un attimo si vedrebbe scuro o verdino
+        if (flipped && now - liveSinceMs < FLIP_LIGHT_MS && !lightFound()) return false
         // I primi fotogrammi possono avere ancora lo zoom di partenza della fotocamera
         val follower = zoomFollower
         return when {
@@ -2541,6 +2584,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun fadeOutTransitionSnapshot() {
         waitingForReveal = false
+        flipped = false
         mainHandler.removeCallbacks(revealRunnable)
         viewfinderLog?.note("${viewfinderLog?.mode}: immagine nuova dopo ${SystemClock.elapsedRealtime() - transitionStartedMs} ms, aggancio $lastBindMs ms")
         // Nero e ultima immagine se ne vanno insieme: la nuova prende luce senza scalini
@@ -2870,6 +2914,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         activePreview = preview
 
         boundAtMs = SystemClock.elapsedRealtime()
+        lastAeState = CaptureResult.CONTROL_AE_STATE_INACTIVE
+        lastAwbState = CaptureResult.CONTROL_AWB_STATE_INACTIVE
         textureBeforeBind = findPreviewTextureView(binding.previewView)
         liveImages = 0
         try {
@@ -4048,6 +4094,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private val normalScreenRunnable = object : Runnable {
         override fun run() {
+            binding.previewView.display?.let { zoomFollower?.diary?.screen(it.refreshRate) }
             if (zoomAnimator?.isRunning == true || isSmoothZoomLoopRunning) mainHandler.postDelayed(this, 500L)
             else setPreviewRate(fast = false)
         }
@@ -5664,6 +5711,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
             result.get(CaptureResult.CONTROL_AF_STATE)?.let { lastAfState = it }
             result.get(CaptureResult.CONTROL_AE_STATE)?.let { lastAeState = it }
+            result.get(CaptureResult.CONTROL_AWB_STATE)?.let { lastAwbState = it }
             lensMoving = result.get(CaptureResult.LENS_STATE) != CaptureResult.LENS_STATE_STATIONARY
             lastTelemetryMs = SystemClock.elapsedRealtime()
             if (firstTelemetryMs == 0L) firstTelemetryMs = lastTelemetryMs
@@ -6657,6 +6705,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         currentFrontHwZoom = -1f
         lastSentRearHwZoom = -1f
         isFrontCamera = goingToFront
+        flipped = true
         step(if (goingToFront) "fotocamera davanti" else "fotocamera dietro")
         syncNightQuickMode()
         if (enterSection()) syncStage()
@@ -7516,6 +7565,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun selectVideoSubMode(subMode: VideoSubMode, view: View) {
         if (activeRecording != null || subMode == currentVideoSubMode) return
         haptics.click(view)
+        val before = filmShape()
         currentVideoSubMode = subMode
         step("modalità ${subMode.label}")
         nightSightQuickMode = if (subMode == VideoSubMode.NIGHT) NightSightQuickMode.ON else NightSightQuickMode.AUTO
@@ -7523,8 +7573,22 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         setManualVisible(false)
         hideFocus()
         refreshNow()
+        val bound = camera
+        if (bound != null && pendingRebindRunnable == null && !simpleSession && filmShape() == before) {
+            // Stessa misura e stessa velocità: cambiano solo luce e pulizia dell'immagine, e riaprire la fotocamera farebbe solo aspettare
+            if (bound.cameraInfo.hasFlashUnit()) bound.cameraControl.enableTorch(flashMode == FlashMode.TORCH)
+            applyCamera2ProControls()
+            activeVideoGlProcessor?.let { syncVideoGlProcessorUniforms(it) }
+            syncMacro()
+            refreshScreen()
+            showStatus(sessionSummary())
+            return
+        }
         bindCameraUseCases(animateTransition = true)
     }
+
+    /** Ciò che decide com'è fatta la sessione dei video. */
+    private fun filmShape() = listOf(isFrontCamera, videoTargetSize(), realVideoFps(), hevcVideoEnabled, videoSteady)
 
     private fun queryActivitiesCompat(intent: Intent): List<ResolveInfo> {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

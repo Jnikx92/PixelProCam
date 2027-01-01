@@ -46,7 +46,10 @@ class PortraitSight : Service() {
         super.onCreate()
         // Nel processo principale lo fa ML Kit da sé; negli altri bisogna chiederglielo
         try { MlKit.initialize(applicationContext) } catch (_: Throwable) { }
-        eyes = SubjectEyes()
+        val ready = SubjectEyes()
+        eyes = ready
+        // La prima volta deve caricare il modello: lo fa subito, mentre si inquadra, e non quando c'è già una foto che aspetta
+        Thread({ ready.people(Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888), 256, 256) }, "gcampro-prepara").start()
     }
 
     override fun onBind(intent: Intent?): IBinder = door
