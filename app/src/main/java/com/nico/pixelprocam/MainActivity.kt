@@ -210,6 +210,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ioExecutor = Executors.newSingleThreadExecutor()
+    /** Le miniature e le ricerche nella galleria: in coda con le foto da rifinire, la seconda di due scatti compariva solo a prima finita. */
+    private val galleryWorker = Executors.newSingleThreadExecutor { Thread(it, "galleria") }
     private val pendingPhotoJobs = AtomicInteger(0)
 
     private var cameraProvider: ProcessCameraProvider? = null
@@ -953,7 +955,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         super.onCreate(savedInstanceState)
         if (isTrial) {
             CloseNotes.listen(this)
-            CloseNotes.story = { sessionStory() }
+            CloseNotes.story = ownStory
             step("aperta" + if (savedInstanceState != null) " di nuovo" else "")
         }
         // La fotocamera comincia a svegliarsi mentre si prepara la schermata, non dopo
@@ -1364,6 +1366,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
         ) {
             onCameraPermissionGranted()
+        } else if (cameraProvider == null && !cameraStartRequested &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        ) {
+            // L'ultima volta non era partita
+            initCameraX()
         }
         orientationListener?.enable()
         dressScreen()
@@ -1487,11 +1494,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         stopMinimapLiveFeed()
         exitDualStreamZoomImmediate(rebindCameraX = false)
         isTransientAwbLockActive = false
-        if (activeRecording != null) {
-            stopAsked = true
-            activeRecording?.stop()
-            activeRecording = null
-        }
+        stopRecording()
         orientationListener?.disable()
         sensorManager?.unregisterListener(this)
         isSensorHighRate = false
@@ -1519,6 +1522,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         mainHandler.removeCallbacksAndMessages(null)
         ioExecutor.shutdown()
         matchWorker.shutdown()
+        galleryWorker.shutdown()
+        if (CloseNotes.story === ownStory) CloseNotes.story = null
         cameraSounds?.release()
         cameraSounds = null
         super.onDestroy()
@@ -1837,6 +1842,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     }
                 }, ContextCompat.getMainExecutor(this))
             } catch (e: Exception) {
+                // Al prossimo rientro ci si riprova: vedi onResume
+                cameraStartRequested = false
                 shotLog.event("avvio fallito: ${e.javaClass.simpleName} ${e.message.orEmpty().take(120)}")
                 notice("La fotocamera non si avvia: chiudi le altre app e riprova", 6_000L)
             }
@@ -2528,8 +2535,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         val snap = binding.ivTransitionSnapshot
         val backdrop = binding.transitionBackdrop
-        // Già coperto, o in piena dissolvenza: si riparte da ciò che si vede, senza un salto
-        if (snap.visibility != View.VISIBLE || snap.drawable == null || snap.alpha < 0.05f) {
+        // Già coperto in attesa della fotocamera: si resta su quella copertura. Se invece l'immagine nuova si vede già, anche a metà di un
+        // passaggio, si riparte da lei: la copertura vecchia è di due modalità fa, e tornerebbe di colpo su fondo nero
+        if (!waitingForReveal || snap.visibility != View.VISIBLE || snap.drawable == null || snap.alpha < 0.05f) {
             // Nessuna immagine da mostrare (es. primissimo avvio): si lascia com'è
             val live = captureFastPreviewSnapshot() ?: run { endPassage(); return }
             snap.animate().cancel()
@@ -5094,6 +5102,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun showCrispHandoffSnapshot(bmp: Bitmap?) {
         if (bmp == null || bmp.isRecycled) return
+        // Se un cambio di modalità si sta ancora scoprendo finisce qui, o continuerebbe a sfumare anche questa
+        endPassage()
         binding.ivTransitionSnapshot.apply {
             animate().cancel()
             setImageBitmap(bmp)
@@ -5101,6 +5111,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             alpha = 1f
             scaleX = 1f
             scaleY = 1f
+            translationX = 0f
+            translationY = 0f
             visibility = View.VISIBLE
         }
     }
@@ -5293,7 +5305,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     val wasRec = isDualStreamVideoRecording
                     isDualStreamVideoRecording = false
                     mainHandler.removeCallbacks(dualVideoTimerRunnable)
-                    binding.tvRecTimer.visibility = View.GONE
+                    hideRecordedTime()
                     refreshScreen()
                     applyCamera2ProControls()
 
@@ -5365,7 +5377,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         isDualStreamZoomActive = false
         if (isDualStreamVideoRecording) {
             isDualStreamVideoRecording = false
-            binding.tvRecTimer.visibility = View.GONE
+            hideRecordedTime()
             refreshScreen()
         }
 
@@ -5475,6 +5487,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
+    private var boxSizer: ValueAnimator? = null
+
     private fun applyZoomMinimapSize(animate: Boolean) {
         val v = binding.zoomMinimapView
         val targetW = when {
@@ -5486,6 +5500,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             else -> dp(138)
         }
         val lp = v.layoutParams ?: return
+        boxSizer?.cancel()
         if (!animate || v.visibility != View.VISIBLE || (lp.width == targetW && lp.height == targetH)) {
             lp.width = targetW
             lp.height = targetH
@@ -5494,7 +5509,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
         val startW = lp.width.takeIf { it > 0 } ?: v.width
         val startH = lp.height.takeIf { it > 0 } ?: v.height
-        ValueAnimator.ofFloat(0f, 1f).apply {
+        boxSizer = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 210L
             interpolator = iosInterpolator
             addUpdateListener { anim ->
@@ -6400,6 +6415,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         if (isDestroyed) return
         viewfinderLog?.mode = (if (isVideoMode) currentVideoSubMode.label else currentPhotoMode.label) + if (isFrontCamera) " davanti" else ""
         if (screenLit && !isCapturing) dimScreen()
+        if (!waitingForReveal && passage == null && pendingRebindRunnable == null) seenMode = modeKey(seenZoom())
         syncModes()
         syncZoomBar()
         syncShutter()
@@ -6950,8 +6966,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     /** All'apertura il tondo mostra già l'ultima foto fatta con l'app, pronta da guardare o da condividere. */
     private fun findLastPhoto() {
         if (onLockScreen || externalCaptureAction != null || lastSavedUri != null) return
-        runPhotoJob {
-            val (uri, mime) = queryLatestValidAppMedia() ?: return@runPhotoJob
+        runGalleryJob {
+            val (uri, mime) = queryLatestValidAppMedia() ?: return@runGalleryJob
             runOnUiThread {
                 if (isDestroyed || lastSavedUri != null) return@runOnUiThread
                 lastSavedUri = uri
@@ -9531,9 +9547,16 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     height = outHeight
                 )
             }
-            contentResolver.openOutputStream(uri, "wt")?.use { out ->
-                out.write(withExif ?: encodedBytes)
-                out.flush()
+            try {
+                contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                    out.write(withExif ?: encodedBytes)
+                    out.flush()
+                }
+            } catch (e: java.io.IOException) {
+                // Spazio finito a metà: meglio la foto com'era uscita dalla fotocamera che un file rotto
+                shotLog.event("foto non riscritta, rimessa l'originale: ${e.message.orEmpty().take(80)}")
+                contentResolver.openOutputStream(uri, "wt")?.use { it.write(originalJpeg) }
+                return portraitResult
             }
             shot?.step("file")
 
@@ -9557,8 +9580,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 } catch (_: Exception) {
                 }
             }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
             // Anche a memoria finita: il file originale non è stato toccato e l'app resta aperta
+            shotLog.event("foto non rifinita: ${t.javaClass.simpleName} ${t.message.orEmpty().take(80)}")
         }
         return portraitResult
     }
@@ -9568,16 +9592,24 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     /** L'ultimo video l'ha fermato chi riprende: se si chiude un po' di traverso non c'è niente da segnalare. */
     private var stopAsked = false
 
+    /** Ferma il video. La schermata torna normale subito: il file si chiude per conto suo, e fino ad allora non ne parte un altro. */
+    private fun stopRecording() {
+        val rec = activeRecording ?: return
+        stopAsked = true
+        rec.stop()
+        activeRecording = null
+        filmLight?.stop()
+        hideRecordedTime()
+        refreshNow()
+    }
+
     private fun toggleVideoRecording() {
         if (isDualStreamVideoRecording) {
             dualStreamController?.stopVideoRecording()
             return
         }
-        val currentRec = activeRecording
-        if (currentRec != null) {
-            stopAsked = true
-            currentRec.stop()
-            activeRecording = null
+        if (activeRecording != null) {
+            stopRecording()
             return
         }
 
@@ -9771,7 +9803,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         isQuickVideoLocked = false
         isQuickVideoRebindSession = false
         quickVideoPendingStopOnStart = false
-        binding.tvRecTimer.visibility = View.GONE
+        hideRecordedTime()
         hideQuickVideoLockPill()
         notice(message)
         // La sessione del video rapido non ha lo scatto: senza riaggancio l'otturatore resterebbe muto
@@ -9791,7 +9823,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             isQuickVideoLocked = false
             val needsRestore = isQuickVideoRebindSession
             isQuickVideoRebindSession = false
-            binding.tvRecTimer.visibility = View.GONE
+            hideRecordedTime()
             if (needsRestore) {
                 syncStage()
                 bindCameraUseCases(animateTransition = false)
@@ -9816,9 +9848,15 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val view = binding.tvRecTimer
         if (seconds == shownSeconds && view.visibility == View.VISIBLE) return
         shownSeconds = seconds
+        if (view.visibility != View.VISIBLE) view.alpha = 0f
         view.text = if (seconds >= 3600L) String.format(Locale.US, "%d:%02d:%02d", seconds / 3600L, seconds / 60L % 60L, seconds % 60L)
         else String.format(Locale.US, "%d:%02d", seconds / 60L, seconds % 60L)
-        view.visibility = View.VISIBLE
+        fadeTo(view, true)
+    }
+
+    private fun hideRecordedTime() {
+        shownSeconds = -1L
+        fadeTo(binding.tvRecTimer, false)
     }
 
     private var cameraSounds: MediaActionSound? = null
@@ -9859,7 +9897,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     @SuppressLint("MissingPermission")
     private fun startVideoRecordingInternal(isQuickVideo: Boolean = false) {
-        val vCapture = videoCapture ?: return
+        val vCapture = videoCapture ?: return shutterNotReady()
         val prefix = if (isQuickVideo) "GCAMPRO_QUICK_" else "GCAMPRO_VID_"
         val fileName = "${prefix}${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.mp4"
         val contentValues = ContentValues().apply {
@@ -9885,7 +9923,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         SystemClock.elapsedRealtime()
                     )
                     if (lensColorHarmonyMode == LensColorHarmonyMode.LOCK_VIDEO_WB) applyCamera2ProControls()
-                    showRecordedTime(0L)
+                    if (activeRecording === recording) showRecordedTime(0L)
                     if (isQuickVideo) {
                         hideCrispHandoffSnapshot()
                         if (quickVideoPendingStopOnStart || (!quickHoldFingerDown && !isQuickVideoLocked)) {
@@ -9895,17 +9933,16 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     }
                     refreshNow()
                 }
-                is VideoRecordEvent.Status -> showRecordedTime(TimeUnit.NANOSECONDS.toSeconds(event.recordingStats.recordedDurationNanos))
+                // Dopo lo stop arriva ancora qualche avviso: il tempo non deve ricomparire
+                is VideoRecordEvent.Status -> if (activeRecording === recording) {
+                    showRecordedTime(TimeUnit.NANOSECONDS.toSeconds(event.recordingStats.recordedDurationNanos))
+                }
                 is VideoRecordEvent.Finalize -> {
                     openRecordings = (openRecordings - 1).coerceAtLeast(0)
+                    // Si è chiuso da solo (spazio finito, fotocamera presa da un'altra app): di solito ci ha già pensato stopRecording
                     if (activeRecording === recording) {
                         activeRecording = null
                         filmLight?.stop()
-                        // Nelle versioni di prova un filmato sì e uno no: la diagnostica dice quale dei due insegue meglio la luce
-                        if (isTrial && isVideoMode) {
-                            quickLight = !quickLight
-                            applyCamera2ProControls()
-                        }
                     }
                     val wasQuickRebind = isQuickVideo && isQuickVideoRebindSession
                     if (isQuickVideo) {
@@ -9916,7 +9953,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         hideQuickVideoLockPill()
                     }
                     applyCamera2ProControls()
-                    binding.tvRecTimer.visibility = View.GONE
+                    hideRecordedTime()
                     // Spazio finito o fotocamera spenta a metà: quello che è stato girato fin lì è un filmato valido
                     val usable = !event.hasError() || (event.recordingStats.numBytesRecorded > 0L && event.error in listOf(
                         VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE, VideoRecordEvent.Finalize.ERROR_INSUFFICIENT_STORAGE,
@@ -10007,7 +10044,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
      * Lavoro in coda sulle foto. Se la schermata viene chiusa mentre ne resta uno, finisce su un thread a parte; un
      * errore si annota in diagnostica e basta: il file originale è già al sicuro e l'app non deve chiudersi.
      */
-    private fun runPhotoJob(job: () -> Unit) {
+    private fun runPhotoJob(job: () -> Unit) = runOn(ioExecutor, job)
+
+    private fun runGalleryJob(job: () -> Unit) = runOn(galleryWorker, job)
+
+    private fun runOn(worker: java.util.concurrent.ExecutorService, job: () -> Unit) {
         val guarded = Runnable {
             try {
                 job()
@@ -10017,7 +10058,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             }
         }
         try {
-            ioExecutor.execute(guarded)
+            worker.execute(guarded)
         } catch (_: RejectedExecutionException) {
             Thread(guarded, "GcamPro-LastPhoto").start()
         }
@@ -10025,13 +10066,17 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private var shownInGallery: Uri? = null
 
+    /** Una foto più nuova è già in mostra: quella appena rifinita non le passa davanti. */
+    private fun isOutdated(uri: Uri): Boolean = freshPhoto.let { it != null && it != uri }
+
     private fun loadPhotoThumbnail(uri: Uri) {
-        runPhotoJob {
+        if (isOutdated(uri)) return
+        runGalleryJob {
             try {
                 val opts = BitmapFactory.Options().apply { inSampleSize = 8 }
                 val rawBmp = contentResolver.openInputStream(uri)?.use { stream ->
                     BitmapFactory.decodeStream(stream, null, opts)
-                } ?: return@runPhotoJob
+                } ?: return@runGalleryJob
 
                 var rotation = 0f
                 var mirrored = false
@@ -10052,6 +10097,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 }
 
                 runOnUiThread {
+                    if (isOutdated(uri)) return@runOnUiThread
                     binding.ivLastPhoto.setImageBitmap(finalBmp)
                     if (uri != shownInGallery) { shownInGallery = uri; binding.btnGallery.bounce() }
                     binding.ivVideoThumbBadge.visibility = View.GONE
@@ -10062,7 +10108,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun loadVideoThumbnail(uri: Uri) {
-        runPhotoJob {
+        runGalleryJob {
             val retriever = MediaMetadataRetriever()
             try {
                 retriever.setDataSource(this, uri)
@@ -10409,9 +10455,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     /**
      * Passando dalla luce al buio la nostra esposizione ci mette qualche secondo, quella della Fotocamera Pixel meno di uno. Nei filmati il
-     * telefono la muove piano apposta; qui gli si dice che è un mirino, dove corre di più. Da misurare prima di tenerlo.
+     * telefono la muove piano apposta; con questo gli si dice che è un mirino, dove corre di più. Spento: va misurato prima di tenerlo, e si
+     * farà quando si torna sulla luce nei filmati.
      */
-    private var quickLight = false
+    private val quickLight = false
 
     /** Nei filmati come nelle foto: a specchio solo se lo si è scelto, o le scritte si leggerebbero al contrario. */
     private fun filmMirror(): Int = if (mirrorSelfies) MirrorMode.MIRROR_MODE_ON_FRONT_ONLY else MirrorMode.MIRROR_MODE_OFF
@@ -10747,6 +10794,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private val steps = java.util.ArrayDeque<String>()
     private var storyKeptMs = 0L
+    private val ownStory: () -> String = { sessionStory() }
 
     /** Un passo di chi usa l'app (modalità, fotocamera, registrazione), con l'ora. Solo nell'app di prova. */
     private fun step(what: String) {
@@ -11095,9 +11143,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun verifyOrRefreshLastSavedMedia() {
-        val currentUri = lastSavedUri ?: return
-        runPhotoJob {
-            if (isMediaUriValidAndNotTrashed(currentUri)) return@runPhotoJob
+        // Niente da mostrare finora: magari all'apertura l'archivio non era ancora pronto, come appena acceso il telefono
+        val currentUri = lastSavedUri ?: run { findLastPhoto(); return }
+        runGalleryJob {
+            if (isMediaUriValidAndNotTrashed(currentUri)) return@runGalleryJob
             val fallback = queryLatestValidAppMedia()
             runOnUiThread {
                 if (lastSavedUri != currentUri) return@runOnUiThread

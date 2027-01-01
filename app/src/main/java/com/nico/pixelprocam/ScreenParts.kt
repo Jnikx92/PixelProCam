@@ -234,7 +234,8 @@ class Motion(private val quick: Boolean = true, private val step: (Float) -> Boo
         val dt = if (last == 0L) 0.008f else ((frameTimeNanos - last) / 1e9f).coerceIn(0.001f, 0.034f)
         last = frameTimeNanos
         if (quick) beat?.invoke()
-        if (step(dt)) Choreographer.getInstance().postFrameCallback(this) else running = false
+        // Un passo può anche fermare tutto: senza guardarlo, ripartendo i passi per fotogramma diventerebbero due
+        if (step(dt) && running) Choreographer.getInstance().postFrameCallback(this) else running = false
     }
 
     companion object {

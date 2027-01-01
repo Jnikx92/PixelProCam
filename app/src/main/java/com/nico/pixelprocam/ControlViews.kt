@@ -985,6 +985,12 @@ class StyleArrowsView @JvmOverloads constructor(context: Context, attrs: Attribu
         invalidate()
     }
 
+    /** Con l'app in secondo piano le freccette stanno ferme: continuando terrebbero sveglio il telefono per niente. */
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility != VISIBLE) motion.stop() else if (seen > 0f && Motion.wanted && isAttachedToWindow) motion.start()
+    }
+
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         motion.stop()

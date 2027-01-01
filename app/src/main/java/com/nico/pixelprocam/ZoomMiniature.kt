@@ -173,6 +173,8 @@ class ZoomMiniature {
     private var windowShown = WINDOW_LOG
     private var drawnNs = 0L
     private val kept = arrayOfNulls<Kept>(TOPS.size)
+    /** Quelle che si vedono nel riquadro, dalla più larga alla più stretta: valgono le prime, quante dice chi disegna. */
+    private val around = arrayOfNulls<Kept>(TOPS.size)
     private val nowMap = FloatArray(3)
 
     /**
@@ -408,8 +410,7 @@ class ZoomMiniature {
         tone: DoubleArray, centerX: Double, centerY: Double
     ) {
         val pass = custom ?: plain ?: return
-        var wide: Kept? = null
-        var medium: Kept? = null
+        var near = 0
         val usual = WINDOW_LOG - unitLog
         for (k in kept) {
             if (k == null || !k.filled) continue
@@ -420,12 +421,11 @@ class ZoomMiniature {
             if (ts - k.goodTs > OLD_NS) k.filled = false
             // Più lontana di così non si vedrebbe
             if (!k.filled || max(abs(k.map[0] - 0.5f), abs(k.map[1] - 0.5f)) > 0.5 + exp(k.log - usual) * 0.5) continue
-            // Se sono tre contano le due più strette: sono le più nitide, e di solito le più recenti
-            if (wide == null) wide = k else {
-                if (medium != null) wide = medium
-                medium = k
-            }
+            around[near++] = k
         }
+        // Dalla più larga alla più stretta. Contano le due più strette: sono le più nitide, e di solito le più recenti
+        val medium = if (near > 1) around[near - 1] else null
+        var wide = if (near > 1) around[near - 2] else around[0].takeIf { near == 1 }
         hasWide = kept.any { it?.filled == true }
         // Senza niente da mettere attorno il riquadro si riempie con ciò che si inquadra: meglio che un bordo nero
         val goal = max(usual + shift, min(wide?.log ?: usual, log - 0.2)).coerceAtMost(log + 0.035)
@@ -454,6 +454,18 @@ class ZoomMiniature {
             if (k.ts <= wideTs) continue
             wideTs = k.ts
             away = max(abs(k.map[0] - 0.5f), abs(k.map[1] - 0.5f)) / max(1e-4f, k.map[2]).toDouble()
+        }
+        // Spostandosi, la seconda può non arrivare fino al bordo: al suo posto si disegna la prima che riempie tutto il riquadro,
+        // anche se meno nitida, e non una fascia grigia. I conti qui sopra restano sulle due strette: lo sguardo largo si chiede lo stesso
+        if (wide != null && spare(wide.map) < 0.0) {
+            for (n in near - 3 downTo 0) {
+                val k = around[n] ?: continue
+                k.map[2] = exp(k.log - window).toFloat()
+                gainsOf(k, tone, k.gain)
+                k.gain[3] = 1f
+                wide = k
+                if (spare(k.map) >= 0.0) break
+            }
         }
         if (custom == null) GLES20.glUseProgram(pass.program)
         bind(0, now, pass.now)

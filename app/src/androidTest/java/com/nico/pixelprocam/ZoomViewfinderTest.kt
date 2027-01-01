@@ -517,9 +517,14 @@ class ZoomViewfinderTest {
         assertTrue("la miniatura non si apre", output != null)
         view.showsMiniature = true
         fun compare(where: String, x: Double, y: Double) {
-            frame.upTo(System.nanoTime() + 900_000_000L)
+            // Dove sta la ritrovano i confronti tra le immagini, che qui fa il processore, pochi al secondo: si aspetta che ci arrivino
+            val until = System.nanoTime() + 7_000_000_000L
+            var m: DoubleArray
+            do {
+                frame.upTo(System.nanoTime() + 900_000_000L)
+                m = locate(frame.pattern, 8.0 * TRUTH[2], CENTER_X[2] + x, CENTER_Y[2] + y)
+            } while ((m[3] < 0.8 || abs(m[1] - CENTER_X[2] - x) > 0.02 || abs(m[2] - CENTER_Y[2] - y) > 0.02) && System.nanoTime() < until)
             val v = synchronized(screen.shots) { screen.shots.last() }
-            val m = locate(frame.pattern, 8.0 * TRUTH[2], CENTER_X[2] + x, CENTER_Y[2] + y)
             note(
                 "miniatura %s: zoom %.2fx, centro %+.4f %+.4f (atteso %+.4f %+.4f, somiglianza %.2f), mirino %.2fx %+.4f %+.4f; %s".format(
                     java.util.Locale.US, where, m[0], m[1], m[2], CENTER_X[2] + x, CENTER_Y[2] + y, m[3], v.zoom, v.x, v.y,
