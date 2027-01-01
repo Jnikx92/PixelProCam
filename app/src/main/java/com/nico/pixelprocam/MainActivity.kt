@@ -1155,10 +1155,12 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         if (prefs.getBoolean("collaudo_stili_pazienti", false)) styleRestMs = 600_000L
         secondCameraMiniature = false
         burstFusionEnabled = true
-        lensMemory = prefs.getString("lens_memory_photo", null).orEmpty()
-        rearMinZoom = prefs.getFloat("rear_min_zoom", 0.5f).takeIf { it in 0.3f..1f } ?: 0.5f
+        // Android può portare queste impostazioni su un telefono nuovo: le misure delle lenti di quello vecchio lì non valgono
+        val samePhone = prefs.getString("phone", Build.MODEL) == Build.MODEL
+        lensMemory = if (samePhone) prefs.getString("lens_memory_photo", null).orEmpty() else ""
+        rearMinZoom = prefs.getFloat("rear_min_zoom", 0.5f).takeIf { samePhone && it in 0.3f..1f } ?: 0.5f
         minZoomRatio = rearMinZoom
-        lensMemoryVideo = prefs.getString("lens_memory_video", null).orEmpty()
+        lensMemoryVideo = if (samePhone) prefs.getString("lens_memory_video", null).orEmpty() else ""
         nightTakesFocus = prefs.getString("night_focus", null) == Build.FINGERPRINT
         prefs.getString("refused_4k", null)?.split('|')?.let { if (it.first() == Build.FINGERPRINT) refused4k.addAll(it.drop(1)) }
         modeChoices.restore(prefs.getString("mode_choices", null).orEmpty())
@@ -1205,6 +1207,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
             .remove("lens_memory")
             .putString("lens_memory_photo", lensMemory)
             .putFloat("rear_min_zoom", rearMinZoom)
+            .putString("phone", Build.MODEL)
             .putString("lens_memory_video", lensMemoryVideo)
             .apply()
     }
