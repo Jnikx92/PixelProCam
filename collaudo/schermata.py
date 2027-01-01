@@ -257,6 +257,30 @@ def style(p, name):
     raise Fail(f"stile {name} non trovato")
 
 
+def applied(p, name):
+    """Uno stile applicato: la riga dice quale, e c'è come cambiarlo e toglierlo. Le modalità non si vedono."""
+    def look():
+        nodes = p.dump()
+        for want in (f"{name}, stile applicato", "Cambia lo stile", "Togli lo stile"):
+            if not by_desc(p, want, nodes):
+                raise Fail(f"con {name} applicato manca '{want}'")
+        if p.find("styleTitles", nodes):
+            raise Fail(f"con {name} applicato c'è ancora il nome sull'immagine")
+    until(look)
+
+
+def plain(p, where):
+    """Nessuno stile: né carosello né riga dello stile applicato, e il tasto degli stili lo dice."""
+    def look():
+        nodes = p.dump()
+        if by_desc(p, "Togli lo stile", nodes) or p.find("styleTitles", nodes):
+            raise Fail(f"{where}: lo stile c'è ancora")
+        key = p.find("btnStylesToggle", nodes)
+        if not key or key.desc != "Stili":
+            raise Fail(f"{where}: il tasto degli stili dice '{key.desc if key else 'niente'}'")
+    until(look)
+
+
 def record(p, sec=3, name=None):
     before = p.media("video")
     n = p.wait_id("btnShutter")
@@ -456,8 +480,13 @@ def t_tour(p):
         time.sleep(0.3)
         pic(p, "giro_stili_onda")
         gone(p, "styleTitles", "toccando il vetro lo stile non prende tutta l'immagine")
+        time.sleep(1.0)
         pic(p, "giro_stili_applicato")
-        p.tap("btnStylesToggle", settle=1.0)
+        applied(p, "Naturale")
+        tap(by_desc(p, "Togli lo stile"))
+        time.sleep(1.5)
+        plain(p, "dopo Togli")
+        pic(p, "giro_stili_tolto")
         return where
     step("stili", styles)
 
@@ -665,6 +694,21 @@ def t_styles(p):
     pic(p, "stile_vaniglia")
     if p.find("styleTitles"):
         raise Fail("toccando il vetro lo stile non prende tutta l'immagine")
+    applied(p, "Vaniglia")
+    # Cambia, il tasto degli stili e Indietro riportano al carosello, con quello stile davanti
+    for how, go_back in (("Cambia", lambda: p.tap_xy(*(lambda n: (n.cx, n.cy))(by_desc(p, "Cambia lo stile")))),
+                         ("il tasto degli stili", lambda: p.tap("btnStylesToggle", settle=0.2)),
+                         ("Indietro", lambda: p.sh("input keyevent KEYCODE_BACK"))):
+        go_back()
+        time.sleep(2.0)
+        if not p.find("styleTitles") or chosen() != "Vaniglia":
+            raise Fail(f"con {how} non si torna al carosello su Vaniglia: {chosen()}")
+        if how == "Cambia":
+            pic(p, "stile_cambia")
+        p.tap_xy((l + r) // 2, y)
+        time.sleep(1.8)
+        applied(p, "Vaniglia")
+    # Di lato col dito: si torna al carosello e si continua a scorrere
     p.sh(f"input motionevent DOWN {(l + r) // 2 + int(80 * d)} {y}; input motionevent MOVE {(l + r) // 2 + int(20 * d)} {y}; "
          f"input motionevent MOVE {(l + r) // 2 - int(60 * d)} {y}")
     time.sleep(0.5)
@@ -687,11 +731,9 @@ def t_styles(p):
     time.sleep(0.4)
     pic(p, "fuoco_senza_cursore")
     time.sleep(3)
-    p.tap("btnStylesToggle", settle=1.8)
-    img = pic(p, "stili_chiusi_black_tie")
+    applied(p, "Black Tie")
+    img = pic(p, "stile_black_tie_applicato")
     seen = colours(img.crop((l + 40, t + 40, r - 40, b - int(90 * d))))
-    if p.find("styleTitles"):
-        raise Fail("il nome dello stile resta scritto sull'immagine")
     row = p.shoot()[0]
     i = good_photo(p, row)
     time.sleep(3)
@@ -699,8 +741,78 @@ def t_styles(p):
     grey = colours(Image.open(path).resize((400, 300)))
     if seen > 8 or grey > 4:
         raise Fail(f"Black Tie non è in bianco e nero: mirino {seen:.1f}, foto {grey:.1f}")
-    p.style_kept = True
+    if not by_desc(p, "Black Tie, stile applicato"):
+        raise Fail("scattando lo stile si toglie")
     return f"mirino {seen:.1f}, foto {grey:.1f} (0 = grigio); {fmt(i)}"
+
+
+@test("Stili: via chiudendo senza toccare, cambiando modalità, con Togli e dopo mezzo minuto", "schermata")
+def t_styles_leave(p):
+    fresh(p)
+    l, t, r, b = picture(p)
+    mid = ((l + r) // 2, (t + b) // 2)
+
+    def live():
+        """Quanto colore c'è al centro dell'immagine, lontano da tasti e scritte."""
+        img = p.screen()
+        return colours(img.crop((l + 40, t + int(110 * p.dens), r - 40, b - int(110 * p.dens))))
+
+    def put(name):
+        p.tap("btnStylesToggle", settle=2.0)
+        style(p, name)
+        time.sleep(1.0)
+        p.tap_xy(*mid)
+        time.sleep(1.8)
+        applied(p, name)
+
+    plain(p, "all'apertura")
+    first = live()
+    # Chiudendo senza toccare il vetro si torna ai colori veri
+    p.tap("btnStylesToggle", settle=2.0)
+    style(p, "Black Tie")
+    time.sleep(1.0)
+    p.tap("btnStylesToggle", settle=0.15)
+    pic(p, "stili_mentre_si_chiude")
+    time.sleep(1.5)
+    plain(p, "chiudendo senza toccare")
+    back = live()
+    if first > 12 and back < first * 0.6:
+        raise Fail(f"chiudendo senza toccare i colori non tornano: prima {first:.0f}, dopo {back:.0f}")
+    put("Black Tie")
+    n = by_desc(p, "Togli lo stile")
+    p.tap_xy(n.cx, n.cy)
+    time.sleep(1.5)
+    plain(p, "con Togli")
+    put("Vaniglia")
+    go(p, "Video")
+    time.sleep(1.5)
+    plain(p, "passando ai video")
+    put("Vaniglia")
+    pic(p, "stile_applicato_video")
+    go(p, "Foto")
+    time.sleep(1.5)
+    plain(p, "tornando alle foto")
+    # Girando la fotocamera la modalità è la stessa: lo stile resta
+    put("Vaniglia")
+    p.tap("btnSwitchCamera", settle=3.0)
+    applied(p, "Vaniglia")
+    p.tap("btnSwitchCamera", settle=3.0)
+    applied(p, "Vaniglia")
+    # Le impostazioni e i controlli aperti sopra non lo tolgono
+    open_panel(p, 2)
+    close_panel(p)
+    applied(p, "Vaniglia")
+    started = time.time()
+    time.sleep(20)
+    applied(p, "Vaniglia")
+    while time.time() - started < 50 and by_desc(p, "Togli lo stile"):
+        time.sleep(1)
+    waited = time.time() - started
+    time.sleep(1.5)
+    plain(p, "dopo mezzo minuto")
+    if waited < 24:
+        raise Fail(f"lo stile si è tolto dopo {waited:.0f} s, troppo presto")
+    return f"colori prima {first:.0f}, dopo {back:.0f}; da solo dopo circa {waited:.0f} s"
 
 
 @test("Nomi degli stili: la riga scorre col dito, in 4:3, in 16:9 e nei video", "schermata")
@@ -779,19 +891,21 @@ def t_names(p):
 @test("Video: stile nel filmato, notturno, tasti fermi", "schermata")
 def t_video(p):
     fresh(p)
-    # Chiudendo dal secchiello resta lo stile che si ha davanti, anche senza averlo aperto a tutta immagine
-    p.tap("btnStylesToggle", settle=1.5)
-    style(p, "Black Tie")
-    p.tap("btnStylesToggle", settle=1.2)
     go(p, "Video")
     pic(p, "video")
     same_places(p, "Video", p.home)
     if p.find("styleTitles"):
         raise Fail("nome dello stile sull'immagine in Video")
+    # Registrando dal carosello, lo stile che si ha davanti si applica e finisce nel filmato
+    p.tap("btnStylesToggle", settle=2.0)
+    style(p, "Black Tie")
     path, v = record(p, 3, "video_registra")
     grey = colours(frame_of(path).resize((320, 180)))
     if grey > 6:
         raise Fail(f"lo stile non è nel filmato ({grey:.1f}); {vfmt(v)}")
+    applied(p, "Black Tie")
+    tap_desc(p, "Togli lo stile", settle=1.5)
+    plain(p, "dopo il filmato, con Togli")
     time.sleep(1)
     mode(p, "Notturno")
     time.sleep(1.5)
