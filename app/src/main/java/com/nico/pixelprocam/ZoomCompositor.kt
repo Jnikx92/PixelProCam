@@ -978,6 +978,8 @@ class ZoomCompositor(
             val late = nowNs - it.askedNs > COMPARE_TIMEOUT_NS
             if (it.aside) {
                 if (late) comparison = null
+                // Con la mano accesa il confronto con l'immagine ampia va portato a termine: il fotogramma nuovo aspetta un attimo
+                else if (holding && !rush && it.old == null) return
             } else if (late) conclude(it, null) else return
         }
         while (true) {
@@ -1113,6 +1115,7 @@ class ZoomCompositor(
         }
         model.onMeasured(fresh.zoom, fresh.shift)
         if (keepsWide) keep(fresh, moving = glance.active)
+        if (showsMiniature && keepsWide && seen) anchorWide(fresh, placedAtNs)
     }
 
     /** Se il fotogramma è ampio si mette da parte per la miniatura. */
@@ -1130,19 +1133,27 @@ class ZoomCompositor(
         // Nei video il confronto si fa sul posto: uno ogni tanto basta, in mezzo c'è il sensore
         if ((worker == null && nowNs - lastLookNs < 90_000_000L) || resting(nowNs)) return
         lastLookNs = nowNs
-        // Appena aperta la miniatura si controllano subito tutte le immagini attorno, poi una ogni tanto. In mezzo si segue
-        // il movimento da un fotogramma all'altro
+        // In mezzo si segue il movimento da un fotogramma all'altro
+        if (anchorWide(fresh, nowNs)) return
+        val seen = newest { it.placed && it.seen && it.ts < fresh.ts } ?: last
+        comparison = Comparison(fresh, seen, nowNs, crossing = false, aside = true)
+    }
+
+    /**
+     * Controlla dove si trova [fresh] in una delle immagini attorno alla miniatura: appena aperta tutte, una dopo l'altra, poi
+     * una ogni tanto. False se non è il momento.
+     */
+    private fun anchorWide(fresh: Slot, nowNs: Long): Boolean {
         val count = mini.count
         val pause = if (anchors < count) 0L else ANCHOR_NS
-        if (count > 0 && !anchoredLast && nowNs - lastAnchorNs > pause) {
-            lastAnchorNs = nowNs
-            anchoredLast = true
-            comparison = Comparison(fresh, null, nowNs, crossing = false, aside = true).also { it.turn = anchors++ % count }
-        } else {
+        if (count == 0 || anchoredLast || nowNs - lastAnchorNs <= pause) {
             anchoredLast = false
-            val seen = newest { it.placed && it.seen && it.ts < fresh.ts } ?: last
-            comparison = Comparison(fresh, seen, nowNs, crossing = false, aside = true)
+            return false
         }
+        lastAnchorNs = nowNs
+        anchoredLast = true
+        comparison = Comparison(fresh, null, nowNs, crossing = false, aside = true).also { it.turn = anchors++ % count }
+        return true
     }
 
     /** Su questo telefono rileggere le immagini è lento e l'ultima lettura è appena finita. Nei video non si può aspettare. */

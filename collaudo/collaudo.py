@@ -33,18 +33,18 @@ PREFS = "gcampro_prefs"
 SPOKEN = {
     "btnPrimaryPhoto": "Foto", "btnPrimaryVideo": "Video",
     "btnModeNight": "Modalità Notturna", "btnModePortrait": "Modalità Ritratto", "btnModePhotoStd": "Modalità Foto",
-    "btnModeMacro": "Modalità Macro", "btnVideoNight": "Modalità Notturno", "btnVideoStd": "Modalità Video",
+    "btnMacroAuto": "Macro: Auto", "btnMacroOn": "Macro: On", "btnMacroOff": "Macro: Off", "btnVideoNight": "Modalità Notturno", "btnVideoStd": "Modalità Video",
     "btnLens07x": "Zoom 0,7×", "btnLens05x": "Zoom 0,5×", "btnLens1x": "Zoom 1×", "btnLens14x": "Zoom 1,4×", "btnLens2x": "Zoom 2×",
     "btnLens5x": "Zoom 5×", "btnLens10x": "Zoom 10×",
     "btnCloseSettings": "Chiudi le impostazioni", "btnMore": "Altro", "btnManual": "Manuale",
-    "btnRatio43": "Formato: 4:3", "btnRatio169": "Formato: 16:9",
-    "btnSettingsTimer0": "Timer: No", "btnSettingsTimer3": "Timer: 3",
-    "btnSettingsFlashOn": "Flash: Sì", "btnSettingsFlashOff": "Flash: No",
+    "btnRatio43": "Proporzioni: 4:3", "btnRatio169": "Proporzioni: 16:9",
+    "btnSettingsTimer0": "Timer: Off", "btnSettingsTimer3": "Timer: 3",
+    "btnSettingsFlashOn": "Flash: On", "btnSettingsFlashOff": "Flash: Off",
     "btnRes12Mp": "Dettaglio: 12 MP", "btnRes50Mp": "Dettaglio: 50 MP",
-    "btnSettingsRawOn": "RAW: Sì", "btnSettingsRawOff": "RAW: No",
-    "btnSettingsVidFhd": "Qualità: 1080p", "btnSettingsVid4k": "Qualità: 4K",
-    "btnSettingsFps24": "Fluidità: 24", "btnSettingsFps30": "Fluidità: 30", "btnSettingsFps60": "Fluidità: 60",
-    "btnSettingsHdrOn": "HDR: Sì", "btnSettingsHdrOff": "HDR: No",
+    "btnSettingsRawOn": "RAW: On", "btnSettingsRawOff": "RAW: Off",
+    "btnSettingsVidFhd": "Risoluzione: FHD", "btnSettingsVid4k": "Risoluzione: 4K",
+    "btnSettingsFps24": "f/s: 24", "btnSettingsFps30": "f/s: 30", "btnSettingsFps60": "f/s: 60",
+    "btnSettingsHdrOn": "HDR: On", "btnSettingsHdrOff": "HDR: Off",
     "btnSettingsExportDiag": "Condividi", "switchUhdr": "Ultra HDR", "switchShadows": "Ombre aperte", "switchLevel": "Livella",
     "toolLight": "Luce", "toolShadows": "Ombre", "toolWhite": "Bianco", "toolFocus": "Fuoco", "toolTime": "Tempo", "toolIso": "ISO",
     "badgeManual": "Manuale: tocca per spegnere",
@@ -780,7 +780,7 @@ def mode_test(rid, label):
     return f
 
 
-for _rid, _label in (("btnModeNight", "Notturna"), ("btnModePortrait", "Ritratto"), ("btnModeMacro", "Macro")):
+for _rid, _label in (("btnModeNight", "Notturna"), ("btnModePortrait", "Ritratto")):
     test(f"Modalità {_label}", "modi")(mode_test(_rid, _label))
 
 
@@ -916,7 +916,7 @@ def t_filmed(p):
     rec = subprocess.Popen(["adb", "shell", f"screenrecord --time-limit 120 --bit-rate 10000000 {film}"], stdout=subprocess.DEVNULL)
     time.sleep(2.5)
     began, steps = time.time(), []
-    for rid in ("btnModeNight", "btnModePhotoStd", "btnModePortrait", "btnModeMacro", "btnModePhotoStd", "btnPrimaryVideo", "btnVideoNight",
+    for rid in ("btnModeNight", "btnModePhotoStd", "btnModePortrait", "btnModePhotoStd", "btnPrimaryVideo", "btnVideoNight",
                 "btnSwitchCamera", "btnPrimaryPhoto", "btnPrimaryVideo", "btnSwitchCamera", "btnPrimaryPhoto", "btnSwitchCamera", "btnSwitchCamera"):
         n = p.wait_id(rid, 25)
         steps.append(f"{time.time() - began:.2f} {rid}")
@@ -998,7 +998,7 @@ def t_zoom_modes(p):
         trips = re.findall(r"^    (\S.*)$", text, re.M)
         out.append(f"{where} {first}" + (f" [{trips[-1][:70]}]" if trips else ""))
 
-    for step in (("Ritratto", "btnModePortrait", False), ("Macro", "btnModeMacro", False), ("Notturna", "btnModeNight", False),
+    for step in (("Ritratto", "btnModePortrait", False), ("Notturna", "btnModeNight", False),
                  ("frontale", "btnSwitchCamera", True), ("frontale Ritratto", "btnModePortrait", True),
                  ("video frontale", "btnPrimaryVideo", True), ("video", "btnSwitchCamera", False),
                  ("Video Notturno", "btnVideoNight", False), ("Foto", "btnPrimaryPhoto", False)):
@@ -1061,7 +1061,7 @@ def t_bar_always(p):
     for dial in (False, True):
         for rid in ("btnSwitchCamera", "btnPrimaryVideo", "btnSwitchCamera", "btnPrimaryPhoto", "btnSwitchCamera", "btnPrimaryVideo",
                     "btnPrimaryPhoto", "btnSwitchCamera", "btnModePortrait", "btnSwitchCamera", "btnSwitchCamera", "btnModeNight",
-                    "btnSwitchCamera", "btnSwitchCamera", "btnModeMacro", "btnModePhotoStd"):
+                    "btnSwitchCamera", "btnSwitchCamera", "btnModePortrait", "btnModePhotoStd"):
             nodes = p.dump()
             n, bar = p.find(rid, nodes), zoom_bar(p, nodes)
             if not n:
@@ -1098,7 +1098,7 @@ def must_have(p, where, **wanted):
     return nodes
 
 
-@test("Frontale: 0,7x e 1x in Foto, 1x e 1,4x in Video, senza Notturna e Macro in Foto", "cambio")
+@test("Frontale: 0,7x e 1x in Foto, 1x e 1,4x in Video, con la Notturna in Foto", "cambio")
 def t_front_same(p):
     """Gli stessi numeri della Fotocamera Pixel, e ogni modalità si apre a 1x."""
     p.fresh(clear=True)
@@ -1121,7 +1121,7 @@ def t_front_same(p):
     expect("video vicino", "1×|1,4×", 1.4)
     p.tap("btnPrimaryPhoto", settle=2.5)
     p.snap("frontale_foto")
-    must_have(p, "foto frontale", btnModeNight=False, btnModeMacro=False, btnModePortrait=True, btnModePhotoStd=True)
+    must_have(p, "foto frontale", btnModeNight=True, btnModePortrait=True, btnModePhotoStd=True)
     expect("foto", "0,7×|1×", 1.26)
     p.tap("btnLens07x", settle=1.8)
     expect("foto larga", "0,7×|1×", 1.0)
@@ -1141,7 +1141,7 @@ def t_shot_right_after(p):
     p.fresh(clear=True)
     p.check_live("avvio", 12)
     out = []
-    for rid in ("btnModeNight", "btnModePortrait", "btnModeMacro", "btnModePhotoStd", "btnSwitchCamera", "btnSwitchCamera"):
+    for rid in ("btnModeNight", "btnModePortrait", "btnModePhotoStd", "btnSwitchCamera", "btnSwitchCamera"):
         nodes = p.dump()
         n, s = p.find(rid, nodes), p.find("btnShutter", nodes)
         if not n or not s:

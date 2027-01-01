@@ -527,6 +527,69 @@ class ZoomViewfinderTest {
         view.showsMiniature = false
     }
 
+    // ------------------------------------------------------------------------------------------------ la mano oltre 15x
+
+    /**
+     * Il telefono si sposta di poco, come quando trema: con la mano accesa la scena sullo schermo resta dov'è, e la foto,
+     * ritagliata con [StillCrop] dal fotogramma intero, inquadra proprio ciò che si vede.
+     */
+    @Test
+    fun theHandHoldsTheSceneAndThePhotoShowsTheSame() {
+        val screen = Screen()
+        val zoom = 20.0
+        val wide = zoom / HoldStill.room(zoom.toFloat())
+        val (view, camera) = open(null, listOf(screen to false), wide)
+        view.keepsWide = true
+        view.setDesiredZoom(zoom.toFloat(), System.nanoTime())
+        camera.ask(wide, last = true)
+        SystemClock.sleep(1_500L)
+        view.holding = true
+        SystemClock.sleep(600L)
+        fun seen(): Shot {
+            screen.upTo(System.nanoTime() + 700_000_000L)
+            return synchronized(screen.shots) { screen.shots.takeLast(5) }.let { l ->
+                Shot(l.last().t, l.last().ts, l.map { it.zoom }.average(), l.map { it.x }.average(), l.map { it.y }.average(), 0.0)
+            }
+        }
+        val began = seen()
+        assertEquals("lo zoom sullo schermo", zoom * TRUTH[2], began.zoom, 1.2)
+        val said = ArrayList<String>()
+        // In campi a 1x: a 20x sono il 6% dello schermo
+        for ((dx, dy) in listOf(0.003 to 0.0, 0.003 to -0.003, -0.002 to 0.002, 0.0 to 0.0)) {
+            // Ci si arriva in un terzo di secondo, come una mano
+            val fromX = camera.handX
+            val fromY = camera.handY
+            repeat(10) { i ->
+                camera.handX = fromX + (dx - fromX) * (i + 1) / 10
+                camera.handY = fromY + (dy - fromY) * (i + 1) / 10
+                SystemClock.sleep(33L)
+            }
+            val now = seen()
+            val at = view.centreAt(0L)!!
+            // Una "foto" grande cento volte il fotogramma, ritagliata come fa l'app
+            val box = StillCrop.rect(W * 100, H * 100, (zoom / wide).toFloat(), at[0], at[1])
+            val real = wide * TRUTH[2]
+            val photoX = ((box[0] + box[2]) / 200.0 / W - 0.5) / real + CENTER_X[2] + dx
+            val photoY = ((box[1] + box[3]) / 200.0 / H - 0.5) / real + CENTER_Y[2] + dy
+            said += "telefono %+.4f %+.4f, schermo %+.4f %+.4f, foto %+.4f %+.4f".format(
+                java.util.Locale.US, dx, dy, now.x - began.x, now.y - began.y, photoX - began.x, photoY - began.y
+            )
+            note("mano: " + said.last() + "; " + onGl(view) { view.describe() })
+            assertEquals("la scena si è spostata: $said", began.x, now.x, 0.0011)
+            assertEquals("la scena si è spostata in verticale: $said", began.y, now.y, 0.0011)
+            assertEquals("la foto non inquadra ciò che si vede: $said", now.x, photoX, 0.0011)
+            assertEquals("la foto non inquadra ciò che si vede, in verticale: $said", now.y, photoY, 0.0011)
+        }
+        // Spenta, l'immagine torna al centro di ciò che la fotocamera riprende
+        camera.handX = 0.003
+        SystemClock.sleep(500L)
+        view.holding = false
+        SystemClock.sleep(800L)
+        val end = seen()
+        assertEquals("spenta la mano", CENTER_X[2] + 0.003, end.x, 0.0011)
+        note("mano: ${view.comparisons}; ${view.diary.lines().lastOrNull()}")
+    }
+
     @Test
     fun aSecondTapHalfWayTurnsAroundWithoutJumps() {
         val screen = Screen()

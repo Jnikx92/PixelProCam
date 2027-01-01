@@ -3433,8 +3433,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             result: TotalCaptureResult
         ) {
             shotLog.onStillResult(result)
+            if (stillTakenNs == 0L) {
+                stillTakenNs = (result.get(CaptureResult.SENSOR_TIMESTAMP) ?: 0L) + (result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L) / 2
+            }
         }
     }
+    /** A metà della posa dell'ultima foto, secondo l'orologio della fotocamera; zero finché non si sa. */
+    private var stillTakenNs = 0L
 
     /**
      * Esegue [action] appena fuoco ed esposizione sono fermi, cioè quasi sempre subito. Aspetta al massimo
@@ -6304,9 +6309,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             if (highResNow()) on.add(highResLabel() to { setHighRes(false) })
             if (rawDngEnabled && currentSensorSupportsRaw && currentPhotoMode == PhotoMode.STANDARD) on.add("RAW" to { setRawDngEnabled(false) })
         }
-        // Toccandola si spegne: resta spenta finché il soggetto non si allontana
-        if (macroOn) on.add(0, MACRO to { macroChoice = MacroChoice.AUTO; macroWatch.dismiss(); syncMacro(); refreshScreen() })
         if (hasAnyDockManualOverride() || styleShadowsOffset != 0) on.add("Manuale" to { resetManualControls(); matchVideoPath() })
+        // Toccandola si spegne: resta spenta finché il soggetto non si allontana. Compare da sola, quindi sta in fondo: le altre
+        // targhette non si devono spostare sotto il dito
+        if (macroOn) on.add(MACRO to { macroChoice = MacroChoice.AUTO; macroWatch.dismiss(); syncMacro(); refreshScreen() })
         val glassy = isWide16x9ViewfinderActive()
         val key = on.joinToString("|") { it.first } + glassy
         if (key == shownBadges) return
@@ -8253,6 +8259,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
         val exposedAt = java.util.concurrent.atomic.AtomicLong(0L)
         val aimedNow = aimed?.centreAt(0L)
+        stillTakenNs = 0L
         // Ciò che si ingrandisce solo per via della mano non deve rimpicciolire la foto
         val handShare = if (!handOn || !handOffered() || macroOn) 1f else
             (extraDigitalCrop / max(1f, hardwareZoomFor(desiredZoomRatio) / maxHardwareZoomRatio)).coerceAtLeast(1f)
@@ -8334,7 +8341,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
                     shot.saved()
                     endAutoNightShot()
-                    val centre = aimed?.centreAt(exposedAt.get()) ?: aimedNow
+                    val centre = aimed?.centreAt(if (stillTakenNs != 0L) stillTakenNs else exposedAt.get()) ?: aimedNow
                     // Lo scatto è già al sicuro su disco: l'otturatore torna subito disponibile e l'elaborazione
                     // prosegue in coda (al massimo 3 foto, poi si aspetta). Con la fusione prima finisce la raffica.
                     val queued = pendingPhotoJobs.incrementAndGet()

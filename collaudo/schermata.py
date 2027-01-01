@@ -102,7 +102,14 @@ def fits(p, where, nodes=None, sec=45):
     end = time.time() + sec
     while True:
         nodes = nodes or p.dump()
-        glass, box = panel(p, nodes), picture(p, nodes)
+        try:
+            glass, box = panel(p, nodes), picture(p, nodes)
+        except Fail:
+            if time.time() > end:
+                raise
+            nodes = None
+            time.sleep(0.6)
+            continue
         if glass:
             far = bool(p.find("morePage", nodes))
             low = glass.t > box[1] + int(92 * p.dens) if far else False
@@ -171,8 +178,8 @@ def open_panel(p, settle=1.2):
 def close_panel(p, settle=1.2):
     if panel(p):
         tap_desc(p, CLOSE, settle=settle)
-    if panel(p):
-        raise Fail("la rotella non chiude le impostazioni")
+    for rid in ("settingsList", "morePage"):
+        gone(p, rid, "la rotella non chiude le impostazioni")
 
 
 def setting(p, text, done=True):
@@ -322,8 +329,8 @@ def t_tour(p):
         if not panel(p):
             raise Fail("le impostazioni non erano aperte")
         tap(hand)
-        if panel(p):
-            raise Fail("toccandola le impostazioni non si chiudono")
+        for rid in ("settingsList", "morePage"):
+            gone(p, rid, "toccandola le impostazioni non si chiudono")
         x, y = hand.cx, hand.cy
         p.sh(f"input motionevent DOWN {x} {y}; " + "; ".join(f"input motionevent MOVE {x} {y - int(k * 24 * d)}" for k in range(1, 6)))
         time.sleep(0.4)
@@ -339,7 +346,7 @@ def t_tour(p):
             tap(gear)
             now = p.dump()
         before = picture(p, now)
-        tap(node("Formato: 16:9", now), 2.6)
+        tap(node("Proporzioni: 16:9", now), 2.6)
         fits(p, "16:9")
         now = p.dump()
         pic(p, "giro_16_9_impostazioni")
@@ -500,7 +507,7 @@ def t_format(p):
     pic(p, "impostazioni_foto")
     if max(abs(a - b) for a, b in zip(picture(p), p.box43)) > 3:
         raise Fail("aprendo le impostazioni l'immagine si sposta")
-    tap_desc(p, "Formato: 16:9", settle=2.5)
+    tap_desc(p, "Proporzioni: 16:9", settle=2.5)
     pic(p, "impostazioni_16_9")
     fits(p, "passando a 16:9 a impostazioni aperte")
     tap_desc(p, "Altro", settle=1.6)
@@ -519,7 +526,7 @@ def t_format(p):
     ratio = max(i["w"], i["h"]) / min(i["w"], i["h"])
     if abs(ratio - 16 / 9) > 0.03:
         raise Fail(f"foto non in 16:9: {fmt(i)}")
-    setting(p, "Formato: 4:3")
+    setting(p, "Proporzioni: 4:3")
     time.sleep(1.5)
     back = picture(p)
     if max(abs(a - b) for a, b in zip(back, p.box43)) > 3:
@@ -569,8 +576,7 @@ def t_sheet(p):
         # Un tocco sulla freccetta le chiude, e il successivo le riapre
         p.tap_xy(hand.cx, hand.cy)
         time.sleep(1.3)
-        if panel(p):
-            raise Fail("toccando la freccetta le impostazioni non si chiudono")
+        gone(p, "settingsList", "toccando la freccetta le impostazioni non si chiudono")
     p.tap_xy(hand.cx, hand.cy)
     time.sleep(1.3)
     # La pagina Altro prende tutta l'immagine, precisa; Indietro torna alle righe
@@ -731,10 +737,10 @@ def t_names(p):
         gone(p, "styleTitles", f"{where}: gli stili non si chiudono")
 
     check("4:3")
-    setting(p, "Formato: 16:9")
+    setting(p, "Proporzioni: 16:9")
     time.sleep(2)
     check("16:9")
-    setting(p, "Formato: 4:3")
+    setting(p, "Proporzioni: 4:3")
     time.sleep(1.5)
     go(p, "Video")
     time.sleep(1.5)
@@ -785,9 +791,6 @@ def t_front(p):
         if not by_desc(p, z, nodes):
             raise Fail(f"davanti in Foto manca «{z}»")
     out = []
-    # La Macro serve solo dietro (richiesta del 30/12)
-    if by_desc(p, "Modalità Macro", nodes):
-        raise Fail("davanti in Foto c'è ancora la Macro")
     for name in ("Notturna", "Ritratto", "Foto"):
         mode(p, name)
         pic(p, f"davanti_{name.lower()}")
@@ -795,13 +798,16 @@ def t_front(p):
             out.append(f"{name}: {fmt(good_photo(p, p.shoot(sec=45)[0]))}")
     open_panel(p)
     pic(p, "davanti_impostazioni")
+    # La Macro serve solo dietro (richiesta del 30/12)
+    if by_desc(p, "Macro: Auto"):
+        raise Fail("davanti in Foto c'è la voce Macro")
     tap_desc(p, "Altro", settle=1.5)
     pic(p, "davanti_altro")
     fits(p, "Altro davanti")
     p.sh("input keyevent BACK")
     time.sleep(1.2)
-    if by_desc(p, "Flash: Sì") and not by_desc(p, "Flash: Torcia"):
-        tap_desc(p, "Flash: Sì")
+    if by_desc(p, "Flash: On") and not by_desc(p, "Flash: Torcia"):
+        tap_desc(p, "Flash: On")
         close_panel(p, 1.5)
         before = p.media()
         n = p.wait_id("btnShutter")
@@ -819,7 +825,7 @@ def t_front(p):
         if light < 215 or not got or after > 200:
             raise Fail(f"flash con lo schermo: luce {light:.0f}, foto {len(got)}, dopo {after:.0f}")
         out.append(f"flash a schermo {light:.0f}, poi {after:.0f}")
-        setting(p, "Flash: No")
+        setting(p, "Flash: Off")
     else:
         close_panel(p)
         out.append("flash: questa fotocamera ha la sua lampada")
@@ -845,11 +851,27 @@ def t_front(p):
     return "; ".join(out)
 
 
-@test("Dietro: Notturna, Ritratto, Macro e zoom", "schermata")
+@test("Dietro: Notturna, Ritratto, voci della Macro e zoom", "schermata")
 def t_modes(p):
     fresh(p)
     out = []
-    for name in ("Notturna", "Ritratto", "Macro"):
+    # Dal 1/1/2027 la Macro non è più una modalità: si accende da sola, e nelle impostazioni si sceglie Off, Auto o On
+    if by_desc(p, "Modalità Macro"):
+        raise Fail("c'è ancora la modalità Macro")
+    open_panel(p)
+    pic(p, "voci_foto")
+    if by_desc(p, "Macro: Auto"):
+        if not by_desc(p, "Macro: Auto").selected:
+            raise Fail("all'apertura la Macro non è su Auto")
+        tap_desc(p, "Macro: On", settle=2.5)
+        pic(p, "macro_on")
+        close_panel(p, 1.5)
+        out.append(f"Macro On: {fmt(good_photo(p, p.shoot(sec=45)[0]))}")
+        setting(p, "Macro: Auto")
+    else:
+        out.append("Macro: questo telefono non ha la lente adatta")
+        close_panel(p)
+    for name in ("Notturna", "Ritratto"):
         mode(p, name)
         pic(p, name.lower())
         same_places(p, name, p.home)
@@ -859,14 +881,17 @@ def t_modes(p):
     # Il Ritratto si apre a 2x da sé: tornando in Foto si deve ritrovare lo zoom di prima
     z = asked_zoom(p)
     if z and abs(z - 1) > 0.05:
-        raise Fail(f"tornando in Foto dopo Ritratto e Macro lo zoom resta a {z}")
+        raise Fail(f"tornando in Foto dopo Ritratto lo zoom resta a {z}")
     # E strisciando sull'immagine si passa a quella accanto
     l, t, r, b = picture(p)
-    p.swipe(l + (r - l) * 0.75, (t + b) // 2, l + (r - l) * 0.25, (t + b) // 2, 260)
-    time.sleep(2.5)
-    n = by_desc(p, "Modalità Macro")
-    if not n or not n.selected:
-        raise Fail("strisciando verso sinistra da Foto non si passa a Macro")
+    p.swipe(l + (r - l) * 0.25, (t + b) // 2, l + (r - l) * 0.75, (t + b) // 2, 260)
+
+    def moved():
+        n = by_desc(p, "Modalità Ritratto")
+        if not n or not n.selected:
+            raise Fail("strisciando verso destra da Foto non si passa a Ritratto")
+    time.sleep(2)
+    until(moved, 12)
     mode(p, "Foto")
     stops = [n for n in p.dump() if n.desc.startswith("Zoom ") and n.w > 2]
     bar = p.find("zoomBar")
@@ -955,8 +980,11 @@ def t_rest(p):
         raise Fail("i controlli manuali non si chiudono")
     pic(p, "manuale_targhetta")
     tap_desc(p, "Manuale: tocca per spegnere", settle=1.5)
-    if by_desc(p, "Manuale: tocca per spegnere"):
-        raise Fail("la targhetta Manuale non si spegne")
+
+    def spent():
+        if by_desc(p, "Manuale: tocca per spegnere"):
+            raise Fail("la targhetta Manuale non si spegne")
+    until(spent, 12)
     p.tap("btnCameraSettings", settle=1.2)
     tap_desc(p, "Altro", settle=1.5)
     pic(p, "altro")
