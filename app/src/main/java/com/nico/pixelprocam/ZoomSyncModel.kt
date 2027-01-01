@@ -854,7 +854,8 @@ class ZoomSyncModel {
         val want = eased(aim, dt)
         // Se alla fotocamera si è chiesto un campo più largo apposta, la differenza la fa l'ingrandimento: non va riassorbita
         val asked = cmdCount == 0 || abs(cmdLog[(cmdCount - 1) % CMD_RING] - min(want, topLog)) < 0.004
-        val still = nowNs - lastWantChangeNs
+        // Si conta anche da quando la fotocamera ha ricevuto l'ultimo comando: fino ad allora poteva essersi allargata apposta
+        val still = nowNs - max(lastWantChangeNs, if (cmdCount == 0) 0L else cmdTs[(cmdCount - 1) % CMD_RING])
         val off = if (still > STEADY_NS && want == aim && asked && isFrameZoomSteady()) min(want, topLog) - frameLog[(frameCount - 1) % FRAME_RING] else Double.NaN
         if (abs(off) < ROUNDING || still > STUCK_NS && !off.isNaN()) {
             // A zoom fermo il mirino deve coincidere con la foto: riassorbe eventuali arrotondamenti dell'HAL. Una differenza

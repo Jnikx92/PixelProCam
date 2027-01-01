@@ -47,6 +47,8 @@ class ZoomCompositor(
         private const val RUSH_CALM_NS = 140_000_000L
         // Una dissolvenza già cominciata si porta a termine: ricominciandola a ogni fotogramma l'immagine vecchia non se ne va mai
         private const val FADE_BUSY = 0.10f
+        // Finito uno sguardo largo, per quanto possono ancora arrivare immagini di quello zoom
+        private const val GLANCE_TAIL_NS = 700_000_000L
         // Dopo l'ultimo cambio di zoom si continua a guardare per un po': la lente nuova può arrivare in ritardo
         private const val WATCH_NS = 700_000_000L
         private const val CROSSING_NS = 600_000_000L
@@ -461,6 +463,7 @@ class ZoomCompositor(
     @Volatile var mayGlance = false
     var onGlance: ((Boolean) -> Unit)? = null
     private val glance = WideGlance()
+    private var glancedUntilNs = 0L
     val glances: Int get() = glance.count
 
     val animating: Boolean get() = bridge.active || comparison?.aside == false
@@ -530,6 +533,7 @@ class ZoomCompositor(
         rushing = false
         model.rushing = false
         glance.reset()
+        glancedUntilNs = 0L
         handUntilNs = 0L
         motionTrust = 0.0
         motionGain = 1.0
@@ -697,7 +701,8 @@ class ZoomCompositor(
                 // Stessa lente, ma misurata un po' più stretta: il bordo lo copre ciò che si vedeva fino a un attimo fa
                 !bridge.oldValid && plan.frameLog > plan.shownLog + 0.002 -> crossTo(slot, nowNs, LensBridge.FADE_SHARPER_S)
                 // Il contrario: per un po' si è ingrandita la stessa immagine, e quella nuova è di colpo più nitida
-                free && span > look.nowMap[2] * 1.22f && slot.ts - before.ts > HELD_NS -> crossTo(slot, nowNs, LensBridge.FADE_SHARPER_S)
+                free && span > look.nowMap[2] * 1.22f && (slot.ts - before.ts > HELD_NS || span > look.nowMap[2] * 1.6f) ->
+                    crossTo(slot, nowNs, LensBridge.FADE_SHARPER_S)
             }
         }
         bridge.covering = plan.known && plan.frameLog > plan.shownLog + 0.0008
@@ -737,9 +742,12 @@ class ZoomCompositor(
         val before = glance.active
         val slot = look.slot
         val allowed = mayGlance && showsMiniature && keepsWide && !guesses && slot != null && plan.known && !plan.toTarget && model.isSteady(nowNs)
-        val speed = motion.speed(nowNs).let { if (it.isNaN()) 0.0 else it } * exp(mini.windowLog)
+        val unit = exp(mini.windowLog)
+        val speed = motion.travel(nowNs, WideGlance.SPAN_NS) * 1e9 / WideGlance.SPAN_NS * unit
+        val now = motion.speed(nowNs).let { if (it.isNaN()) 0.0 else it * unit }
         val wideNow = plan.frameZoom < plan.shownZoom - 0.25
-        glance.update(nowNs, mini.margin, (slot?.ts ?: 0L) - mini.wideTs, speed, rushing, wideNow, allowed)
+        glance.update(nowNs, mini.margin, (slot?.ts ?: 0L) - mini.wideTs, mini.away, speed, now, rushing, wideNow, allowed)
+        if (glance.active) glancedUntilNs = nowNs + GLANCE_TAIL_NS
         if (glance.active == before) return
         model.rushing = rushing || glance.active
         onGlance?.invoke(glance.active)
@@ -926,7 +934,9 @@ class ZoomCompositor(
                 continue
             }
             val otherLens = fresh.lens != null && old.lens != null && fresh.lens != old.lens
-            if (abs(fresh.zoom - old.zoom) > SCALE_NOISE) {
+            // Uno zoom chiesto da noi per il riquadro: la lente è la stessa, non c'è niente da scoprire né da raccordare
+            val ours = !otherLens && (glance.active || nowNs < glancedUntilNs) && model.isSteady(nowNs)
+            if (ours) Unit else if (abs(fresh.zoom - old.zoom) > SCALE_NOISE) {
                 // L'ultima immagine prima di allontanarsi da uno zoom ampio è la più fresca che si avrà
                 if (old.ts != keptTs) keep(old, moving = true)
                 watchUntil = max(watchUntil, fresh.ts + WATCH_NS)

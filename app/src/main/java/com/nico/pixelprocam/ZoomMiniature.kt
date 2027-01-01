@@ -155,6 +155,9 @@ class ZoomMiniature {
     /** Quando è stata ripresa l'immagine ampia più recente tra quelle che si vedono. */
     var wideTs = 0L
         private set
+    /** Di quanti riquadri ci si è spostati da allora. */
+    var away = 0.0
+        private set
     private var windowShown = WINDOW_LOG
     private var drawnNs = 0L
     private val kept = arrayOfNulls<Kept>(TOPS.size)
@@ -337,10 +340,13 @@ class ZoomMiniature {
             k.gain[3] = 1f
         }
         margin = spare(nowMap)
-        wideTs = if (margin >= 0.0) ts else 0L
+        wideTs = if (margin >= -0.02) ts else 0L
+        away = 0.0
         for (k in arrayOf(wide, medium)) if (k != null) {
             margin = max(margin, spare(k.map))
-            wideTs = max(wideTs, k.ts)
+            if (k.ts <= wideTs) continue
+            wideTs = k.ts
+            away = max(abs(k.map[0] - 0.5f), abs(k.map[1] - 0.5f)) / max(1e-4f, k.map[2]).toDouble()
         }
         if (custom == null) GLES20.glUseProgram(pass.program)
         bind(0, now, pass.now)
@@ -491,6 +497,14 @@ class MotionTrack {
         val span = last - times[k % SIZE]
         if (span < 4_000_000L || span > STALE_NS * 2 || !moved(times[k % SIZE], last, step)) return Double.NaN
         return kotlin.math.hypot(step[0], step[1]) / (span / 1e9)
+    }
+
+    /** Di quanto ci si è spostati negli ultimi [spanNs], in campi a 1x: andata e ritorno si annullano. Zero se non si sa. */
+    @Synchronized
+    fun travel(nowNs: Long, spanNs: Long): Double {
+        if (count < 2 || nowNs - heardNs > STALE_NS) return 0.0
+        val last = times[(count - 1) % SIZE]
+        return if (moved(last - spanNs, last, step)) kotlin.math.hypot(step[0], step[1]) else 0.0
     }
 
     /** Di quanto si è spostata la scena nel fotogramma tra due istanti, in campi a 1x. Zero se non si sa. */
