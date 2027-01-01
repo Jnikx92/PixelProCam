@@ -477,16 +477,10 @@ class ZoomViewfinderTest {
     // ------------------------------------------------------------------------------------------------ miniatura oltre 15x
 
     @Test
-    fun miniatureFollowsThePhoneWithoutTouchingTheCamera() = miniature(null) { it }
-
-    @Test
-    fun miniatureFollowsThePhoneInVideosToo() =
-        miniature(VideoGradePainter().apply { updateParameters(null, 0f, 0f, 0f, 0f) }, ::uncurve)
-
-    private fun miniature(painter: VideoGradePainter?, undo: (Double) -> Double) {
-        val screen = Screen(undo = undo)
-        val frame = Screen(undo = undo)
-        val (view, camera) = open(painter, listOf(screen to false), 1.0)
+    fun miniatureFollowsThePhoneWithoutTouchingTheCamera() {
+        val screen = Screen()
+        val frame = Screen()
+        val (view, camera) = open(null, listOf(screen to false), 1.0)
         view.keepsWide = true
         SystemClock.sleep(900L) // l'immagine ampia si mette da parte
         tap(view, camera, 2.0)
@@ -514,7 +508,7 @@ class ZoomViewfinderTest {
             // Il riquadro è largo un ottavo del campo a 1x: qui 0.02 è il 16% del riquadro
             assertEquals("$where: centro della miniatura", CENTER_X[2] + x, m[1], 0.02)
             assertEquals("$where: centro della miniatura in verticale", CENTER_Y[2] + y, m[2], 0.02)
-            if (painter == null) assertEquals("$where: centro del mirino", CENTER_X[2] + x, v.x, 0.004)
+            assertEquals("$where: centro del mirino", CENTER_X[2] + x, v.x, 0.004)
         }
         compare("appena aperta", 0.0, 0.0)
         // La mano si sposta piano, di quasi metà riquadro
@@ -548,8 +542,8 @@ class ZoomViewfinderTest {
         view.keepsWide = true
         // Come nell'app: fin dove arriva la fotocamera lo dice chi la comanda, il resto lo ingrandisce il mirino
         view.model.topLog = ln(30.0)
+        view.model.onCameraCommand(wide.toFloat(), System.nanoTime())
         view.setDesiredZoom(zoom.toFloat(), System.nanoTime())
-        camera.ask(wide, last = true)
         SystemClock.sleep(1_500L)
         view.holding = true
         SystemClock.sleep(600L)

@@ -14,8 +14,8 @@ import kotlin.math.min
  *
  * Soluzione: ogni CaptureResult dice con quale zoom ESATTO è stato ripreso ogni fotogramma. A ogni aggiornamento dello
  * schermo si decide quale zoom mostrare, su una curva continua, e si ingrandisce il fotogramma più adatto quanto serve:
- * - non si mostra mai un campo più largo di quello ripreso (bordi neri): se il campo largo non c'è ancora si aspetta e
- *   poi si parte piano, invece di saltarci sopra;
+ * - non si mostra mai un campo più largo di quello ripreso (bordi neri): se il campo largo non c'è ancora lo prestano le
+ *   immagini larghe viste poco fa ([backLog]); se non ce ne sono si aspetta e poi si parte piano, invece di saltarci sopra;
  * - i fotogrammi già più stretti del dovuto restano in coda finché la curva non li raggiunge;
  * - tra due fotogrammi validi vince il più recente, a meno che non sia molto più sgranato.
  *
@@ -173,6 +173,12 @@ class ZoomSyncModel {
     /** Chi disegna sa coprire con l'immagine di prima il bordo lasciato da un fotogramma un po' più stretto. */
     @Volatile var covers = false
 
+    /**
+     * Fin dove (zoom vero, ln) chi disegna sa riempire lo schermo da sé, mettendo attorno al fotogramma un'immagine larga vista
+     * poco fa: l'immagine si allarga subito, senza aspettare la fotocamera. Infinito = non ce n'è una adatta.
+     */
+    @Volatile var backLog = Double.POSITIVE_INFINITY
+
     /** Un dito è appoggiato sui comandi dello zoom: può partire da un momento all'altro, in un verso o nell'altro. */
     @Volatile var held = false
     private var glided = Double.NaN
@@ -189,6 +195,8 @@ class ZoomSyncModel {
     private var shown = Double.NaN
     /** Quanto il fotogramma più ampio è davvero più ingrandito di ciò che dichiara. */
     private var wallShift = 0.0
+    /** Lo sfondo arriva più in là di ogni fotogramma: il limite è lui. */
+    private var backed = false
     private var shownVelocity = 0.0
     private var residual = 0.0
     private var residualVelocity = 0.0
@@ -240,6 +248,7 @@ class ZoomSyncModel {
         shownCount = 0
         glided = Double.NaN
         held = false
+        backLog = Double.POSITIVE_INFINITY
         stillDrift()
     }
 
@@ -516,6 +525,9 @@ class ZoomSyncModel {
         }
         if (newest < 0 || wantCount == 0) return@synchronized neutral(out, last, ts)
         if (startedNs == 0L) startedNs = nowNs
+        // Si va più in là di ogni fotogramma: da lì in poi, se c'è, comincia lo sfondo
+        backed = backLog - driftLog < wall - SNAP && (ramp?.to ?: desiredLogAt(nowNs - RESAMPLE_DELAY_NS)) < wall - SNAP
+        if (backed) wall = backLog - driftLog
 
         val before = shown
         val moving = ramp?.let { advanceRamp(it, dt, wall, count, nowNs) } ?: false
@@ -525,28 +537,34 @@ class ZoomSyncModel {
         var pick = -1
         var cheapest = Double.POSITIVE_INFINITY
         hasWaiting = false
-        for (i in 0 until count) {
-            val v = slotLog[i]
-            if (v.isNaN()) continue
-            val tight = v - shown
-            if (tight > FIT_TOLERANCE) {
-                hasWaiting = true
-                val lens = if (shift != null) max(0.0, shift[i] - driftLog) else 0.0
-                if (tight > (if (rushing) RUSH_REACH else if (covers) min(COVER_MOST, SNAP + lens) else SNAP)) continue
-            }
-            val age = (ts[newest] - ts[i]) / 1e6
-            val cost = age + (if (rushing) UPSCALE_COST_RUSH_MS else UPSCALE_COST_MS) * max(0.0, -tight - FREE_UPSCALE) +
-                (if (rushing) UPSCALE_COST_RUSH_MS else COVER_COST_MS) * max(0.0, tight - SNAP)
-            if (cost < cheapest) {
-                cheapest = cost
-                pick = i
+        fun choose(small: Boolean) {
+            for (i in 0 until count) {
+                val v = slotLog[i]
+                if (v.isNaN()) continue
+                val tight = v - shown
+                if (tight > FIT_TOLERANCE) {
+                    hasWaiting = true
+                    val lens = if (shift != null) max(0.0, shift[i] - driftLog) else 0.0
+                    if (!small && tight > (if (rushing) RUSH_REACH else if (covers) min(COVER_MOST, SNAP + lens) else SNAP)) continue
+                }
+                val age = (ts[newest] - ts[i]) / 1e6
+                val cost = age + (if (rushing) UPSCALE_COST_RUSH_MS else UPSCALE_COST_MS) * max(0.0, -tight - FREE_UPSCALE) +
+                    (if (rushing && !small) UPSCALE_COST_RUSH_MS else COVER_COST_MS) * max(0.0, tight - SNAP)
+                if (cost < cheapest) {
+                    cheapest = cost
+                    pick = i
+                }
             }
         }
+        choose(small = false)
+        // Nessuno riempie lo schermo: il più largo sta in mezzo, e attorno c'è lo sfondo
+        val inside = pick < 0 && backed
+        if (inside) choose(small = true)
         if (pick < 0) return@synchronized neutral(out, last, ts)
 
         // Un fotogramma appena più stretto riempie lo schermo così com'è; uno più stretto ancora si mostra alla sua misura
         val tight = slotLog[pick] - shown
-        val seen = if (tight > 0.0 && (rushing || tight <= SNAP || !covers)) slotLog[pick] else shown
+        val seen = if (tight > 0.0 && !inside && (rushing || tight <= SNAP || !covers)) slotLog[pick] else shown
 
         if (shownCount == 0 || nowNs > shownTs[(shownCount - 1) % HISTORY]) {
             shownTs[shownCount % HISTORY] = nowNs
@@ -922,6 +940,8 @@ class ZoomSyncModel {
                 continue
             }
             if (asked == 0L) return floor
+            // Se intanto c'è lo sfondo non c'è niente da risparmiare
+            if (backed) return floor
             val wait = max(0.0, wideLensNs - (nowNs - asked)) / 1e9
             val last = c + wallShift
             if (goal + speed * wait < last) pace(last, wait)

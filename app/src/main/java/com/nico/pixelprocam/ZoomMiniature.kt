@@ -24,13 +24,20 @@ class ZoomMiniature {
         /** Zoom inquadrato dal riquadro, quando c'è un'immagine abbastanza ampia. */
         private val WINDOW_LOG = ln(8.0)
         private const val WINDOW_S = 0.09
-        // Tre immagini, ognuna l'ultima della sua fascia di zoom. La prima lascia margine per spostarsi, la seconda è più
-        // nitida, la terza serve a chi era fermo a 10x da un pezzo: allora il riquadro parte da lì
-        private val TOPS = doubleArrayOf(ln(2.2), ln(5.6), ln(14.0))
-        private val WIDTHS = intArrayOf(1600, 1200, 800)
-        // Della vista ultra-grandangolare basta la parte centrale
-        private val WIDEST = 0.0
+        // Cinque immagini, ognuna la più larga vista nella sua fascia di zoom: 0,5x; 1x; 2x; da 3x a 5x; 10x. Stando fermi su un
+        // numero ci sono quindi sempre quelle più larghe, che fanno da sfondo a chi torna indietro di corsa (vedi [back]). Il
+        // riquadro usa le due più strette: l'ultima è nitida, l'altra lascia margine per spostarsi
+        private val TOPS = doubleArrayOf(ln(0.97), ln(1.6), ln(2.9), ln(5.6), ln(14.0))
+        private val WIDTHS = intArrayOf(1600, 1600, 1600, 1200, 800)
         private const val REFRESH_NS = 400_000_000L
+        // Più stretta di così rispetto a quella già in memoria, nella stessa fascia, non la sostituisce
+        private const val SAME_WIDTH = 0.02
+        // Il riquadro ne mostra due: con quelle più larghe ancora ci si confronta solo se non c'è altro
+        private const val COMPARED = 3
+        // Per quanto un'immagine larga, vista o ritrovata di recente, può fare da sfondo al mirino che si allarga
+        private const val BACK_FRESH_NS = 1_500_000_000L
+        // Più piccolo di così, dentro l'immagine larga, ciò che si inquadra non si ritrova (ln: 14 volte)
+        private const val CHECK_MOST = 2.65
         // Dopo qualche minuto senza ritrovarci dentro ciò che si inquadra, la scena attorno può essere tutt'altra
         private const val OLD_NS = 180_000_000_000L
 
@@ -38,9 +45,8 @@ class ZoomMiniature {
             precision highp float;
             varying vec2 vTex;
             uniform sampler2D uNow;
-            uniform float uSpan;
             void main() {
-                gl_FragColor = vec4(texture2D(uNow, (vTex - 0.5) * uSpan + 0.5).rgb, 1.0);
+                gl_FragColor = vec4(texture2D(uNow, vTex).rgb, 1.0);
             }
         """
 
@@ -130,10 +136,13 @@ class ZoomMiniature {
     private class Kept(val texture: Int, val fbo: Int, val width: Int, val height: Int) {
         var filled = false
         var ts = 0L
-        /** Ultima volta che si è visto che combacia ancora con l'immagine dal vivo. */
+        /** Ultima volta che si è visto che combacia ancora con l'immagine dal vivo, e ultima volta che si è provato a vederlo. */
         var goodTs = 0L
+        var triedTs = 0L
         /** La sua luminosità è già stata confrontata con quella dal vivo. */
         var lit = false
+        /** Quando si è messa da parte quella più stretta, la posizione di questa era appena stata controllata. */
+        var tied = false
         var log = 0.0
         var x = 0.0
         var y = 0.0
@@ -147,7 +156,6 @@ class ZoomMiniature {
     private var keepTexCoord = 0
     private var keepMatrix = 0
     private var keepNow = 0
-    private var keepSpan = 0
     private var plain: Pass? = null
     /** Quanto avanza dell'immagine ampia oltre il bordo del riquadro, in parti di riquadro; negativo = manca. */
     var margin = -1.0
@@ -182,7 +190,6 @@ class ZoomMiniature {
         keepTexCoord = GLES20.glGetAttribLocation(keepProgram, "aTexCoord")
         keepMatrix = GLES20.glGetUniformLocation(keepProgram, "uTexMatrix")
         keepNow = GLES20.glGetUniformLocation(keepProgram, "uNow")
-        keepSpan = GLES20.glGetUniformLocation(keepProgram, "uSpan")
         plain = Pass(ZoomCompositor.buildProgram(ZoomCompositor.VERTEX, PLAIN_FRAGMENT))
     }
 
@@ -215,15 +222,17 @@ class ZoomMiniature {
             k = picture(kw, kh).let { Kept(it[0], it[1], kw, kh) }
             kept[i] = k
         }
-        if (k.filled && !moving && ts - k.ts in 0L..REFRESH_NS) return
-        val span = min(1.0, exp(log - WIDEST))
+        if (k.filled) {
+            if (!moving && ts - k.ts in 0L..REFRESH_NS) return
+            // Chi si avvicina non perde la più larga, finché si sa dove sta
+            if (log > k.log + SAME_WIDTH && ts - k.goodTs in 0L..BACK_FRESH_NS) return
+        }
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, k.fbo)
         GLES20.glViewport(0, 0, k.width, k.height)
         GLES20.glUseProgram(keepProgram)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture)
         GLES20.glUniform1i(keepNow, 0)
-        GLES20.glUniform1f(keepSpan, span.toFloat())
         GLES20.glUniformMatrix4fv(keepMatrix, 1, false, ZoomCompositor.IDENTITY, 0)
         ZoomCompositor.quad(keepPosition, keepTexCoord)
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
@@ -231,17 +240,21 @@ class ZoomMiniature {
         hasWide = true
         k.ts = ts
         k.goodTs = ts
+        k.triedTs = ts
         k.lit = false
-        k.log = log - ln(span)
+        k.log = log
         k.x = x
         k.y = y
         tone.copyInto(k.tone)
+        for (n in 0 until i) kept[n]?.let { it.tied = ts - it.goodTs < BACK_FRESH_NS }
         // Le immagini più strette e più vecchie di questa sono superate
         for (n in i + 1 until kept.size) kept[n]?.filled = false
     }
 
-    /** Quante immagini ampie ci sono. */
-    val count: Int get() = kept.count { it?.filled == true }
+    /** Quante immagini ampie ci sono con cui confrontarsi: l'ultra-grandangolare, troppo piccola, solo se è l'unica. */
+    val count: Int get() = (1 until kept.size).count { kept[it]?.filled == true }.let {
+        if (it == 0 && kept[0]?.filled == true) 1 else min(it, COMPARED)
+    }
 
     /**
      * Immagine ampia da confrontare con quella dal vivo per ritrovare la posizione: posto in memoria, texture,
@@ -254,6 +267,72 @@ class ZoomMiniature {
             if (k.filled && left-- == 0) return doubleArrayOf(i.toDouble(), k.texture.toDouble(), k.log, k.x, k.y)
         }
         return null
+    }
+
+    /** Lo sfondo scelto per il mirino: dove va disegnato, e con che colori. */
+    class Back {
+        var texture = 0
+        /** xy = centro, z = quanto se ne vede. */
+        val map = FloatArray(3)
+        val gain = floatArrayOf(1f, 1f, 1f)
+    }
+
+    private fun usable(k: Kept?, ts: Long, slackNs: Long): Boolean = k != null && k.filled && ts - k.goodTs < BACK_FRESH_NS + slackNs
+
+    /**
+     * Posto in memoria dell'immagine larga di cui conviene ricontrollare la posizione, per chi sta riprendendo con lo zoom [log]
+     * (ln), se non lo si fa da almeno [restNs]: prima la più stretta, dove ci si ritrova meglio, e che di solito garantisce anche per
+     * le altre; se lì non ci si ritrova, la volta dopo tocca a quella più larga. -1 = vanno tutte bene, o non si possono confrontare.
+     */
+    fun stale(ts: Long, log: Double, restNs: Long): Int {
+        for (i in kept.indices.reversed()) {
+            val k = kept[i] ?: continue
+            if (!k.filled || log - k.log !in 0.15..CHECK_MOST || ts - max(k.goodTs, k.triedTs) < restNs) continue
+            k.triedTs = ts
+            return i
+        }
+        return -1
+    }
+
+    /** Come [reference], per l'immagine nel posto [index]. */
+    fun referenceAt(index: Int): DoubleArray? = kept.getOrNull(index)?.takeIf { it.filled }?.let {
+        doubleArrayOf(index.toDouble(), it.texture.toDouble(), it.log, it.x, it.y)
+    }
+
+    /** Lo zoom più largo (ln) che [k] riempie da sola con il centro spostato di tanto; infinito se non lo copre proprio. */
+    private fun fills(k: Kept, dx: Double, dy: Double): Double {
+        val left = exp(-k.log) - 2.0 * max(abs(dx), abs(dy))
+        return if (left < 1e-4) Double.POSITIVE_INFINITY else -ln(left)
+    }
+
+    /**
+     * Fin dove si può allargare il mirino mettendo una di queste immagini attorno a quella dal vivo, mentre la fotocamera arriva:
+     * zoom vero (ln), infinito se non ce n'è una adatta. [ts] = ora del fotogramma mostrato, che si trova in [x], [y];
+     * [centerX], [centerY] = punto al centro del mirino. [slackNs] = quanto più vecchia può essere, se la si sta già usando.
+     */
+    fun backReach(ts: Long, x: Double, y: Double, centerX: Double, centerY: Double, slackNs: Long): Double {
+        var best = Double.POSITIVE_INFINITY
+        for (k in kept) if (k != null && usable(k, ts, slackNs)) best = min(best, fills(k, centerX + k.x - x, centerY + k.y - y))
+        return best
+    }
+
+    /** Lo sfondo per lo zoom [shown] (ln): la più nitida che copre tutto lo schermo, o la più larga. False se non ce n'è. */
+    fun back(
+        ts: Long, shown: Double, x: Double, y: Double, centerX: Double, centerY: Double, tone: DoubleArray, slackNs: Long, out: Back
+    ): Boolean {
+        var best: Kept? = null
+        for (k in kept) {
+            if (k == null || !usable(k, ts, slackNs)) continue
+            if (best == null || fills(k, centerX + k.x - x, centerY + k.y - y) <= shown + 0.001) best = k
+        }
+        val k = best ?: return false
+        val z = exp(k.log)
+        out.texture = k.texture
+        out.map[0] = (0.5 + (centerX + k.x - x) * z).toFloat()
+        out.map[1] = (0.5 + (centerY + k.y - y) * z).toFloat()
+        out.map[2] = exp(k.log - shown).toFloat()
+        for (c in 0..2) out.gain[c] = exp((tone[c] - k.tone[c]).coerceIn(-1.1, 1.1)).toFloat()
+        return true
     }
 
     /**
@@ -278,7 +357,7 @@ class ZoomMiniature {
      */
     fun confirm(index: Int, ts: Long, tone: DoubleArray) {
         relight(index, tone)
-        for (i in 0..index) kept[i]?.let { it.goodTs = max(it.goodTs, ts) }
+        for (i in 0..index) kept[i]?.let { if (i == index || it.tied) it.goodTs = max(it.goodTs, ts) }
     }
 
     /** Come [confirm], ma solo per la luminosità: la scena è troppo uniforme per dire se combacia ancora. */

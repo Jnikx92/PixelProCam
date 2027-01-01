@@ -41,6 +41,8 @@ class ZoomCompositor(
         private const val THUMB_W = 144
         // Un confronto che tarda non deve fermare il mirino: più di così non si aspetta
         private const val COMPARE_TIMEOUT_NS = 45_000_000L
+        // Passando a un'altra lente invece vale la pena: sbagliare dove metterla si vede di più di un'immagine un attimo più vecchia
+        private const val CROSSING_TIMEOUT_NS = 90_000_000L
         // Quelli per la miniatura non fermano nessuno: su un telefono lento possono metterci di più
         private const val ASIDE_TIMEOUT_NS = 160_000_000L
         // Telefono in movimento, in schermi al secondo: da qui in su la mano copre ogni cambio di lente, e raccordarlo farebbe
@@ -81,6 +83,13 @@ class ZoomCompositor(
         // Quanta scena si confronta, in schermi: più è larga più ci sono dettagli, più è stretta più la misura è fine
         private const val HOLD_WINDOW = 2.0
         private const val HOLD_WHOLE = 0.92
+        // Lo sfondo che copre ciò che la fotocamera non riprende ancora: da quanto scoperto comincia, quanto sfuma il bordo del
+        // fotogramma dal vivo, e da che misura in giù quello si dissolve, perché non resti un francobollo nitido in mezzo
+        private const val BACK_GAP = 0.003
+        private const val BACK_FEATHER = 0.09
+        private const val BACK_LONGER_NS = 1_200_000_000L
+        private const val BACK_CHECK_NS = 650_000_000L
+        private const val BACK_FADE_S = 0.14
         // Il fotogramma di riferimento: fin dove ci si può spostare, e per quanto tempo vale
         private const val ANCHOR_REACH = 0.30
         private const val ANCHOR_OLD_NS = 2_500_000_000L
@@ -128,13 +137,17 @@ class ZoomCompositor(
 
         /**
          * vTex = punto del fotogramma che finirebbe in questo pixel senza zoom né correzioni.
-         * uNowMap, uOldMap: xy = centro, z = quanto se ne vede.
+         * uNowMap, uOldMap, uBackMap: xy = centro, z = quanto se ne vede. uBackGain.a = quanto conta il fotogramma dal vivo
+         * dove c'è, sopra lo sfondo; negativo = niente sfondo.
          */
         const val COMPOSITE_GLSL = """
             uniform sampler2D uNow;
             uniform sampler2D uOld;
+            uniform sampler2D uBack;
             uniform vec3 uNowMap;
             uniform vec3 uOldMap;
+            uniform vec4 uBackMap;
+            uniform vec4 uBackGain;
             uniform vec3 uNowGain;
             uniform vec3 uOldGain;
             uniform vec3 uBlend;
@@ -179,6 +192,10 @@ class ZoomCompositor(
                 vec2 c = at - 0.5;
                 vec2 p = c * uNowMap.z + uNowMap.xy;
                 vec3 now = (uNowMap.z < 0.8 ? sharpNow(p) : texture2D(uNow, p).rgb) * uNowGain;
+                if (uBackGain.a >= 0.0) {
+                    vec3 back = texture2D(uBack, c * uBackMap.z + uBackMap.xy).rgb * uBackGain.rgb;
+                    now = mix(back, now, soft(p, uBackMap.w) * uBackGain.a);
+                }
                 if (uBlend.x >= 0.0) {
                     vec2 q = c * uOldMap.z + uOldMap.xy;
                     float w = within(q, uBlend.z) * mix(1.0, uBlend.x * soft(q, min(uBlend.z * 2.8, 0.34)), within(p, uBlend.y));
@@ -263,6 +280,9 @@ class ZoomCompositor(
         val oldMap = GLES20.glGetUniformLocation(program, "uOldMap")
         val nowGain = GLES20.glGetUniformLocation(program, "uNowGain")
         val oldGain = GLES20.glGetUniformLocation(program, "uOldGain")
+        val back = GLES20.glGetUniformLocation(program, "uBack")
+        val backMap = GLES20.glGetUniformLocation(program, "uBackMap")
+        val backGain = GLES20.glGetUniformLocation(program, "uBackGain")
         val blend = GLES20.glGetUniformLocation(program, "uBlend")
         val nowSize = GLES20.glGetUniformLocation(program, "uNowSize")
     }
@@ -322,6 +342,8 @@ class ZoomCompositor(
         val freshTs = fresh.ts
         /** Per i confronti con un'immagine ampia: quale (0 = la più stretta) e in che posto di memoria si trova. */
         var turn = 0
+        /** Una precisa, invece: vedi [checkBack]. */
+        var place = -1
         var index = 0
         var started = false
         var narrowIsFresh = true
@@ -352,9 +374,16 @@ class ZoomCompositor(
         val nowGain = floatArrayOf(1f, 1f, 1f)
         val oldGain = floatArrayOf(1f, 1f, 1f)
         val blend = floatArrayOf(-1f, 0.001f, 0.001f)
+        /** L'immagine larga vista poco fa, attorno a quella dal vivo. */
+        var back = 0
+        val backMap = FloatArray(4)
+        val backGain = floatArrayOf(1f, 1f, 1f, -1f)
     }
 
     private val bridge = LensBridge()
+    private val around = ZoomMiniature.Back()
+    /** Da quando lo sfondo si vede; 0 = non si vede. */
+    private var backedNs = 0L
     val memory = LensMemory()
     private var stillSinceNs = 0L
     private val plan = ZoomSyncModel.Plan()
@@ -577,6 +606,10 @@ class ZoomCompositor(
         handUntilNs = 0L
         motionTrust = 0.0
         motionGain = 1.0
+        backedNs = 0L
+        lastBackNs = 0L
+        look.back = 0
+        look.backGain[3] = -1f
         drawnSignature = 0
     }
 
@@ -714,11 +747,13 @@ class ZoomCompositor(
         }
         if (n == 0) return false
         model.covers = look.slot != null
+        model.backLog = backReach(nowNs, last)
         model.plan(nowNs, planTs, planArrived, n, plan, planShift)
         val slot = if (plan.index >= 0) planSlots[plan.index] else null
         slot ?: return false
 
         val before = look.slot
+        val backed = plan.known && model.backLog < plan.frameLog && plan.frameLog > plan.shownLog + BACK_GAP
         if (rushing) bridge.rush()
         else if (before != null && before !== slot && slot.view == before.view) bridge.carry(slot.x - before.x, slot.y - before.y)
         if (before != null && before !== slot && plan.known && !rushing) {
@@ -735,24 +770,29 @@ class ZoomCompositor(
                     if (slot.doubtful) LensBridge.FADE_DOUBTFUL_S
                     else if (plan.frameLog < look.shownLog - 0.10) LensBridge.FADE_WIDER_S else LensBridge.FADE_S
                 )
+                // È arrivata l'immagine larga dal vivo: prende il posto dello sfondo sfumando
+                !backed && backedNs != 0L && free -> crossTo(slot, nowNs, BACK_FADE_S)
                 // Stessa lente ma campo molto più largo: la nuova immagine, ingrandita, è di colpo più morbida. Quella
                 // nitida di prima resta sopra un attimo e si dissolve mentre lo zoom prende velocità
                 free && look.nowMap[2] > SHARP_SPAN && span < SOFT_SPAN -> crossTo(slot, nowNs, LensBridge.FADE_WIDER_S)
                 // Stessa lente, ma misurata un po' più stretta: il bordo lo copre ciò che si vedeva fino a un attimo fa
-                !bridge.oldValid && plan.frameLog > plan.shownLog + 0.002 -> crossTo(slot, nowNs, LensBridge.FADE_SHARPER_S)
+                !backed && !bridge.oldValid && plan.frameLog > plan.shownLog + 0.002 -> crossTo(slot, nowNs, LensBridge.FADE_SHARPER_S)
                 // Il contrario: per un po' si è ingrandita la stessa immagine, e quella nuova è di colpo più nitida
                 free && span > look.nowMap[2] * 1.22f && (slot.ts - before.ts > HELD_NS || span > look.nowMap[2] * 1.6f) ->
                     crossTo(slot, nowNs, LensBridge.FADE_SHARPER_S)
             }
         }
-        bridge.covering = plan.known && plan.frameLog > plan.shownLog + 0.0008
+        bridge.covering = !backed && plan.known && plan.frameLog > plan.shownLog + 0.0008
         steer(nowNs, slot)
-        bridge.fit(plan.shownLog, plan.frameLog)
+        // Con lo sfondo attorno lo spazio per spostare l'immagine è il suo
+        val frame = if (backed) min(plan.frameLog, model.backLog) else plan.frameLog
+        bridge.fit(plan.shownLog, frame)
         // Lo scarto della lente lo raccorda già il passaggio: qui conta solo ciò che ha fatto la mano
-        hold.update(nowNs, slot.x - slot.lensX, slot.y - slot.lensY, plan.shownLog, plan.frameLog, mini.unitLog, holding && plan.known)
+        hold.update(nowNs, slot.x - slot.lensX, slot.y - slot.lensY, plan.shownLog, frame, mini.unitLog, holding && plan.known)
         look.heldX = hold.x
         look.heldY = hold.y
         compose(look, slot, plan.shownLog, plan.frameLog, bridge.visibleX + hold.x, bridge.visibleY + hold.y)
+        dressBack(slot, nowNs, backed)
         remember(slot.ts)
 
         var sum = slot.ts.hashCode()
@@ -760,8 +800,38 @@ class ZoomCompositor(
         for (v in look.oldMap) sum = sum * 31 + v.toRawBits()
         for (v in look.blend) sum = sum * 31 + v.toRawBits()
         for (v in look.nowGain) sum = sum * 31 + v.toRawBits()
+        for (v in look.backMap) sum = sum * 31 + v.toRawBits()
+        for (v in look.backGain) sum = sum * 31 + v.toRawBits()
         signature = sum
         return signature != drawnSignature
+    }
+
+    /** Fin dove ci si può allargare con le immagini larghe viste poco fa: vedi [ZoomSyncModel.backLog]. */
+    private fun backReach(nowNs: Long, last: Slot?): Double {
+        val s = look.slot ?: last ?: return Double.POSITIVE_INFINITY
+        // Con il telefono in corsa non si sa bene dove metterle; ma se una è già sullo schermo ci resta finché serve
+        if (!keepsWide || guesses || !plan.known || (backedNs == 0L && model.rushing)) return Double.POSITIVE_INFINITY
+        if (backedNs != 0L && nowNs - backedNs > BACK_LONGER_NS) return Double.POSITIVE_INFINITY
+        return mini.backReach(s.ts, s.x, s.y, look.x, look.y, if (backedNs != 0L) BACK_LONGER_NS else 0L)
+    }
+
+    /** Sceglie lo sfondo per l'immagine appena composta, se serve. */
+    private fun dressBack(slot: Slot, nowNs: Long, backed: Boolean) {
+        val l = look
+        if (!backed || !mini.back(slot.ts, l.shownLog, slot.x, slot.y, l.x, l.y, slot.tone, BACK_LONGER_NS, around)) {
+            backedNs = 0L
+            l.back = 0
+            l.backGain[3] = -1f
+            return
+        }
+        if (backedNs == 0L) backedNs = nowNs
+        l.back = around.texture
+        around.map.copyInto(l.backMap)
+        for (c in 0..2) l.backGain[c] = around.gain[c] * l.nowGain[c]
+        // Il bordo sfuma tanto più quanto più è dentro lo schermo: quando comincia a vedersi non deve cambiare niente di colpo
+        val open = (l.nowMap[2] - 1f).coerceAtLeast(0f)
+        l.backMap[3] = (open * 0.5f).coerceIn(0.0005f, BACK_FEATHER.toFloat())
+        l.backGain[3] = 1f - ((ln(l.nowMap[2].toDouble()) - 1.1) / 0.9).coerceIn(0.0, 1.0).toFloat()
     }
 
     /** Dove stava il centro del mirino nei fotogrammi mostrati, in parti di fotogramma, e quanto se ne vedeva: serve alle foto. */
@@ -977,7 +1047,7 @@ class ZoomCompositor(
         // Resta solo il confronto che serve a capire con quale zoom è stato ripreso
         if (rush && comparison?.let { !it.aside && it.others == null } == true) comparison = null
         comparison?.let {
-            val late = nowNs - it.askedNs > COMPARE_TIMEOUT_NS
+            val late = nowNs - it.askedNs > (if (it.crossing) CROSSING_TIMEOUT_NS else COMPARE_TIMEOUT_NS)
             if (it.aside) {
                 if (nowNs - it.askedNs > ASIDE_TIMEOUT_NS) comparison = null
                 // Con la mano accesa il confronto con l'immagine ampia va portato a termine: il fotogramma nuovo aspetta un attimo
@@ -1046,7 +1116,9 @@ class ZoomCompositor(
                 }
                 if (keepsWide) {
                     keep(fresh, moving = glance.active)
-                    if (showsMiniature && comparison == null) lookAround(fresh, old, nowNs)
+                    if (comparison == null) {
+                        if (showsMiniature) lookAround(fresh, old, nowNs) else if (!rush) checkBack(fresh, nowNs)
+                    }
                 }
                 continue
             }
@@ -1117,7 +1189,9 @@ class ZoomCompositor(
         }
         model.onMeasured(fresh.zoom, fresh.shift)
         if (keepsWide) keep(fresh, moving = glance.active)
-        if (showsMiniature && keepsWide && seen) anchorWide(fresh, placedAtNs)
+        if (keepsWide && seen) {
+            if (showsMiniature) anchorWide(fresh, placedAtNs) else checkBack(fresh, placedAtNs)
+        }
     }
 
     /** Se il fotogramma è ampio si mette da parte per la miniatura. */
@@ -1139,6 +1213,24 @@ class ZoomCompositor(
         if (anchorWide(fresh, nowNs)) return
         val seen = newest { it.placed && it.seen && it.ts < fresh.ts } ?: last
         comparison = Comparison(fresh, seen, nowNs, crossing = false, aside = true)
+    }
+
+    private var fingerWasDown = false
+    private var lastBackNs = 0L
+
+    /**
+     * A zoom fermo, ogni tanto, si controlla dove si è nelle immagini larghe viste prima: così chi torna indietro di colpo trova lo
+     * sfondo pronto, e che combacia. Appena un dito arriva sui comandi dello zoom si controlla subito, prima che si muova.
+     */
+    private fun checkBack(fresh: Slot, nowNs: Long) {
+        val down = model.held
+        val now = down && !fingerWasDown
+        fingerWasDown = down
+        if (guesses || resting(nowNs) || (!now && nowNs - lastBackNs < (if (down) 60_000_000L else BACK_CHECK_NS))) return
+        val place = mini.stale(fresh.ts, fresh.zoom + fresh.shift, if (down) 150_000_000L else BACK_CHECK_NS)
+        if (place < 0) return
+        lastBackNs = nowNs
+        comparison = Comparison(fresh, null, nowNs, crossing = false, aside = true).also { it.place = place }
     }
 
     /**
@@ -1219,7 +1311,7 @@ class ZoomCompositor(
             )
         } else {
             // La parte dell'immagine ampia in cui il fotogramma dovrebbe trovarsi
-            val ref = mini.reference(c.turn) ?: return conclude(c, null)
+            val ref = (if (c.place >= 0) mini.referenceAt(c.place) else mini.reference(c.turn)) ?: return conclude(c, null)
             c.index = ref[0].toInt()
             c.windowLog = c.fresh.zoom + c.fresh.shift
             val zoom = exp(ref[2])
@@ -1445,6 +1537,8 @@ class ZoomCompositor(
             val scale = ln(m.scale.toDouble())
             if (m.scaleError < SURE_SCALE && abs(scale) > 0.004) mini.nudge(c.index, 0.0, 0.0, scale * 0.5)
             mini.confirm(c.index, fresh.ts, toneOfWide(fresh, m))
+            // Se il contorno non si vede non c'è niente da fare piano
+            if (!showsMiniature) finishNudge()
             return
         }
         val sign = if (c.narrowIsFresh) -1.0 else 1.0
@@ -1650,6 +1744,7 @@ class ZoomCompositor(
             l.nowGain[c] = b.gain[c]
             l.oldGain[c] = b.oldGain[c]
         }
+        l.backGain[3] = -1f
         if (!b.oldValid) {
             l.blend[0] = -1f
             return
@@ -1681,6 +1776,11 @@ class ZoomCompositor(
         GLES20.glUniform3fv(pass.nowGain, 1, l.nowGain, 0)
         GLES20.glUniform3fv(pass.oldGain, 1, l.oldGain, 0)
         GLES20.glUniform3fv(pass.blend, 1, l.blend, 0)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, if (l.backGain[3] >= 0f) l.back else oldPictures[oldIndex]?.texture ?: 0)
+        GLES20.glUniform1i(pass.back, 2)
+        GLES20.glUniform4fv(pass.backMap, 1, l.backMap, 0)
+        GLES20.glUniform4fv(pass.backGain, 1, l.backGain, 0)
         if (camera > 0) GLES20.glUniform2f(pass.nowSize, bufferW.toFloat(), bufferH.toFloat())
         else GLES20.glUniform2f(pass.nowSize, width.toFloat(), height.toFloat())
         quad(pass.position, pass.texCoord)
