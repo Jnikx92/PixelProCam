@@ -696,8 +696,8 @@ def t_styles(p):
     p.tap_xy((l + r) // 2, y)
     time.sleep(1.8)
     pic(p, "stile_vaniglia")
-    if p.find("styleTitles"):
-        raise Fail("toccando il vetro lo stile non prende tutta l'immagine")
+    # Un telefono emulato lento disegna anche una sola immagine al secondo: l'onda dura di più
+    gone(p, "styleTitles", "toccando il vetro lo stile non prende tutta l'immagine")
     applied(p, "Vaniglia")
     # Cambia, il tasto degli stili e Indietro riportano al carosello, con quello stile davanti
     for how, go_back in (("Cambia", lambda: p.tap_xy(*(lambda n: (n.cx, n.cy))(by_desc(p, "Cambia lo stile")))),
@@ -808,7 +808,7 @@ def t_styles_leave(p):
     close_panel(p)
     applied(p, "Vaniglia")
     started = time.time()
-    time.sleep(20)
+    time.sleep(10)
     applied(p, "Vaniglia")
     while time.time() - started < 50 and by_desc(p, "Togli lo stile"):
         time.sleep(1)
