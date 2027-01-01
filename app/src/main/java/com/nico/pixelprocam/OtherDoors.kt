@@ -42,6 +42,8 @@ class LockedActivity : MainActivity() {
     @Deprecated("Deprecated in Java")
     override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?) {
         visiting = true
+        // Accanto e non sopra: con la galleria sopra, la volta dopo dal blocco la fotocamera non si apriva più. Indietro torna qui lo stesso
+        if (requestCode < 0) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT)
         @Suppress("DEPRECATION")
         super.startActivityForResult(intent, requestCode, options)
     }

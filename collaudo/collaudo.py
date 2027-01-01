@@ -1982,7 +1982,7 @@ def t_denied(p):
     p.start(3)
 
     def refuse():
-        for _ in range(4):
+        for _ in range(12):
             nodes = p.dump()
             # Su Android 10 il rifiuto definitivo è un pulsante a parte; dopo due "Nega" semplici la domanda ricompare
             b = p.find("permission_deny_and_dont_ask_again_button", nodes) or p.find("permission_deny_button", nodes)
@@ -2171,6 +2171,13 @@ def t_monkey(p):
         # Il monkey può aver cambiato impostazioni di sistema o lasciato l'app
         p.sh("settings put system user_rotation 0; cmd statusbar collapse")
         p.fresh()
+        # Nel telefono emulato ogni tanto si fa avanti una pagina di Google: la si toglie, non è dell'app
+        for _ in range(3):
+            if p.pkg in p.sh("dumpsys window | grep mCurrentFocus"):
+                break
+            p.sh("input keyevent BACK; input keyevent HOME")
+            time.sleep(2)
+            p.fresh()
         p.check_live("dopo i tocchi casuali", 15)
     good_photo(p, p.shoot(sec=30)[0])
     return "; ".join(out)
