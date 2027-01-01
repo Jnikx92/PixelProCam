@@ -819,8 +819,12 @@ class StyleTitlesView @JvmOverloads constructor(context: Context, attrs: Attribu
     private var pitch = 0f
     private var wide = 0f
 
-    /** Quanto si vede "Tocca per applicare": finché non lo si è fatto una volta, e mai mentre si scorre. */
+    /** Quanto si vede [askText] sotto il nome: mai mentre si scorre. */
     var ask = 0f
+        set(value) { if (field != value) { field = value; invalidate() } }
+
+    /** Che cosa fare con lo stile che si ha davanti. */
+    var askText = ""
         set(value) { if (field != value) { field = value; invalidate() } }
 
     /** [wide]: da 0 a 1 mentre lo stile prende tutta l'immagine; il nome cresce e svanisce. */
@@ -852,7 +856,7 @@ class StyleTitlesView @JvmOverloads constructor(context: Context, attrs: Attribu
         }
         if (ask > 0.01f) {
             hint.write(0.92f * ask, 5f, 0xD9000000.toInt())
-            canvas.drawText("Tocca per applicare", width / 2f, height / 2f + 29f * density, hint)
+            canvas.drawText(askText, width / 2f, height / 2f + 29f * density, hint)
         }
     }
 

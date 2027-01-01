@@ -170,6 +170,10 @@ class StyleGlass(private val target: View) {
     private var waveTime = -1f
     private val wave = FloatArray(4)
 
+    /** Lo stile che se ne sta andando e quanto se ne vede ancora, da 1 a 0: poi restano i colori veri. */
+    private var going: Look? = null
+    private val keep = Spring(0f, 260f, 33f)
+
     private var shine = 0f
     private var pace = 0f
     private var seed = 0f
@@ -185,6 +189,36 @@ class StyleGlass(private val target: View) {
 
     /** Distanza tra un vetro e il successivo, in dp. Cresce con l'immagine come i vetri: tra uno e l'altro resta sempre una fessura. */
     val pitch: Float get() = 360f * span / SPAN
+
+    /** Si apre il carosello, con [now] davanti. */
+    fun enter(now: Look) {
+        going = null
+        look = now
+        place.jump(now.ordinal.toFloat())
+    }
+
+    /** Si torna ai colori veri: quelli dello stile svaniscono da dove sono, dal carosello come dall'immagine intera. */
+    fun leave(animate: Boolean) {
+        val was = look
+        look = Look.ORIGINAL
+        open.target = 0f
+        if (!animate) {
+            going = null
+            full = false
+            waveTime = -1f
+            open.jump(0f)
+            wide.jump(0f)
+            place.jump(0f)
+            return
+        }
+        if (was != Look.ORIGINAL) {
+            going = was
+            keep.jump(1f)
+            keep.target = 0f
+        }
+        // Il carosello si chiude sul vetro che ha davanti: tornando di corsa al primo lampeggerebbero tutti quelli in mezzo
+        place.target = place.value.roundToInt().coerceIn(0, Look.entries.lastIndex).toFloat()
+    }
 
     fun choose(next: Look, animate: Boolean) {
         look = next
@@ -228,8 +262,15 @@ class StyleGlass(private val target: View) {
             if (waveTime >= 1f) waveTime = -1f
             moving = true
         }
+        if (going != null) {
+            keep.step(dt)
+            if (keep.value <= 0.004f) going = null
+            moving = true
+        }
+        // Steso su tutta l'immagine, il vetro è oltre i bordi e non serve più: resta solo lo stile
+        if (full && wide.value > 0.998f && waveTime < 0f) open.jump(0f)
         if (open.value <= 0.001f && open.target == 0f && !dragging) {
-            place.jump(look.ordinal.toFloat())
+            if (going == null) place.jump(look.ordinal.toFloat())
             if (waveTime < 0f) { full = false; wide.jump(0f) }
         }
         val speed = if (dt > 0f) (place.value - before) / dt else 0f
@@ -247,7 +288,7 @@ class StyleGlass(private val target: View) {
     /** Ricalcola i colori del mirino. Da chiamare quando cambia lo stile, il vetro si muove o il mirino cambia misura. */
     fun apply(density: Float) {
         // Aperto a tutta immagine il vetro è oltre i bordi: resta da disegnare solo lo stile
-        val still = (open.value <= 0.001f || (full && wide.value > 0.998f)) && waveTime < 0f
+        val still = (open.value <= 0.001f || (full && wide.value > 0.998f)) && waveTime < 0f && going == null
         val plain = look == Look.ORIGINAL && still
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && GlassShaders.styleWorks) {
             if (plain) {
@@ -261,8 +302,9 @@ class StyleGlass(private val target: View) {
             seed = (seed + 7.31f) % 97f
             target.setRenderEffect(
                 GlassShaders.style(
-                    target.width.toFloat(), target.height.toFloat(), density, look,
-                    if (carousel <= 0.001f) 0f else min(1f, open.value), 5f + 30f * min(1f, abs(pace) / 5f), shine, seed, firstPane, panes, wave
+                    target.width.toFloat(), target.height.toFloat(), density, going ?: look,
+                    if (carousel <= 0.001f) 0f else min(1f, open.value), 5f + 30f * min(1f, abs(pace) / 5f), shine, seed, firstPane, panes, wave,
+                    if (going == null) 1f else keep.value.coerceIn(0f, 1f)
                 )
             )
             applied = if (still) name else "si muove"
@@ -404,6 +446,7 @@ object GlassShaders {
         uniform float open;
         uniform float shine;
         uniform float first;
+        uniform float keep;
         uniform float4 wave;
         uniform float4 pane[$PANES];
     """ + BOX + """
@@ -436,7 +479,7 @@ object GlassShaders {
             float2 p = xy / dens;
             half4 raw = content.eval(xy);
             if (open <= 0.0 && wave.w <= 0.0) {
-                return half4(half3(clamp(rough(still, look(still, float3(raw.rgb)), p), 0.0, 1.0)), raw.a);
+                return half4(half3(clamp(mix(float3(raw.rgb), rough(still, look(still, float3(raw.rgb)), p), keep), 0.0, 1.0)), raw.a);
             }
             // Senza carosello si è tutti dentro il vetro dello stile scelto, lontano dai suoi bordi
             float3 m = float3(open > 0.0 ? 1000.0 : -1000.0, 0.0, 0.0);
@@ -481,7 +524,7 @@ object GlassShaders {
             float laid = 1.0 - 0.44 * min(1.0, wave.w * 1.35) * smoothstep(-20.0, 38.0, d);
             float2 z = off * e * 0.2;
             float3 c = float3(seen(xy + off + z).r, seen(xy + off).g, seen(xy + off - z).b);
-            float3 o = rough(one, mix(c, mix(look(one, c), look(two, c), both), laid), p);
+            float3 o = mix(c, rough(one, mix(c, mix(look(one, c), look(two, c), both), laid), p), keep);
             o = mix(o, float3(1.0), min(1.0, e * 0.09 + line * 0.85 + gleam));
             o = mix(below, clamp(o, 0.0, 1.0), cover);
             return half4(half3(o), raw.a);
@@ -530,7 +573,9 @@ object GlassShaders {
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     fun style(
-        width: Float, height: Float, density: Float, look: Look, open: Float, merge: Float, shine: Float, seed: Float, first: Int, panes: FloatArray, wave: FloatArray
+        width: Float, height: Float, density: Float, look: Look, open: Float, merge: Float, shine: Float, seed: Float, first: Int, panes: FloatArray, wave: FloatArray,
+        /** Quanto si vede lo stile: meno di 1 solo mentre se ne va. */
+        keep: Float = 1f
     ): RenderEffect {
         val s = (styleShader as? RuntimeShader) ?: RuntimeShader(STYLE).also { fresh ->
             val n = Look.SCREEN_SIDE
@@ -552,6 +597,7 @@ object GlassShaders {
         s.setFloatUniform("open", open)
         s.setFloatUniform("shine", shine)
         s.setFloatUniform("first", first.toFloat())
+        s.setFloatUniform("keep", keep)
         s.setFloatUniform("wave", wave)
         s.setFloatUniform("pane", panes)
         return RenderEffect.createRuntimeShaderEffect(s, "content")

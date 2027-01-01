@@ -164,6 +164,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         const val REOPEN_WAIT_MS = 140L
         /** Fuori dall'app per più di così, tornarci è riaprirla. */
         const val REOPENED_MS = 180_000L
+        /** Dopo quanto tempo senza toccare niente uno stile si toglie da solo. */
+        const val STYLE_REST_MS = 30_000L
         /** Quanto si aspetta un video appena fermato, prima di riaprire la fotocamera in un'altra modalità. */
         const val CLOSING_MS = 1_500L
         /** Fotocamera frontale: quanto resta larga dopo l'ultimo zoom, e quanto in fretta l'immagine va dietro al dito (1/s). */
@@ -350,7 +352,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private val modeChoices = ModeChoices()
     private var section = ""
     private var volumeKeyAction: VolumeKeyAction = VolumeKeyAction.SHUTTER
+    /** Il carosello degli stili è aperto. */
     private var isStylesPanelVisible: Boolean = false
+    /** Uno stile è applicato a tutta l'immagine: la riga sotto dice qual è, e come cambiarlo o toglierlo. */
+    private var styleApplied = false
     private var styleShadowsOffset: Int = 0
     private var nightSightQuickMode: NightSightQuickMode = NightSightQuickMode.AUTO
     // Notturna automatica: in Foto, al buio, lo scatto passa da solo per l'estensione Night Sight e poi torna indietro
@@ -680,7 +685,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     // Gesti già imparati: finché uno non si è usato una volta, lo schermo lo suggerisce
     private var settingsPulled: Boolean = false
-    private var styleTouched: Boolean = false
     private var zoomPlusSlid: Boolean = false
     private var zoomPlusTaps: Int = 0
     private var handleCalls: Int = 0
@@ -1111,7 +1115,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         // Sensore, hardware, interfaccia e comandi
         oneHandZoomEnabled = prefs.getBoolean("one_hand_zoom_enabled", true)
         settingsPulled = prefs.getBoolean("learned_settings_pull", false)
-        styleTouched = prefs.getBoolean("learned_style_touch", false)
         zoomPlusSlid = prefs.getBoolean("learned_zoom_slide", false)
         handleCalls = prefs.getInt("settings_handle_calls", 0)
         mirrorSelfies = prefs.getBoolean("mirror_selfies", false)
@@ -1173,7 +1176,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             .remove("style_warmth")
             .putBoolean("one_hand_zoom_enabled", oneHandZoomEnabled)
             .putBoolean("learned_settings_pull", settingsPulled)
-            .putBoolean("learned_style_touch", styleTouched)
             .putBoolean("learned_zoom_slide", zoomPlusSlid)
             .putInt("settings_handle_calls", handleCalls)
             .putBoolean("mirror_selfies", mirrorSelfies)
@@ -1380,6 +1382,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         verifyOrRefreshLastSavedMedia()
         syncStage(animate = false)
         refreshScreen()
+        restStyleAfterReturn()
         callHandle(1_500L)
     }
 
@@ -1427,6 +1430,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         cancelActiveZoomTransition(resetPreviewScale = true)
         mainHandler.removeCallbacks(zoomSyncWatchdogRunnable)
         mainHandler.removeCallbacks(openingWatch)
+        mainHandler.removeCallbacks(restStyle)
         mainHandler.removeCallbacks(zoomProbe)
         if (autoNightShotActive) {
             autoNightShotActive = false
@@ -1556,6 +1560,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun triggerPrimaryShutter() {
+        keepStyle()
         val shutter = binding.btnShutter
         if (isQuickVideoRecording) {
             haptics.confirm(shutter)
@@ -1577,7 +1582,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         if (isVideoMode) {
             haptics.confirm(shutter)
             if (activeRecording == null) {
-                setStylesPanelVisible(false)
+                // Lo stile che si ha davanti finisce nel filmato: registrando il carosello non c'è, lo si applica
+                if (isStylesPanelVisible) applyStyle(binding.viewfinderContent.width / dens / 2f, binding.viewfinderContent.height / dens / 2f)
                 setManualVisible(false)
                 hideFocus()
             }
@@ -5884,7 +5890,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         moving
     }
 
-    private enum class Slot { NONE, MODES, STYLES, MANUAL, SOCIAL }
+    private enum class Slot { NONE, MODES, STYLES, APPLIED, MANUAL, SOCIAL }
     private var shownSlot = Slot.NONE
     private var isManualVisible = false
     private var isMorePageVisible = false
@@ -5941,7 +5947,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             // Cambiando spazio la riga si rimisura: lo stile scelto torna in mezzo prima che la si veda
             addOnLayoutChangeListener { _, l, _, r, _, ol, _, or, _ -> if (r - l != or - ol) centreStyle(animate = false) }
         }
-        for (view in listOf(b.modeGroup, b.styleGroup)) view.backdrop = b.viewfinderCard
+        b.appliedGroup.apply {
+            setPadding(dp(6), dp(4), dp(6), dp(4))
+            onPick = {
+                if (it == 2) { haptics.click(this); dropStyle() }
+                else { haptics.click(this); setStylesPanelVisible(true) }
+            }
+        }
+        for (view in listOf(b.modeGroup, b.styleGroup, b.appliedGroup)) view.backdrop = b.viewfinderCard
         b.zoomBar.backdrop = b.viewfinderCard
         b.manualSlider.backdrop = b.viewfinderCard
         b.settingsSheet.backdrop = b.viewfinderCard
@@ -5989,7 +6002,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         colors = next
         val b = binding
         for (v in listOf(b.btnStylesToggle, b.btnCameraSettings, b.btnQuickShareToggle, b.btnSwitchCamera, b.btnOneHandZoom, b.btnZoomStabilization, b.quickVideoLockPill, b.btnShareMore)) v.colors = next
-        for (v in listOf(b.primaryModeSwitch, b.modeGroup, b.styleGroup)) v.colors = next
+        for (v in listOf(b.primaryModeSwitch, b.modeGroup, b.styleGroup, b.appliedGroup)) v.colors = next
         for ((button, name) in toolButtons) { button.colors = next; name.setTextColor(next.faint) }
         b.zoomBar.colors = next
         b.manualSlider.colors = next
@@ -6047,7 +6060,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         resize(b.settingsHandle, dp(180), (g.handleTall * d).roundToInt())
         centre(b.settingsHandle, g.middle, g.handleY)
         b.primaryModeSwitch.translationY = g.lowTop * d
-        b.modeGroup.translationY = (g.slotY - 24f) * d
+        for (row in listOf(b.modeGroup, b.appliedGroup)) row.translationY = (g.slotY - 24f) * d
         val slotWide = min(360f, g.width - 24f)
         resize(b.manualSlider, (slotWide * d).roundToInt(), dp(48))
         centre(b.manualSlider, g.middle, g.slotY)
@@ -6134,10 +6147,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val glassy = stageLow.value > 0.6f
         b.modeGroup.overImage = glassy
         b.styleGroup.overImage = glassy
+        b.appliedGroup.overImage = glassy
         b.manualSlider.overImage = glassy
         // Il vetro guarda ciò che ha dietro: se l'immagine si sposta va ridisegnato
         b.zoomBar.invalidate()
-        if (glassy) { b.modeGroup.invalidate(); b.styleGroup.invalidate(); b.manualSlider.invalidate() }
+        if (glassy) { b.modeGroup.invalidate(); b.styleGroup.invalidate(); b.appliedGroup.invalidate(); b.manualSlider.invalidate() }
         b.settingsSheet.follow(stageNow)
     }
 
@@ -6365,12 +6379,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         b.btnStylesToggle.apply {
             glyph = if (manual) Glyphs.close else Glyphs.styles
             glyphSize = if (manual) 24f else 28f
-            on = isStylesPanelVisible && !manual
-            dot = !manual && currentLook != Look.ORIGINAL
+            on = (isStylesPanelVisible || styleApplied) && !manual
+            dot = !manual && styleApplied
             contentDescription = when {
                 manual -> "Chiudi i controlli manuali"
                 isStylesPanelVisible -> "Chiudi gli stili"
-                currentLook != Look.ORIGINAL -> "Stili: ${currentLook.label}"
+                styleApplied -> "Stili: ${currentLook.label}"
                 else -> "Stili"
             }
         }
@@ -6388,7 +6402,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         cover(b.zoomBar, isSettingsPanelVisible)
         syncBarUnder()
         cover(b.btnZoomStabilization, isSettingsPanelVisible)
-        cover(b.modeGroup, isSettingsPanelVisible && isWide16x9ViewfinderActive())
+        for (row in listOf(b.modeGroup, b.appliedGroup)) cover(row, isSettingsPanelVisible && isWide16x9ViewfinderActive())
     }
 
     /** Con una riga sola il vetro è basso, e la barra dello zoom spunterebbe da sopra il suo bordo: finché è aperto si toglie. */
@@ -6405,6 +6419,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             isShareDockVisible -> Slot.SOCIAL
             isManualVisible -> Slot.MANUAL
             isStylesPanelVisible -> Slot.STYLES
+            styleApplied -> Slot.APPLIED
             else -> Slot.MODES
         }
         if (next == shownSlot) return
@@ -6417,6 +6432,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
         swap(b.modeGroup, Slot.MODES)
         swap(b.styleScroll, Slot.STYLES)
+        swap(b.appliedGroup, Slot.APPLIED)
         swap(b.manualSlider, Slot.MANUAL)
         swap(b.quickShareDock, Slot.SOCIAL)
         if (next == Slot.SOCIAL && animate && Motion.wanted) {
@@ -6630,7 +6646,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun closePanels() {
         setQuickShareDockVisible(false)
         setSettingsPanelVisible(false)
-        setStylesPanelVisible(false)
+        setStylesPanelVisible(false, sameSession = false)
         setManualVisible(false)
         hideFocus()
     }
@@ -6638,6 +6654,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun goToPhoto() {
         if (!isVideoMode || activeRecording != null) return
         haptics.click(binding.primaryModeSwitch)
+        dropStyle(sameSession = false)
         closePanels()
         isVideoMode = false
         step("foto")
@@ -6659,6 +6676,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             return
         }
         haptics.click(binding.primaryModeSwitch)
+        dropStyle(sameSession = false)
         closePanels()
         isVideoMode = true
         step("video")
@@ -6787,30 +6805,88 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     // ---- stili
 
-    private fun setStylesPanelVisible(visible: Boolean) {
+    /**
+     * Apre il carosello degli stili o lo chiude. Uno stile resta solo se lo si applica toccandolo: chiudendo senza toccare si torna ai
+     * colori veri, e riaprendo il carosello quello applicato torna una scelta tra le altre (voluto da Nico, 1/1/2027).
+     */
+    private fun setStylesPanelVisible(visible: Boolean, sameSession: Boolean = true) {
         if (isStylesPanelVisible == visible) return
         isStylesPanelVisible = visible
-        syncBackGesture()
+        glassHeld = false
         if (visible) {
+            styleApplied = false
             setQuickShareDockVisible(false)
             setSettingsPanelVisible(false)
             hideFocus()
-            styleGlass.place.jump(currentLook.ordinal.toFloat())
+            styleGlass.enter(currentLook)
+            binding.styleGroup.choose(currentLook.ordinal)
             fitNames()
             binding.styleScroll.post { centreStyle(animate = false) }
+            if (styleGlass.full) styleGlass.gather(Motion.wanted)
+            styleGlass.open.target = 1f
+            if (!Motion.wanted) styleGlass.open.jump(1f)
+        } else {
+            styleGlass.leave(Motion.wanted)
+            takeLook(Look.ORIGINAL, sameSession)
         }
-        glassHeld = false
-        styleGlass.open.target = if (visible) 1f else 0f
-        // Si riparte sempre dal carosello; chiudendo, lo stile già aperto a tutta immagine resta com'è
-        if (visible && styleGlass.full) styleGlass.gather(Motion.wanted)
-        if (Motion.wanted) glassMotion.start() else {
-            styleGlass.open.jump(styleGlass.open.target)
-            if (!visible) styleGlass.gather(animate = false)
-            drawGlass()
-        }
+        showStyle()
+    }
+
+    /** Dopo ogni cambio degli stili: il vetro si muove, i tasti e la riga dicono che cosa c'è, e riparte l'attesa. */
+    private fun showStyle() {
+        if (Motion.wanted) glassMotion.start() else drawGlass()
+        syncBackGesture()
         syncButtons()
         syncSlot()
+        keepStyle()
+    }
+
+    /** I colori delle foto e dei video da adesso in poi. [sameSession]: la fotocamera non sta già per essere riaperta. */
+    private fun takeLook(next: Look, sameSession: Boolean = true) {
+        if (next == currentLook) return
+        currentLook = next
+        binding.styleGroup.choose(next.ordinal)
         applyVideoLook()
+        applyLiveStylePreview()
+        if (sameSession) matchVideoPath()
+    }
+
+    /** Via lo stile, applicato o solo davanti nel carosello: si torna ai colori veri. */
+    private fun dropStyle(sameSession: Boolean = true) {
+        if (isStylesPanelVisible) { setStylesPanelVisible(false, sameSession); return }
+        if (!styleApplied) return
+        styleApplied = false
+        step("stile tolto")
+        styleGlass.leave(Motion.wanted)
+        takeLook(Look.ORIGINAL, sameSession)
+        showStyle()
+    }
+
+    // Uno stile dimenticato acceso rovina le foto di dopo: senza toccare niente per mezzo minuto si torna ai colori veri
+
+    private var styleUsedMs = 0L
+    private var fingerDown = false
+    private val restStyle = Runnable {
+        if (!isStylesPanelVisible && !styleApplied) return@Runnable
+        // Mentre si registra, si scatta o si conta alla rovescia lo stile serve ancora
+        if (fingerDown || isRecordingNow || isCapturing || activeCountdown != null) { keepStyle(); return@Runnable }
+        dropStyle()
+        notice("Colori originali", 1600L)
+    }
+
+    /** Chi fotografa sta facendo qualcosa: l'attesa ricomincia. */
+    private fun keepStyle() {
+        mainHandler.removeCallbacks(restStyle)
+        styleUsedMs = SystemClock.elapsedRealtime()
+        if (isStylesPanelVisible || styleApplied) mainHandler.postDelayed(restStyle, STYLE_REST_MS)
+    }
+
+    /** Di ritorno nell'app: il tempo passato fuori conta come attesa. */
+    private fun restStyleAfterReturn() {
+        if (!isStylesPanelVisible && !styleApplied) return
+        val left = STYLE_REST_MS - (SystemClock.elapsedRealtime() - styleUsedMs)
+        mainHandler.removeCallbacks(restStyle)
+        if (left <= 0L) dropStyle() else mainHandler.postDelayed(restStyle, left)
     }
 
     private fun drawGlass() {
@@ -6822,21 +6898,36 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         // Le freccette ci sono solo a vetro fermo: né mentre si scorre, né quando lo stile ha preso tutta l'immagine
         val calm = (glass.carousel * 1.8f - 0.8f).coerceIn(0f, 1f) * max(0f, 1f - abs(glass.place.value - at) * 6f)
         b.styleArrows.show(calm, b.viewfinderContent.width / dens * STYLE_PANE - 22f, left = at > 0, right = at < last)
-        b.styleTitles.ask = if (styleTouched) 0f else calm
+        b.styleTitles.askText = if (at == 0) "Scorri per scegliere" else "Tocca per applicare"
+        b.styleTitles.ask = calm
         b.styleTitles.show(if (glass.slides) glass.open.value else 0f, glass.place.value, glass.pitch, glass.wide.value)
         placeZoomBar()
         b.zoomBar.invalidate()
         if (isSettingsPanelVisible) b.settingsSheet.invalidate()
     }
 
-    /** Lo stile che si ha davanti prende tutta l'immagine, con un'onda che parte dal punto [x], [y] (dp nel mirino). Solo toccandolo. */
-    private fun spreadStyle(x: Float, y: Float) {
-        if (!isStylesPanelVisible || !styleGlass.slides || styleGlass.full) return
+    /**
+     * Applica lo stile che si ha davanti: prende tutta l'immagine, con un'onda che parte dal punto [x], [y] (dp nel mirino), e al posto
+     * dei nomi arriva la riga per cambiarlo o toglierlo. "Originale" non c'è niente da applicare: il carosello si chiude.
+     */
+    private fun applyStyle(x: Float, y: Float) {
+        if (!isStylesPanelVisible || styleGlass.full) return
         haptics.click(binding.previewView)
-        if (!styleTouched) { styleTouched = true; savePreferences() }
+        if (currentLook == Look.ORIGINAL) { setStylesPanelVisible(false); return }
+        step("stile ${currentLook.label}")
+        isStylesPanelVisible = false
+        styleApplied = true
+        glassHeld = false
+        binding.appliedGroup.setItems(
+            listOf(
+                ConnectedGroup.Item("Cambia", "Cambia lo stile", Glyphs.back),
+                ConnectedGroup.Item(currentLook.label, "${currentLook.label}, stile applicato"),
+                ConnectedGroup.Item("Togli", "Togli lo stile", Glyphs.close)
+            ), 1
+        )
         styleGlass.spread(x, y, Motion.wanted)
-        binding.styleGroup.nudge()
-        if (Motion.wanted) glassMotion.start() else drawGlass()
+        showStyle()
+        binding.appliedGroup.nudge()
     }
 
     /** Si riprende a scorrere: torna il carosello. */
@@ -6852,7 +6943,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val scroll = binding.styleScroll
         val x = (scroll.paddingLeft + binding.styleGroup.centreOf(look.ordinal) - scroll.scrollX) / dens - stageNow[0]
         val y = min(stageNow[3], stage?.namesY(stageLow.value) ?: stageNow[3]) - stageNow[1]
-        spreadStyle(x.coerceIn(30f, max(30f, binding.viewfinderContent.width / dens - 30f)), y)
+        applyStyle(x.coerceIn(30f, max(30f, binding.viewfinderContent.width / dens - 30f)), y)
     }
 
     /** Lo stile accanto a quello in uso toccando in [x], [y] (pixel sull'immagine): un bordo, o la sua freccetta. Null in mezzo. */
@@ -6884,15 +6975,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         if (next == currentLook) return
         haptics.tick(binding.styleGroup)
         gatherStyles()
-        currentLook = next
-        binding.styleGroup.choose(next.ordinal)
-        centreStyle(animate = true)
         styleGlass.choose(next, animate = Motion.wanted)
-        if (Motion.wanted) glassMotion.start() else drawGlass()
-        applyVideoLook()
-        applyLiveStylePreview()
-        matchVideoPath()
-        syncButtons()
+        takeLook(next)
+        centreStyle(animate = true)
+        showStyle()
     }
 
     /** Vero se il filmato ha colori scelti da chi riprende: li mette il nostro programma grafico, che a 10 bit non lavora. */
@@ -7102,6 +7188,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> { fingerDown = true; keepStyle() }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { fingerDown = false; keepStyle() }
+        }
+        when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 fun on(view: View) = ev.x >= view.x && ev.x <= view.x + view.width && ev.y >= view.y && ev.y <= view.y + view.height
                 // La riga è cambiata da sola mentre il dito scendeva: voleva una modalità, non aprire un social
@@ -7264,7 +7354,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun packageVersion(): String = try { packageManager.getPackageInfo(packageName, 0).versionName.orEmpty() } catch (_: Exception) { "" }
 
-    /** Gesto Indietro: con qualcosa di aperto lo chiude, non esce dall'app. */
+    /** Gesto Indietro: con qualcosa di aperto lo chiude, non esce dall'app. Da uno stile applicato si torna al carosello. */
     private val closePanelOnBack = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
             when {
@@ -7272,12 +7362,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 isSettingsPanelVisible -> setSettingsPanelVisible(false)
                 isManualVisible -> setManualVisible(false)
                 isStylesPanelVisible -> setStylesPanelVisible(false)
+                styleApplied -> setStylesPanelVisible(true)
             }
         }
     }
 
     private fun syncBackGesture() {
-        closePanelOnBack.isEnabled = isSettingsPanelVisible || isStylesPanelVisible || isManualVisible
+        closePanelOnBack.isEnabled = isSettingsPanelVisible || isStylesPanelVisible || styleApplied || isManualVisible
     }
 
     // ---- social
@@ -7285,7 +7376,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun setQuickShareDockVisible(visible: Boolean, autoHide: Boolean = false) {
         mainHandler.removeCallbacks(autoHideShareDockRunnable)
         val next = visible && lastSavedUri != null && externalCaptureAction == null
-        if (next && (isSettingsPanelVisible || isStylesPanelVisible || isManualVisible)) {
+        if (next && (isSettingsPanelVisible || isStylesPanelVisible || styleApplied || isManualVisible)) {
             // Chi sta scegliendo uno stile o regolando a mano vuole continuare: i social restano nel loro tasto
             if (autoHide) return
             setStylesPanelVisible(false)
@@ -7394,7 +7485,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     way = 0
                     closeSocial()
                     mainHandler.removeCallbacks(longPress)
-                    if (!isStylesPanelVisible || styleGlass.full) mainHandler.postDelayed(longPress, 480L)
+                    if (!isStylesPanelVisible) mainHandler.postDelayed(longPress, 480L)
                 }
                 MotionEvent.ACTION_POINTER_DOWN -> {
                     fingerOnZoom(true)
@@ -7413,6 +7504,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     if (way == 0 && dx * dx + dy * dy > slop * slop) {
                         mainHandler.removeCallbacks(longPress)
                         way = if (abs(dx) > abs(dy)) 1 else 2
+                        // Con uno stile applicato, di lato si torna al carosello e si continua a scorrere da lì
+                        if (way == 1 && styleApplied && !isManualVisible && !isRecordingNow && !isCapturing) setStylesPanelVisible(true)
                         if (way == 1 && isStylesPanelVisible) {
                             gatherStyles()
                             glassFrom = styleGlass.place.value
@@ -7437,7 +7530,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         way == 1 && abs(dx) > 40f * dens && !isManualVisible -> stepMode(if (dx < 0f) 1 else -1)
                         way == 0 && isStylesPanelVisible && !styleGlass.full && styleBeside(downX, downY) != null -> styleBeside(downX, downY)?.let { chooseLook(it) }
                         // Un tocco sul vetro applica lo stile da lì; quando ha già preso tutta l'immagine si torna a mettere a fuoco
-                        way == 0 && isStylesPanelVisible && styleGlass.slides && !styleGlass.full -> spreadStyle(event.x / dens, event.y / dens)
+                        way == 0 && isStylesPanelVisible && !styleGlass.full -> applyStyle(event.x / dens, event.y / dens)
                         way == 0 -> triggerTapToFocus(event.x, event.y, lockAfAe = false)
                     }
                     way = -1
@@ -7522,6 +7615,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             return
         }
 
+        dropStyle(sameSession = false)
         setQuickShareDockVisible(false)
         setManualVisible(false)
         hideFocus()
@@ -7565,6 +7659,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun selectVideoSubMode(subMode: VideoSubMode, view: View) {
         if (activeRecording != null || subMode == currentVideoSubMode) return
         haptics.click(view)
+        dropStyle(sameSession = false)
         val before = filmShape()
         currentVideoSubMode = subMode
         step("modalità ${subMode.label}")
@@ -7582,6 +7677,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             syncMacro()
             refreshScreen()
             showStatus(sessionSummary())
+            matchVideoPath()
             return
         }
         bindCameraUseCases(animateTransition = true)

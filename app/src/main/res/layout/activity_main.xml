@@ -176,6 +176,13 @@
             android:layout_height="48dp" />
     </HorizontalScrollView>
 
+    <!-- Con uno stile applicato: cambiarlo, qual è, toglierlo -->
+    <com.nico.pixelprocam.ConnectedGroup
+        android:id="@+id/appliedGroup"
+        android:layout_width="match_parent"
+        android:layout_height="48dp"
+        android:visibility="invisible" />
+
     <com.nico.pixelprocam.LevelSlider
         android:id="@+id/manualSlider"
         android:layout_width="match_parent"
