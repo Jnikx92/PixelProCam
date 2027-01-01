@@ -949,6 +949,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         // Con calma, a fotocamera già partita: non serve a chi vuole scattare
         binding.root.postDelayed({ SeasonIcon.plan(applicationContext) }, 3_000L)
         mainHandler.postDelayed(warmGlass, 2_400L)
+        mainHandler.postDelayed(warmFusion, 6_000L)
 
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         rotationVectorSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
@@ -6129,6 +6130,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     /** A pannello chiuso le righe si rifanno in un momento tranquillo: aprendolo sono già pronte. */
     private val prepareRows = Runnable { if (!isDestroyed && binding.settingsSheet.isAway) syncRows() }
 
+    /** Anche la fusione degli scatti si prepara con calma: la prima foto al buio non deve aspettare i suoi programmi grafici. */
+    private val warmFusion = Runnable { if (!isDestroyed && burstFusionEnabled) runPhotoJob { FusionGl.warm() } }
+
     /** Poco dopo l'apertura i vetri si provano a vuoto, così il primo tocco non trova niente da preparare. */
     private val warmGlass = Runnable {
         if (isDestroyed || isRecordingNow || isSettingsPanelVisible || isStylesPanelVisible) return@Runnable
@@ -8832,8 +8836,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     "fusione non eseguita, scatti ${otherJpegs.size + 1}"
                 } else {
                     String.format(
-                        Locale.US, "fusione %s: %d di %d scatti, rif. %d, rumore %.1f, %d ms",
-                        burstPlan.reason, outcome.merged, outcome.captured, sharpest + 1, outcome.noise, outcome.millis
+                        Locale.US, "fusione %s%s: %d di %d scatti, rif. %d, fermi %s%%, rumore %.1f, %d ms%s",
+                        burstPlan.reason, if (outcome.graphics) " grafica" else "", outcome.merged, outcome.captured, sharpest + 1,
+                        outcome.still.joinToString("/") { "${(it * 100).roundToInt()}" }, outcome.noise, outcome.millis,
+                        if (outcome.graphics || FusionGl.trouble.isEmpty()) "" else " (${FusionGl.trouble})"
                     )
                 }
             }

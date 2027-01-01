@@ -13,6 +13,7 @@ import java.util.concurrent.Callable
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 
 /**
@@ -116,10 +117,11 @@ class BurstCapture(
     }
 }
 
-/** Decodifica gli scatti e li passa a [BurstFusion], controllando prima che la memoria basti. */
+/** Decodifica gli scatti e li passa a [FusionGl]; se il telefono non ce la fa, a [BurstFusion], controllando che la memoria basti. */
 object BurstMerger {
 
-    class Outcome(val merged: Int, val captured: Int, val millis: Long, val noise: Float)
+    /** [still] = quanta parte di foto era ferma in ogni scatto aggiunto, da 0 a 1: sotto 0,28 lo scatto si butta. */
+    class Outcome(val merged: Int, val captured: Int, val millis: Long, val noise: Float, val still: List<Float>, val graphics: Boolean)
 
     private class BitmapRows(private val bitmap: Bitmap) : BurstFusion.PixelSource, BurstFusion.PixelSink {
         override fun readRows(top: Int, rows: Int, out: IntArray) {
@@ -136,13 +138,13 @@ object BurstMerger {
      * mosso degli altri. Si cambia solo se il vantaggio è chiaro.
      */
     fun sharpestIndex(first: ByteArray, others: List<ByteArray>): Int {
-        val base = sharpness(first)
+        val scores = FloatArray(others.size + 1)
+        PhotoWorkers.each(scores.indices.toList()) { scores[it] = sharpness(if (it == 0) first else others[it - 1]) }
         var best = 0
-        var bestScore = base * 1.10f
+        var bestScore = scores[0] * 1.10f
         for (i in others.indices) {
-            val score = sharpness(others[i])
-            if (score > bestScore) {
-                bestScore = score
+            if (scores[i + 1] > bestScore) {
+                bestScore = scores[i + 1]
                 best = i + 1
             }
         }
@@ -189,10 +191,12 @@ object BurstMerger {
         val h = target.height
         if (w < 256 || h < 256 || !target.isMutable) return null
         val runtime = Runtime.getRuntime()
-        val available = runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())
-        if (available < BurstFusion.requiredBytes(w, h) * 11 / 10) return null
         val threads = (runtime.availableProcessors() - 2).coerceIn(2, 6)
         val started = SystemClock.elapsedRealtime()
+        onGraphics(target, others, region, plan, threads, started)?.let { return it }
+        val available = runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())
+        if (available < BurstFusion.requiredBytes(w, h) * 11 / 10) return null
+        val still = ArrayList<Float>()
         val decoder = Executors.newSingleThreadExecutor()
         var writing = false
         try {
@@ -206,7 +210,7 @@ object BurstMerger {
                     val other = pending?.get()
                     pending = decodeLater(i + 1)
                     if (other == null) continue
-                    if (other.width == w && other.height == h) fusion.addFrame(BitmapRows(other))
+                    if (other.width == w && other.height == h) still.add(fusion.addFrame(BitmapRows(other)).staticFraction)
                     other.recycle()
                 }
                 val tone = if (plan.toneBoost > 0f) {
@@ -220,7 +224,9 @@ object BurstMerger {
                     merged = fusion.framesMerged,
                     captured = others.size + 1,
                     millis = SystemClock.elapsedRealtime() - started,
-                    noise = fusion.measuredNoise
+                    noise = fusion.measuredNoise,
+                    still = still,
+                    graphics = false
                 )
             }
         } catch (t: Throwable) {
@@ -229,6 +235,47 @@ object BurstMerger {
             return null
         } finally {
             decoder.shutdownNow()
+        }
+    }
+
+    /** Lo stesso lavoro fatto dal processore grafico, in una frazione del tempo. Null = non si può, e [target] è intatto. */
+    private fun onGraphics(target: Bitmap, others: List<ByteArray>, region: Rect?, plan: BurstPlan, threads: Int, started: Long): Outcome? {
+        val w = target.width
+        val h = target.height
+        val decoders = Executors.newFixedThreadPool(2)
+        try {
+            return FusionGl.run(w, h, threads) { fusion ->
+                // Mentre uno scatto si allinea, i due successivi si stanno già decodificando. Non di più: ognuno pesa 50 MB
+                val coming = ArrayDeque<Future<Bitmap?>>()
+                var asked = 0
+                fun ask() {
+                    while (asked < others.size && coming.size < 2) {
+                        val jpeg = others[asked++]
+                        coming.addLast(decoders.submit(Callable { decode(jpeg, region) }))
+                    }
+                }
+                ask()
+                fusion.setReference(target)
+                val still = ArrayList<Float>()
+                while (coming.isNotEmpty()) {
+                    val other = coming.removeFirst().get()
+                    ask()
+                    if (other == null) continue
+                    if (other.width == w && other.height == h) still.add(fusion.addFrame(other).staticFraction)
+                    other.recycle()
+                }
+                fusion.finish(target, plan.toneBoost, plan.cleanup, if (fusion.framesMerged > 1) plan.sharpen else 0f)
+                Outcome(
+                    merged = fusion.framesMerged,
+                    captured = others.size + 1,
+                    millis = SystemClock.elapsedRealtime() - started,
+                    noise = fusion.measuredNoise,
+                    still = still,
+                    graphics = true
+                )
+            }
+        } finally {
+            decoders.shutdownNow()
         }
     }
 

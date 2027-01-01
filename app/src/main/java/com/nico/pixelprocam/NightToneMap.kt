@@ -11,11 +11,12 @@ import kotlin.math.pow
  * La luminosità di zona è una griglia bilaterale (posizione x luminosità): niente aloni attorno ai contorni.
  */
 class NightToneMap private constructor(
-    private val cellsX: Int,
-    private val cellsY: Int,
-    private val scaleX: Float,
-    private val scaleY: Float,
-    private val gains: FloatArray,
+    internal val cellsX: Int,
+    internal val cellsY: Int,
+    internal val scaleX: Float,
+    internal val scaleY: Float,
+    /** Un guadagno per cella e per fascia di luminosità: prima scorrono le fasce, poi le colonne, poi le righe. */
+    internal val gains: FloatArray,
     val strength: Float,
     val averageLuma: Float
 ) : BurstFusion.ToneCurve {
@@ -46,8 +47,11 @@ class NightToneMap private constructor(
     }
 
     companion object {
-        private const val BINS = 16
-        private const val Z_SCALE = (BINS - 1) / 255f
+        internal const val BINS = 16
+        internal const val Z_SCALE = (BINS - 1) / 255f
+
+        /** Ogni quanti pixel si guarda la foto: il primo punto sta a metà passo. */
+        internal fun step(width: Int, height: Int): Int = max(1, max(width, height) / 640)
 
         /**
          * [boost] regola la forza: 1 = modalità Notturna, meno per una foto normale con poca luce.
@@ -60,7 +64,7 @@ class NightToneMap private constructor(
             val scaleY = (cellsY - 1) / max(1, height - 1).toFloat()
             val sum = FloatArray(cellsX * cellsY * BINS)
             val count = FloatArray(sum.size)
-            val step = max(1, max(width, height) / 640)
+            val step = step(width, height)
             var total = 0.0
             var samples = 0
             var y = step / 2
