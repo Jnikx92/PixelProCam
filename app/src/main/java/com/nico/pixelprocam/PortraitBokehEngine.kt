@@ -169,14 +169,10 @@ class PortraitBokehEngine {
     fun warmupNeuralModels() {
         if (!warmupTriggered.compareAndSet(false, true)) return
         try {
-            val tiny = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
-            try {
-                val img = InputImage.fromBitmap(tiny, 0)
-                getOrCreateSelfieSegmenter()?.process(img)
-                getOrCreateSubjectSegmenter()?.process(img)
-            } finally {
-                if (!tiny.isRecycled) tiny.recycle()
-            }
+            // Mai liberarla a mano: il riconoscimento la legge dopo, da un suo thread, e trovandola vuota farebbe chiudere l'app
+            val img = InputImage.fromBitmap(Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888), 0)
+            getOrCreateSelfieSegmenter()?.process(img)
+            getOrCreateSubjectSegmenter()?.process(img)
         } catch (_: Throwable) {
         }
     }
@@ -234,6 +230,7 @@ class PortraitBokehEngine {
         val maskScale = 512f / max(fullW, fullH).toFloat()
         val mw = (fullW * maskScale).roundToInt().coerceIn(64, 512)
         val mh = (fullH * maskScale).roundToInt().coerceIn(64, 512)
+        // Non va liberata a mano: un riconoscimento in ritardo la starebbe ancora leggendo, e l'app si chiuderebbe
         val smallBmp = Bitmap.createScaledBitmap(bitmap, mw, mh, true)
 
         val depthResult: PortraitDepthMapEngine.DepthMapResult
@@ -244,231 +241,225 @@ class PortraitBokehEngine {
         val effectiveBloom: Float
         val effectiveApertureLabel: String
 
-        try {
-            val smallPixels = IntArray(mw * mh)
-            smallBmp.getPixels(smallPixels, 0, mw, 0, 0, mw, mh)
-            val guideLuma = FloatArray(mw * mh)
-            val guideChromaRG = FloatArray(mw * mh)
-            val guideChromaBY = FloatArray(mw * mh)
-            for (i in smallPixels.indices) {
-                val px = smallPixels[i]
-                val r = ((px shr 16) and 0xFF) / 255f
-                val g = ((px shr 8) and 0xFF) / 255f
-                val b = (px and 0xFF) / 255f
-                guideLuma[i] = 0.299f * r + 0.587f * g + 0.114f * b
-                guideChromaRG[i] = (r - g) * 0.5f + 0.5f
-                guideChromaBY[i] = (b - 0.5f * (r + g)) * 0.5f + 0.5f
-            }
+        val smallPixels = IntArray(mw * mh)
+        smallBmp.getPixels(smallPixels, 0, mw, 0, 0, mw, mh)
+        val guideLuma = FloatArray(mw * mh)
+        val guideChromaRG = FloatArray(mw * mh)
+        val guideChromaBY = FloatArray(mw * mh)
+        for (i in smallPixels.indices) {
+            val px = smallPixels[i]
+            val r = ((px shr 16) and 0xFF) / 255f
+            val g = ((px shr 8) and 0xFF) / 255f
+            val b = (px and 0xFF) / 255f
+            guideLuma[i] = 0.299f * r + 0.587f * g + 0.114f * b
+            guideChromaRG[i] = (r - g) * 0.5f + 0.5f
+            guideChromaBY[i] = (b - 0.5f * (r + g)) * 0.5f + 0.5f
+        }
 
-            // Pre-calcola una sola volta la mappa di defocus ottico reale (riutilizzata sia per 5x traforati che per la mappa Z 3D)
-            val precomputedDefocus = PortraitDepthMapEngine.computeOpticalDefocusMap(guideLuma, mw, mh)
+        // Pre-calcola una sola volta la mappa di defocus ottico reale (riutilizzata sia per 5x traforati che per la mappa Z 3D)
+        val precomputedDefocus = PortraitDepthMapEngine.computeOpticalDefocusMap(guideLuma, mw, mh)
 
-            // 2A. Segmentazione neurale persone (ML Kit Selfie) con VALIDAZIONE SPAZIALE anti-falsi positivi!
-            val personMask = runMlKitPersonSegmentation(smallBmp, mw, mh)
-            val personStats = if (personMask != null) {
-                analyzeMaskStats(personMask, mw, mh, clampedFocusX, clampedFocusY)
-            } else {
-                null
-            }
-            val personValid = personStats != null && isTrustworthyPersonMask(personStats, hasExplicitTapFocus)
-            val personClearlyDominant = personValid &&
-                personStats != null &&
-                personStats.focusHitScore >= 0.48f &&
-                personStats.centerHitScore >= 0.24f &&
-                personStats.edgeOnlyFraction < 0.38f &&
-                personStats.coverage >= 0.08f
+        // 2A. Segmentazione neurale persone (ML Kit Selfie) con VALIDAZIONE SPAZIALE anti-falsi positivi!
+        val personMask = runMlKitPersonSegmentation(smallBmp, mw, mh)
+        val personStats = if (personMask != null) {
+            analyzeMaskStats(personMask, mw, mh, clampedFocusX, clampedFocusY)
+        } else {
+            null
+        }
+        val personValid = personStats != null && isTrustworthyPersonMask(personStats, hasExplicitTapFocus)
+        val personClearlyDominant = personValid &&
+            personStats != null &&
+            personStats.focusHitScore >= 0.48f &&
+            personStats.centerHitScore >= 0.24f &&
+            personStats.edgeOnlyFraction < 0.38f &&
+            personStats.coverage >= 0.08f
 
-            // 2B. Segmentazione neurale oggetti (ML Kit Subject Segmentation):
-            //     gira SEMPRE quando la maschera persona non è dominante al 100% sul punto di fuoco!
-            val neuralObjMask = if (!personClearlyDominant) {
-                runMlKitSubjectSegmentation(
-                    smallBmp = smallBmp,
-                    targetW = mw,
-                    targetH = mh,
-                    focusNormX = clampedFocusX,
-                    focusNormY = clampedFocusY,
-                    preferTappedSubject = hasExplicitTapFocus
-                )
-            } else {
-                null
-            }
-            val neuralObjStats = if (neuralObjMask != null) {
-                analyzeMaskStats(neuralObjMask, mw, mh, clampedFocusX, clampedFocusY)
-            } else {
-                null
-            }
-            val neuralObjValid = neuralObjStats != null && isTrustworthySubjectMask(neuralObjStats, hasExplicitTapFocus)
+        // 2B. Segmentazione neurale oggetti (ML Kit Subject Segmentation):
+        //     gira SEMPRE quando la maschera persona non è dominante al 100% sul punto di fuoco!
+        val neuralObjMask = if (!personClearlyDominant) {
+            runMlKitSubjectSegmentation(
+                smallBmp = smallBmp,
+                targetW = mw,
+                targetH = mh,
+                focusNormX = clampedFocusX,
+                focusNormY = clampedFocusY,
+                preferTappedSubject = hasExplicitTapFocus
+            )
+        } else {
+            null
+        }
+        val neuralObjStats = if (neuralObjMask != null) {
+            analyzeMaskStats(neuralObjMask, mw, mh, clampedFocusX, clampedFocusY)
+        } else {
+            null
+        }
+        val neuralObjValid = neuralObjStats != null && isTrustworthySubjectMask(neuralObjStats, hasExplicitTapFocus)
 
-            // Scelta intelligente tra Persona vs Soggetto AI: vince chi copre davvero il punto di fuoco/centro!
-            val choosePerson = personValid && (!neuralObjValid || (
-                personStats != null && neuralObjStats != null &&
-                personStats.focusHitScore + 0.10f >= neuralObjStats.focusHitScore &&
-                personStats.edgeOnlyFraction <= neuralObjStats.edgeOnlyFraction + 0.15f
-            ))
+        // Scelta intelligente tra Persona vs Soggetto AI: vince chi copre davvero il punto di fuoco/centro!
+        val choosePerson = personValid && (!neuralObjValid || (
+            personStats != null && neuralObjStats != null &&
+            personStats.focusHitScore + 0.10f >= neuralObjStats.focusHitScore &&
+            personStats.edgeOnlyFraction <= neuralObjStats.edgeOnlyFraction + 0.15f
+        ))
 
-            val rawSubjectMask: FloatArray
-            if (choosePerson && personMask != null && personStats != null) {
-                val cleanedPerson = cleanMaskMorphology(personMask, mw, mh)
-                rawSubjectMask = if (isFrontCamera) cleanUpperHeadSpikes(cleanedPerson, mw, mh) else cleanedPerson
-                subjectType = SubjectType.PERSON
-                subjectCoverage = personStats.coverage
-                if (isAuto) {
-                    // Calibrazione 1:1 Pixel Camera sui primi piani / mezzo busto / figura intera
-                    val baseRad = when {
-                        personStats.coverage >= 0.27f || personStats.verticalSpan >= 0.72f -> 0.0225f
-                        personStats.coverage >= 0.11f || personStats.verticalSpan >= 0.48f -> 0.0185f
-                        else -> 0.0135f
-                    }
-                    val baseBloom = when {
-                        personStats.coverage >= 0.27f || personStats.verticalSpan >= 0.72f -> 0.38f
-                        personStats.coverage >= 0.11f || personStats.verticalSpan >= 0.48f -> 0.30f
-                        else -> 0.20f
-                    }
-                    effectiveRadiusFrac = (baseRad * focalFactor).coerceIn(minAutoRadius, 0.034f)
-                    effectiveBloom = (baseBloom * focalFactor).coerceIn(0.14f, 0.56f)
-                    effectiveApertureLabel = radiusToApertureLabel(effectiveRadiusFrac)
-                } else {
-                    effectiveRadiusFrac = (blurLevel.blurRadiusFraction * focalFactor).coerceIn(0.010f, 0.042f)
-                    effectiveBloom = blurLevel.bloomBoost
-                    effectiveApertureLabel = blurLevel.apertureLabel
+        val rawSubjectMask: FloatArray
+        if (choosePerson && personMask != null && personStats != null) {
+            val cleanedPerson = cleanMaskMorphology(personMask, mw, mh)
+            rawSubjectMask = if (isFrontCamera) cleanUpperHeadSpikes(cleanedPerson, mw, mh) else cleanedPerson
+            subjectType = SubjectType.PERSON
+            subjectCoverage = personStats.coverage
+            if (isAuto) {
+                // Calibrazione 1:1 Pixel Camera sui primi piani / mezzo busto / figura intera
+                val baseRad = when {
+                    personStats.coverage >= 0.27f || personStats.verticalSpan >= 0.72f -> 0.0225f
+                    personStats.coverage >= 0.11f || personStats.verticalSpan >= 0.48f -> 0.0185f
+                    else -> 0.0135f
                 }
-            } else if (neuralObjValid && neuralObjMask != null && neuralObjStats != null) {
-                rawSubjectMask = cleanMaskMorphology(neuralObjMask, mw, mh)
-                subjectType = SubjectType.NEURAL_OBJECT
-                subjectCoverage = neuralObjStats.coverage
-                if (isAuto) {
-                    val baseRad = when {
-                        neuralObjStats.coverage >= 0.30f -> 0.0220f
-                        neuralObjStats.coverage >= 0.12f -> 0.0185f
-                        else -> 0.0145f
-                    }
-                    val baseBloom = when {
-                        neuralObjStats.coverage >= 0.30f -> 0.38f
-                        neuralObjStats.coverage >= 0.12f -> 0.30f
-                        else -> 0.22f
-                    }
-                    effectiveRadiusFrac = (baseRad * focalFactor).coerceIn(minAutoRadius, 0.034f)
-                    effectiveBloom = (baseBloom * focalFactor).coerceIn(0.14f, 0.54f)
-                    effectiveApertureLabel = radiusToApertureLabel(effectiveRadiusFrac)
-                } else {
-                    effectiveRadiusFrac = (blurLevel.blurRadiusFraction * focalFactor).coerceIn(0.010f, 0.042f)
-                    effectiveBloom = blurLevel.bloomBoost
-                    effectiveApertureLabel = blurLevel.apertureLabel
+                val baseBloom = when {
+                    personStats.coverage >= 0.27f || personStats.verticalSpan >= 0.72f -> 0.38f
+                    personStats.coverage >= 0.11f || personStats.verticalSpan >= 0.48f -> 0.30f
+                    else -> 0.20f
                 }
+                effectiveRadiusFrac = (baseRad * focalFactor).coerceIn(minAutoRadius, 0.034f)
+                effectiveBloom = (baseBloom * focalFactor).coerceIn(0.14f, 0.56f)
+                effectiveApertureLabel = radiusToApertureLabel(effectiveRadiusFrac)
             } else {
-                // 2C. Modalità dedicata Defocus Ottico Reale (eccelle su 5x ravvicinati e soggetti traforati come stecche/foglie!)
-                val opticalFg = PortraitDepthMapEngine.buildOpticalDefocusForegroundMask(
-                    luma = guideLuma,
-                    chromaRG = guideChromaRG,
-                    chromaBY = guideChromaBY,
-                    w = mw,
-                    h = mh,
-                    focusNormX = clampedFocusX,
-                    focusNormY = clampedFocusY,
-                    zoomRatio = zoomRatio,
-                    precomputedDefocus = precomputedDefocus
-                )
-                if (opticalFg.usable) {
-                    rawSubjectMask = opticalFg.mask
-                    subjectType = SubjectType.OPTICAL_DEPTH
-                    subjectCoverage = opticalFg.coverage
-                    if (isAuto) {
-                        val confScale = (0.65f + 0.35f * opticalFg.confidence).coerceIn(0.55f, 1.0f)
-                        val baseRad = if (zoomRatio >= 3.0f) 0.0245f else 0.021f
-                        effectiveRadiusFrac = (baseRad * confScale * focalFactor).coerceIn(minAutoRadius, 0.036f)
-                        effectiveBloom = (0.34f * confScale).coerceIn(0.16f, 0.48f)
-                        effectiveApertureLabel = radiusToApertureLabel(effectiveRadiusFrac)
-                    } else {
-                        effectiveRadiusFrac = (blurLevel.blurRadiusFraction * focalFactor).coerceIn(0.010f, 0.042f)
-                        effectiveBloom = blurLevel.bloomBoost
-                        effectiveApertureLabel = blurLevel.apertureLabel
-                    }
-                } else {
-                    // 2D. Fallback percettivo geodetico sul punto di fuoco (solo se il soggetto è ben distinto)
-                    val objAnalysis = buildGeodesicObjectMask(
-                        pixels = smallPixels,
-                        luma = guideLuma,
-                        w = mw,
-                        h = mh,
-                        focusNormX = clampedFocusX,
-                        focusNormY = clampedFocusY
-                    )
-                    if (isAuto && objAnalysis.confidence < 0.34f) {
-                        return BokehResult(
-                            applied = false,
-                            subjectType = SubjectType.NONE,
-                            effectiveApertureLabel = "Auto",
-                            subjectCoverage = 0f,
-                            usedDepthMap = false
-                        )
-                    }
-                    rawSubjectMask = objAnalysis.mask
-                    subjectType = SubjectType.OBJECT
-                    subjectCoverage = objAnalysis.coverage
-                    if (isAuto) {
-                        val confScale = ((objAnalysis.confidence - 0.26f) / 0.56f).coerceIn(0.38f, 1.0f)
-                        val sizeScale = when {
-                            objAnalysis.coverage >= 0.24f -> 1.05f
-                            objAnalysis.coverage >= 0.10f -> 0.94f
-                            else -> 0.85f
-                        }
-                        effectiveRadiusFrac = (0.0235f * confScale * sizeScale * focalFactor).coerceIn(minAutoRadius, 0.036f)
-                        effectiveBloom = (0.34f * confScale).coerceIn(0.16f, 0.48f)
-                        effectiveApertureLabel = radiusToApertureLabel(effectiveRadiusFrac)
-                    } else {
-                        effectiveRadiusFrac = (blurLevel.blurRadiusFraction * focalFactor).coerceIn(0.010f, 0.042f)
-                        effectiveBloom = blurLevel.bloomBoost
-                        effectiveApertureLabel = blurLevel.apertureLabel
-                    }
-                }
+                effectiveRadiusFrac = (blurLevel.blurRadiusFraction * focalFactor).coerceIn(0.010f, 0.042f)
+                effectiveBloom = blurLevel.bloomBoost
+                effectiveApertureLabel = blurLevel.apertureLabel
             }
-
-            subjectMask = rawSubjectMask
-
-            // 3. Genera la Mappa di Profondità 3D Continua Z(x, y) calibrata sulla focale (1x / 2x / 5x)
-            depthResult = PortraitDepthMapEngine.buildContinuous3DDepthMap(
-                rawSubjectMask = rawSubjectMask,
+        } else if (neuralObjValid && neuralObjMask != null && neuralObjStats != null) {
+            rawSubjectMask = cleanMaskMorphology(neuralObjMask, mw, mh)
+            subjectType = SubjectType.NEURAL_OBJECT
+            subjectCoverage = neuralObjStats.coverage
+            if (isAuto) {
+                val baseRad = when {
+                    neuralObjStats.coverage >= 0.30f -> 0.0220f
+                    neuralObjStats.coverage >= 0.12f -> 0.0185f
+                    else -> 0.0145f
+                }
+                val baseBloom = when {
+                    neuralObjStats.coverage >= 0.30f -> 0.38f
+                    neuralObjStats.coverage >= 0.12f -> 0.30f
+                    else -> 0.22f
+                }
+                effectiveRadiusFrac = (baseRad * focalFactor).coerceIn(minAutoRadius, 0.034f)
+                effectiveBloom = (baseBloom * focalFactor).coerceIn(0.14f, 0.54f)
+                effectiveApertureLabel = radiusToApertureLabel(effectiveRadiusFrac)
+            } else {
+                effectiveRadiusFrac = (blurLevel.blurRadiusFraction * focalFactor).coerceIn(0.010f, 0.042f)
+                effectiveBloom = blurLevel.bloomBoost
+                effectiveApertureLabel = blurLevel.apertureLabel
+            }
+        } else {
+            // 2C. Modalità dedicata Defocus Ottico Reale (eccelle su 5x ravvicinati e soggetti traforati come stecche/foglie!)
+            val opticalFg = PortraitDepthMapEngine.buildOpticalDefocusForegroundMask(
                 luma = guideLuma,
                 chromaRG = guideChromaRG,
                 chromaBY = guideChromaBY,
                 w = mw,
                 h = mh,
-                isPerson = (subjectType == SubjectType.PERSON),
-                isOpticalDefocusMode = (subjectType == SubjectType.OPTICAL_DEPTH),
-                zoomRatio = zoomRatio,
                 focusNormX = clampedFocusX,
                 focusNormY = clampedFocusY,
+                zoomRatio = zoomRatio,
                 precomputedDefocus = precomputedDefocus
             )
-
-            // 3B. GUARDIA ANTI-ERRORE FINALE SUL PUNTO DI FUOCO:
-            //     se la mappa Z lascia comunque fuori fuoco il punto mirato/toccato, in Auto annulla lo sfocato
-            //     lasciando lo scatto originale nitido (zero foto rovinate!).
-            val focusCheck = PortraitDepthMapEngine.computeFocusPlaneDepthCheck(
-                depthMap = depthResult.depthMap,
-                w = mw,
-                h = mh,
-                focusNormX = clampedFocusX,
-                focusNormY = clampedFocusY
-            )
-            val focusBlurredByMistake = if (hasExplicitTapFocus) {
-                focusCheck.avgFocusZ > 0.34f && focusCheck.minFocusZ > 0.22f
+            if (opticalFg.usable) {
+                rawSubjectMask = opticalFg.mask
+                subjectType = SubjectType.OPTICAL_DEPTH
+                subjectCoverage = opticalFg.coverage
+                if (isAuto) {
+                    val confScale = (0.65f + 0.35f * opticalFg.confidence).coerceIn(0.55f, 1.0f)
+                    val baseRad = if (zoomRatio >= 3.0f) 0.0245f else 0.021f
+                    effectiveRadiusFrac = (baseRad * confScale * focalFactor).coerceIn(minAutoRadius, 0.036f)
+                    effectiveBloom = (0.34f * confScale).coerceIn(0.16f, 0.48f)
+                    effectiveApertureLabel = radiusToApertureLabel(effectiveRadiusFrac)
+                } else {
+                    effectiveRadiusFrac = (blurLevel.blurRadiusFraction * focalFactor).coerceIn(0.010f, 0.042f)
+                    effectiveBloom = blurLevel.bloomBoost
+                    effectiveApertureLabel = blurLevel.apertureLabel
+                }
             } else {
-                focusCheck.avgFocusZ > 0.44f && focusCheck.minFocusZ > 0.28f
-            }
-            if (isAuto && focusBlurredByMistake) {
-                return BokehResult(
-                    applied = false,
-                    subjectType = SubjectType.NONE,
-                    effectiveApertureLabel = "Auto",
-                    subjectCoverage = 0f,
-                    usedDepthMap = false
+                // 2D. Fallback percettivo geodetico sul punto di fuoco (solo se il soggetto è ben distinto)
+                val objAnalysis = buildGeodesicObjectMask(
+                    pixels = smallPixels,
+                    luma = guideLuma,
+                    w = mw,
+                    h = mh,
+                    focusNormX = clampedFocusX,
+                    focusNormY = clampedFocusY
                 )
+                if (isAuto && objAnalysis.confidence < 0.34f) {
+                    return BokehResult(
+                        applied = false,
+                        subjectType = SubjectType.NONE,
+                        effectiveApertureLabel = "Auto",
+                        subjectCoverage = 0f,
+                        usedDepthMap = false
+                    )
+                }
+                rawSubjectMask = objAnalysis.mask
+                subjectType = SubjectType.OBJECT
+                subjectCoverage = objAnalysis.coverage
+                if (isAuto) {
+                    val confScale = ((objAnalysis.confidence - 0.26f) / 0.56f).coerceIn(0.38f, 1.0f)
+                    val sizeScale = when {
+                        objAnalysis.coverage >= 0.24f -> 1.05f
+                        objAnalysis.coverage >= 0.10f -> 0.94f
+                        else -> 0.85f
+                    }
+                    effectiveRadiusFrac = (0.0235f * confScale * sizeScale * focalFactor).coerceIn(minAutoRadius, 0.036f)
+                    effectiveBloom = (0.34f * confScale).coerceIn(0.16f, 0.48f)
+                    effectiveApertureLabel = radiusToApertureLabel(effectiveRadiusFrac)
+                } else {
+                    effectiveRadiusFrac = (blurLevel.blurRadiusFraction * focalFactor).coerceIn(0.010f, 0.042f)
+                    effectiveBloom = blurLevel.bloomBoost
+                    effectiveApertureLabel = blurLevel.apertureLabel
+                }
             }
-        } finally {
-            if (smallBmp !== bitmap && !smallBmp.isRecycled) {
-                smallBmp.recycle()
-            }
+        }
+
+        subjectMask = rawSubjectMask
+
+        // 3. Genera la Mappa di Profondità 3D Continua Z(x, y) calibrata sulla focale (1x / 2x / 5x)
+        depthResult = PortraitDepthMapEngine.buildContinuous3DDepthMap(
+            rawSubjectMask = rawSubjectMask,
+            luma = guideLuma,
+            chromaRG = guideChromaRG,
+            chromaBY = guideChromaBY,
+            w = mw,
+            h = mh,
+            isPerson = (subjectType == SubjectType.PERSON),
+            isOpticalDefocusMode = (subjectType == SubjectType.OPTICAL_DEPTH),
+            zoomRatio = zoomRatio,
+            focusNormX = clampedFocusX,
+            focusNormY = clampedFocusY,
+            precomputedDefocus = precomputedDefocus
+        )
+
+        // 3B. GUARDIA ANTI-ERRORE FINALE SUL PUNTO DI FUOCO:
+        //     se la mappa Z lascia comunque fuori fuoco il punto mirato/toccato, in Auto annulla lo sfocato
+        //     lasciando lo scatto originale nitido (zero foto rovinate!).
+        val focusCheck = PortraitDepthMapEngine.computeFocusPlaneDepthCheck(
+            depthMap = depthResult.depthMap,
+            w = mw,
+            h = mh,
+            focusNormX = clampedFocusX,
+            focusNormY = clampedFocusY
+        )
+        val focusBlurredByMistake = if (hasExplicitTapFocus) {
+            focusCheck.avgFocusZ > 0.34f && focusCheck.minFocusZ > 0.22f
+        } else {
+            focusCheck.avgFocusZ > 0.44f && focusCheck.minFocusZ > 0.28f
+        }
+        if (isAuto && focusBlurredByMistake) {
+            return BokehResult(
+                applied = false,
+                subjectType = SubjectType.NONE,
+                effectiveApertureLabel = "Auto",
+                subjectCoverage = 0f,
+                usedDepthMap = false
+            )
         }
 
         // 4. Contorno a piena risoluzione: solo quando è la rete a riconoscere il soggetto. Le maschere ricavate dalla
