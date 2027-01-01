@@ -917,6 +917,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // La fotocamera comincia a svegliarsi mentre si prepara la schermata, non dopo
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            ProcessCameraProvider.getInstance(this)
+        }
         if (intent?.action == MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA_SECURE) {
             openedOnLock = true
             setShowWhenLocked(true)
@@ -1727,7 +1731,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     viewfinderStarted = true
                     bindCameraUseCases(animateTransition = false)
                 }
-                mainHandler.postDelayed({ startViewfinder() }, 1_000L)
+                // Nei video e in Ritratto non servono: non si aspettano affatto
+                if (isVideoMode || currentPhotoMode == PhotoMode.PORTRAIT) startViewfinder()
+                else mainHandler.postDelayed({ startViewfinder() }, 1_000L)
                 val extFuture = ExtensionsManager.getInstanceAsync(this, provider)
                 extFuture.addListener({
                     extensionsManager = try {
@@ -4509,7 +4515,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         // Davanti la barra è corta e il dito la percorre in un lampo: l'immagine scivola da un numero all'altro
         follower.model.glide = if (isFrontCamera) FRONT_GLIDE else 0.0
         follower.model.topLog = if (viewfinderMagnifies()) ln(cameraZoomLimit().toDouble()) else Double.POSITIVE_INFINITY
-        follower.keepsWide = !isFrontCamera && !secondCameraMiniature && getEffectiveMaxDisplayZoom() >= 15f
+        // Oltre 15x serve anche alla miniatura; in Ritratto solo a tornare indietro di colpo senza vuoti attorno
+        follower.keepsWide = !isFrontCamera && !secondCameraMiniature &&
+            (getEffectiveMaxDisplayZoom() >= 15f || (photo && isRearPortraitMode()))
         follower.zoomUnit = if (isBoundDirectlyToPhysicalSensor) directSensorOpticalFactor.coerceAtLeast(0.1f) else 1f
         follower.mayGlance = photo && follower.keepsWide && !isBoundDirectlyToPhysicalSensor
         follower.onGlance = { wide -> mainHandler.post { glanceWide(follower, wide) } }
