@@ -32,24 +32,39 @@ class ModeMatchTest {
 
     @Test
     fun `da video a foto si trova il margine della stabilizzazione e lo spostamento della mano`() {
-        val fit = ModeMatch().find(shot(video, 0.75f / 1.08f, 0.01f, -0.008f), shot(photo, 1f), photo, 1f)
-        assertTrue(fit.seen)
-        assertEquals(1f / 1.08f, fit.extra, 0.008f)
-        // Il centro della vecchia sta nella nuova un po' a destra e in alto
-        assertEquals(0.01f, fit.x, 0.004f)
-        assertEquals(-0.008f * photo, fit.y, 0.004f)
+        // Il margine che si tiene la stabilizzazione cambia da telefono a telefono, e può anche non esserci
+        for (margin in floatArrayOf(1f, 1.08f, 1.16f, 1.25f)) {
+            val fit = ModeMatch().find(shot(video, 0.75f / margin, 0.01f, -0.008f), shot(photo, 1f), photo, 1f)
+            assertTrue("margine $margin", fit.seen)
+            assertEquals(1f / margin, fit.extra, 0.008f)
+            // Il centro della vecchia sta nella nuova un po' a destra e in alto
+            assertEquals(0.01f, fit.x, 0.004f)
+            assertEquals(-0.008f * photo, fit.y, 0.004f)
+        }
+    }
+
+    @Test
+    fun `quando non si riconosce niente vale l'ultima misura`() {
+        val match = ModeMatch()
+        assertTrue(match.find(shot(video, 0.75f / 1.1f), shot(photo, 1f), photo, 1f, "Video>Foto").seen)
+        val dark = ModeMatch.Small(270, 480, IntArray(270 * 480) { 0xFF101010.toInt() })
+        val fit = match.find(dark, ModeMatch.Small(270, 360, IntArray(270 * 360) { 0xFF101010.toInt() }), photo, 1f, "Video>Foto")
+        assertTrue(!fit.seen)
+        assertEquals(1f / 1.1f, fit.extra, 0.01f)
     }
 
     @Test
     fun `da foto a video la vecchia va avvicinata`() {
-        val fit = ModeMatch().find(shot(photo, 1f), shot(video, 0.75f / 1.08f, 0.01f, 0.006f), video, 1f)
-        assertTrue(fit.seen)
-        assertEquals(1.08f, fit.extra, 0.01f)
+        for (margin in floatArrayOf(1f, 1.08f, 1.16f, 1.25f)) {
+            val fit = ModeMatch().find(shot(photo, 1f), shot(video, 0.75f / margin, 0.01f, 0.006f), video, 1f)
+            assertTrue("margine $margin", fit.seen)
+            assertEquals(margin, fit.extra, 0.01f)
+        }
     }
 
     @Test
     fun `senza niente da riconoscere valgono i conti`() {
-        val dark = ModeMatch.Small(270, 480, IntArray(270 * 480) { 0xFF101010.toInt() })
+        val dark = ModeMatch.Small(270, 360, IntArray(270 * 360) { 0xFF101010.toInt() })
         val fit = ModeMatch().find(dark, ModeMatch.Small(270, 360, IntArray(270 * 360) { 0xFF101010.toInt() }), photo, 1f)
         assertTrue(!fit.seen && fit.extra == 1f && fit.x == 0f)
     }

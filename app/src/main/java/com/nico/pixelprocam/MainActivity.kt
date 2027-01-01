@@ -2544,6 +2544,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             snap.translationY = binding.liveLayer.translationY
             coverZoom = seenZoom() / binding.previewView.scaleX.coerceAtLeast(1f)
             coverAspect = live.width.toFloat() / live.height
+            coverMode = seenMode
             coverSmall = try { matchWorker.submit(java.util.concurrent.Callable { smallOf(live) }) } catch (_: Exception) { null }
         } else {
             snap.animate().cancel()
@@ -2560,6 +2561,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         transitionMinReadyMs = transitionStartedMs + MODE_LEAST_MS
         snap.animate().alpha(MODE_DIM).setDuration(MODE_FADE_MS).setInterpolator(smoothZoomInterpolator).start()
         mainHandler.post(revealRunnable)
+        mainHandler.removeCallbacks(comeCloser)
+        mainHandler.post(comeCloser)
     }
 
     /** Si è passati dalla fotocamera dietro a quella davanti, o al contrario, e la nuova immagine non si vede ancora. */
@@ -2616,8 +2619,25 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var coverSmall: java.util.concurrent.Future<ModeMatch.Small>? = null
     private var coverZoom = 1f
     private var coverAspect = 0.75f
+    private var coverMode = ""
+    private var seenMode = ""
     private var matching = false
     private var revealTurn = 0
+
+    /** Che cosa si vede: modalità, fotocamera e lente. Il margine della stabilizzazione dipende da questi. */
+    private fun modeKey(zoom: Float): String = (if (isVideoMode) currentVideoSubMode.label else currentPhotoMode.label) +
+        (if (isFrontCamera) " davanti" else "") + (if (zoom < 0.95f) " larga" else if (zoom < 4.8f) "" else " tele")
+
+    /** La modalità è già quella nuova. Se inquadrerà più da vicino, la vecchia si avvicina insieme alla cornice, senza aspettare. */
+    private val comeCloser = Runnable {
+        val snap = binding.ivTransitionSnapshot
+        if (!waitingForReveal || flipped || isFrontCamera || !Motion.wanted || snap.visibility != View.VISIBLE || passage != null) return@Runnable
+        if (snap.scaleX != 1f) return@Runnable
+        val next = if (isWide16x9ViewfinderActive()) 9f / 16f else 3f / 4f
+        val zooms = (coverZoom / desiredZoomRatio).takeIf { it.isFinite() && it > 0f } ?: return@Runnable
+        val k = modeMatch.foresee(coverMode + ">" + modeKey(desiredZoomRatio), coverAspect, next, zooms)
+        if (k in 1.01f..1.6f) snap.animate().scaleX(k).scaleY(k).setDuration(MODE_FADE_MS).setInterpolator(smoothZoomInterpolator).start()
+    }
     private var passage: ModeMatch.Passage? = null
     private val passageMotion = Motion { dt -> stepPassage(dt) }
 
@@ -2667,11 +2687,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val turn = revealTurn
         val zooms = (coverZoom / seenZoom()).takeIf { it.isFinite() && it > 0f } ?: 1f
         val shape = frame.width.toFloat() / frame.height
+        val key = coverMode + ">" + modeKey(seenZoom())
         fun go(fit: ModeMatch.Fit) {
             if (turn != revealTurn || !matching || !waitingForReveal || isDestroyed) return
             matching = false
             val snap = binding.ivTransitionSnapshot
             noteReveal(fit)
+            seenMode = modeKey(seenZoom())
             waitingForReveal = false
             snap.animate().cancel()
             binding.transitionBackdrop.animate().cancel()
@@ -2685,7 +2707,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         mainHandler.postDelayed({ go(byNumbers) }, MATCH_MS)
         try {
             matchWorker.execute {
-                val fit = try { modeMatch.find(old.get(), smallOf(now), shape, zooms) } catch (_: Throwable) { byNumbers }
+                val fit = try { modeMatch.find(old.get(), smallOf(now), shape, zooms, key) } catch (_: Throwable) { byNumbers }
                 now.recycle()
                 mainHandler.post { go(fit) }
             }
@@ -2740,6 +2762,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         matching = false
         revealTurn++
         flipped = false
+        seenMode = modeKey(seenZoom())
         mainHandler.removeCallbacks(revealRunnable)
         noteReveal(null)
         // Nero e ultima immagine se ne vanno insieme: la nuova prende luce senza scalini

@@ -557,6 +557,10 @@ def setting(p, rid, close=True, must=True):
     for step in (0, 1, 1, -1, -1, -1):
         if step:
             box = p.find("morePage") or p.find("settingsList")
+            if not box:
+                # Lo schermo del telefono emulato a volte non si lascia leggere: si riprova
+                time.sleep(2)
+                continue
             a, b = box.t + box.h * 0.7, box.t + box.h * 0.35
             p.swipe(root.w * 0.3, a if step > 0 else b, root.w * 0.3, b if step > 0 else a, 400)
             time.sleep(0.7)
