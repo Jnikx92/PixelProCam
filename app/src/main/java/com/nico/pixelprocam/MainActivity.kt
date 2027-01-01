@@ -1304,6 +1304,27 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         ViewCompat.requestApplyInsets(binding.rootLayout)
     }
 
+    /** Quanto passa da quando l'app si apre, o torna davanti, alla prima immagine dal vivo: si legge nella Diagnostica. */
+    private var openedAtMs = 0L
+    private var openedTs = 0L
+    private val openingWatch = object : Runnable {
+        override fun run() {
+            val ts = findPreviewTextureView(binding.previewView)?.surfaceTexture?.timestamp ?: 0L
+            val ms = SystemClock.elapsedRealtime() - openedAtMs
+            if (ts != 0L && ts != openedTs) step("prima immagine dopo $ms ms")
+            else if (ms < 10_000L) mainHandler.postDelayed(this, 16L)
+        }
+    }
+
+    /** [since]: il momento da cui si conta, l'avvio dell'app se è appena partita. */
+    private fun watchOpening(since: Long) {
+        if (!isTrial) return
+        openedAtMs = since
+        openedTs = findPreviewTextureView(binding.previewView)?.surfaceTexture?.timestamp ?: 0L
+        mainHandler.removeCallbacks(openingWatch)
+        mainHandler.post(openingWatch)
+    }
+
     override fun onStart() {
         super.onStart()
         registerMediaStoreObserver()
@@ -1346,6 +1367,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             // Al rientro un'altra app potrebbe tenersi ancora la fotocamera: si controlla anche qui
             camera?.let { watchViewfinder(it) }
             if (cameraWasStopped) restoreCameraAfterReturn()
+        }
+        if (cameraWasStopped) watchOpening(SystemClock.elapsedRealtime())
+        else if (openedAtMs == 0L) {
+            val started = android.os.Process.getStartElapsedRealtime()
+            watchOpening(if (SystemClock.elapsedRealtime() - started < 5_000L) started else SystemClock.elapsedRealtime())
         }
         cameraWasStopped = false
         needsRebindOnResume = false
@@ -1400,6 +1426,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         dimScreen()
         cancelActiveZoomTransition(resetPreviewScale = true)
         mainHandler.removeCallbacks(zoomSyncWatchdogRunnable)
+        mainHandler.removeCallbacks(openingWatch)
         mainHandler.removeCallbacks(zoomProbe)
         if (autoNightShotActive) {
             autoNightShotActive = false
@@ -2508,10 +2535,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         mainHandler.post(revealRunnable)
     }
 
-    /**
-     * True quando sullo schermo c'è la fotocamera nuova, allo zoom scelto. Che il telefono dica "sto trasmettendo" non
-     * basta: tra quel momento e la prima immagine disegnata passa qualche fotogramma, e scoprendo prima si vedeva nero.
-     */
     /** Si è passati dalla fotocamera dietro a quella davanti, o al contrario, e la nuova immagine non si vede ancora. */
     private var flipped = false
 
@@ -2523,6 +2546,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         return light && colors
     }
 
+    /**
+     * True quando sullo schermo c'è la fotocamera nuova, allo zoom scelto. Che il telefono dica "sto trasmettendo" non
+     * basta: tra quel momento e la prima immagine disegnata passa qualche fotogramma, e scoprendo prima si vedeva nero.
+     */
     private fun viewfinderIsLive(now: Long): Boolean {
         val texture = findPreviewTextureView(binding.previewView)
             ?: return binding.previewView.previewStreamState.value == PreviewView.StreamState.STREAMING
@@ -4067,6 +4094,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private val normalScreenRunnable = object : Runnable {
         override fun run() {
+            binding.previewView.display?.let { zoomFollower?.diary?.screen(it.refreshRate) }
             if (zoomAnimator?.isRunning == true || isSmoothZoomLoopRunning) mainHandler.postDelayed(this, 500L)
             else setPreviewRate(fast = false)
         }
