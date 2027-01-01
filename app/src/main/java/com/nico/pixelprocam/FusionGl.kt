@@ -8,6 +8,7 @@ import android.opengl.EGLDisplay
 import android.opengl.EGLSurface
 import android.opengl.GLES30
 import android.opengl.GLUtils
+import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -485,6 +486,28 @@ internal class FusionGl private constructor(private val gl: Bench, private val w
         /** Perché l'ultima volta non si è usata, per la diagnostica. */
         @Volatile var trouble = ""
             private set
+        /** C'è solo mentre si lavora: trovarlo all'avvio vuol dire che l'app è caduta qui dentro. */
+        private var mark: File? = null
+
+        /**
+         * Da chiamare all'avvio. Se l'ultima volta l'app è caduta durante una fusione, questa installazione non ci riprova e le foto le
+         * unisce il processore: un errore del programma grafico non si può intercettare, e non deve ripetersi a ogni scatto.
+         * [crashed] dice se l'ultima chiusura è stata un errore: se è stato il telefono a chiudere l'app, si può riprovare.
+         */
+        @Synchronized
+        fun guard(dir: File, install: Long, crashed: () -> Boolean) {
+            val gone = File(dir, "fusione-vietata-$install")
+            val now = File(dir, "fusione-in-corso")
+            mark = now
+            if (now.exists()) {
+                if (crashed()) gone.writeText("1")
+                now.delete()
+            }
+            if (gone.exists()) {
+                refused = true
+                trouble = "l'app era caduta durante la fusione grafica"
+            }
+        }
 
         /**
          * Prepara il lavoro per foto da [w] x [h], lo fa fare a [work] e libera tutto. Null se il telefono non ce la fa o qualcosa è
@@ -494,11 +517,13 @@ internal class FusionGl private constructor(private val gl: Bench, private val w
         fun <T> run(w: Int, h: Int, threads: Int, work: (FusionGl) -> T): T? {
             if (refused) return null
             trouble = ""
+            try { mark?.createNewFile() } catch (_: Exception) { }
             val b = try {
                 bench?.also { it.enter() } ?: Bench().also { bench = it }
             } catch (t: Throwable) {
                 refused = true
                 trouble = t.message.orEmpty()
+                mark?.delete()
                 return null
             }
             return try {
@@ -512,6 +537,7 @@ internal class FusionGl private constructor(private val gl: Bench, private val w
                 null
             } finally {
                 b.leave()
+                mark?.delete()
             }
         }
 

@@ -57,10 +57,6 @@ object CameraChoices {
             ?: ranges.filter { it.high == fps }.maxByOrNull { it.low }
             ?: ranges.filter { it.high in (fps - fps / 30)..fps }.maxByOrNull { it.low }
 
-    /** Per il video notturno: tetto a [cap] ma libertà di rallentare, così entra più luce. Chi chiede 60 non scende sotto 24. */
-    fun nightVideoRange(ranges: Collection<Fps>, cap: Int): Fps? =
-        ranges.filter { it.high == cap && it.low < cap && (cap <= 30 || it.low >= 24) }.minByOrNull { it.low } ?: videoRange(ranges, cap)
-
     /**
      * Misura delle immagini del mirino: abbastanza nitida per lo schermo ma, prima di tutto, capace di 60 al secondo. In 4:3 molte
      * fotocamere ci arrivano solo con alcune misure: la solita 1440x1080 sul Pixel 11 Pro XL si ferma a 30. [offered] = misure

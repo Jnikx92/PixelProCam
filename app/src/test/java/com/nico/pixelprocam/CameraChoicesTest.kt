@@ -57,10 +57,9 @@ class CameraChoicesTest {
         assertEquals(Fps(30, 60), CameraChoices.videoRange(listOf(Fps(15, 30), Fps(30, 30), Fps(15, 60), Fps(30, 60)), 60))
         assertNull("mai 60-60 inventato", CameraChoices.videoRange(front30, 60))
         assertNull(CameraChoices.videoRange(emptyList(), 30))
-        assertEquals(Fps(15, 30), CameraChoices.nightVideoRange(full, 30))
-        assertEquals("senza variabili resta il fisso", Fps(30, 30), CameraChoices.nightVideoRange(listOf(Fps(30, 30)), 30))
-        val many = listOf(Fps(15, 30), Fps(30, 30), Fps(15, 60), Fps(30, 60), Fps(60, 60))
-        assertEquals("a 60 non si scende fino a 15", Fps(30, 60), CameraChoices.nightVideoRange(many, 60))
+        val pixel = listOf(Fps(15, 15), Fps(24, 24), Fps(15, 30), Fps(24, 30), Fps(30, 30), Fps(15, 60), Fps(60, 60))
+        assertEquals("al buio non si rallenta", Fps(30, 30), CameraChoices.videoRange(pixel, 30))
+        assertEquals(Fps(60, 60), CameraChoices.videoRange(pixel, 60))
     }
 
     @Test
@@ -76,7 +75,6 @@ class CameraChoicesTest {
                     assertTrue("$it non è in $ranges", it in ranges)
                     assertTrue("$it supera $want", it.high <= want)
                 }
-                CameraChoices.nightVideoRange(ranges, want)?.let { assertTrue(it in ranges) }
                 val fps = CameraChoices.videoFps(ranges, want, rnd.nextInt(60_000_000).toLong())
                 val held = CameraChoices.VIDEO_FPS.filter { CameraChoices.sensorHolds(ranges, it) }
                 // Si sale oltre il valore voluto solo se la fotocamera non ne ha uno più basso

@@ -143,8 +143,6 @@ class CameraFacts private constructor(private val info: CameraInfo) {
 
     fun videoRange(target: Int): Range<Int>? = CameraChoices.videoRange(fps, target)?.let { Range(it.low, it.high) }
 
-    fun nightVideoRange(cap: Int): Range<Int>? = CameraChoices.nightVideoRange(fps, cap)?.let { Range(it.low, it.high) }
-
     /** La foto normale più grande che questo sensore offre nel formato chiesto. */
     fun photoSize(wide: Boolean): Size? {
         val sizes = try {

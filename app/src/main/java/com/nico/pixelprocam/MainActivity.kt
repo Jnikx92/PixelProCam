@@ -365,7 +365,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var currentSensorSupportsRaw: Boolean = false
     private var activeBoundCameraId: String? = null
     private var nightVideoEvBoostSteps: Int = 3
-    private var nightVideoAdaptiveLightFps: Boolean = true
     private var isFrontCamera: Boolean = false
     private var activeExtensionMode: Int = ExtensionMode.NONE
     private var ultraHdrEnabled: Boolean = false
@@ -639,6 +638,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var burstFusionEnabled: Boolean = true
     private var activeBurst: BurstCapture? = null
     private val shotLog = ShotLog()
+    /** Solo nelle versioni di prova: come cambia la luce mentre si registra. */
+    private val filmLight: FilmLight? by lazy { if (isTrial) FilmLight() else null }
     @Volatile private var lastAfState: Int = CaptureResult.CONTROL_AF_STATE_INACTIVE
     @Volatile private var lastAeState: Int = CaptureResult.CONTROL_AE_STATE_INACTIVE
     /** La lente si sta spostando adesso per mettere a fuoco. */
@@ -973,6 +974,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         // Con calma, a fotocamera già partita: non serve a chi vuole scattare
         binding.root.postDelayed({ SeasonIcon.plan(applicationContext) }, 3_000L)
         mainHandler.postDelayed(warmGlass, 2_400L)
+        guardFusion()
         mainHandler.postDelayed(warmFusion, 6_000L)
 
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
@@ -1064,7 +1066,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         nightVideoEvBoostSteps = prefs.getInt("night_video_ev_steps", 3).let {
             if (it in listOf(0, 3, 6)) it else 3
         }
-        nightVideoAdaptiveLightFps = prefs.getBoolean("night_video_adaptive_fps", true)
 
         // Controlli rapidi (nell'ingranaggio)
         val savedFlash = parseSavedEnum(
@@ -1152,7 +1153,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             .putInt("night_video_fps", nightVideoFps)
             .putBoolean("hevc_video_enabled", hevcVideoEnabled)
             .putInt("night_video_ev_steps", nightVideoEvBoostSteps)
-            .putBoolean("night_video_adaptive_fps", nightVideoAdaptiveLightFps)
             .putString("flash_mode", (if (flashMode == FlashMode.TORCH) FlashMode.OFF else flashMode).name)
             .putInt("timer_seconds", timerSeconds)
             .putString("refused_4k", (listOf(Build.FINGERPRINT) + refused4k).joinToString("|"))
@@ -2804,19 +2804,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val targetFpsRange: Range<Int>? = when {
             simpleSession -> null
             isQuickVideoRebindSession -> videoFpsRange(30)
-            // Notturno: intervallo variabile (es. 15-30) per far entrare molta più luce
-            isNightVideoActive && nightVideoAdaptiveLightFps -> facts?.nightVideoRange(effectiveVideoFps)
+            // Anche in Notturno la velocità è fissa: lasciando libertà al telefono, al buio scende a 15 e il filmato va a scatti
             else -> videoFpsRange(
                 if (isVideoMode && !isNightVideoActive) lowLightBindTuning.recommendedFps else effectiveVideoFps
             )
         }
-        activeVideoLockedFpsRange = if ((isVideoMode || isQuickVideoRebindSession) &&
-            !(isNightVideoActive && nightVideoAdaptiveLightFps)
-        ) {
-            targetFpsRange
-        } else {
-            null
-        }
+        activeVideoLockedFpsRange = if (isVideoMode || isQuickVideoRebindSession) targetFpsRange else null
         lastPreviewFrameUptimeNs = 0L
         val photoPreviewFpsRange = if (!isVideoPipeline && !isUsingVendorExtension && !simpleSession) {
             photoPreviewRange(facts, targetPreviewSize)
@@ -5695,6 +5688,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             val wbGains = result.get(CaptureResult.COLOR_CORRECTION_GAINS)
             val frameDurNs = result.get(CaptureResult.SENSOR_FRAME_DURATION)
             val reportedAeRange = result.get(CaptureResult.CONTROL_AE_TARGET_FPS_RANGE)
+            if (activeRecording != null && iso != null && exp != null) {
+                filmLight?.note(
+                    SystemClock.elapsedRealtime(), iso, result.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST) ?: 100, exp,
+                    frameDurNs ?: 0L, wbGains?.red ?: 0f, wbGains?.blue ?: 0f, desiredZoomRatio
+                )
+            }
 
             if (activePhysId != null) {
                 val prevPhys = lastConfirmedPhysicalId
@@ -6167,6 +6166,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     /** Anche la fusione degli scatti si prepara con calma: la prima foto al buio non deve aspettare i suoi programmi grafici. */
     private val warmFusion = Runnable { if (!isDestroyed && burstFusionEnabled) runPhotoJob { FusionGl.warm() } }
+
+    /** Se l'ultima volta l'app è caduta unendo gli scatti con il processore grafico, questa installazione non ci riprova. */
+    private fun guardFusion() {
+        val install = try { packageManager.getPackageInfo(packageName, 0).lastUpdateTime } catch (_: Exception) { 0L }
+        FusionGl.guard(filesDir, install) { CloseNotes.lastWasCrash(this) }
+    }
 
     /** Poco dopo l'apertura i vetri si provano a vuoto, così il primo tocco non trova niente da preparare. */
     private val warmGlass = Runnable {
@@ -9507,6 +9512,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val onEvent = Consumer<VideoRecordEvent> { event ->
             when (event) {
                 is VideoRecordEvent.Start -> {
+                    filmLight?.start(
+                        "${SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())} ${currentVideoSubMode.label}" +
+                            if (isFrontCamera) " davanti" else "",
+                        SystemClock.elapsedRealtime()
+                    )
                     if (lensColorHarmonyMode == LensColorHarmonyMode.LOCK_VIDEO_WB ||
                         lowLightFluidityEngine.getCurrentTier() == LowLightFluidityEngine.LightTier.LOW_LIGHT
                     ) {
@@ -9525,7 +9535,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 is VideoRecordEvent.Status -> showRecordedTime(TimeUnit.NANOSECONDS.toSeconds(event.recordingStats.recordedDurationNanos))
                 is VideoRecordEvent.Finalize -> {
                     openRecordings = (openRecordings - 1).coerceAtLeast(0)
-                    if (activeRecording === recording) activeRecording = null
+                    if (activeRecording === recording) {
+                        activeRecording = null
+                        filmLight?.stop()
+                    }
                     val wasQuickRebind = isQuickVideo && isQuickVideoRebindSession
                     if (isQuickVideo) {
                         isQuickVideoRecording = false
@@ -10385,13 +10398,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun sessionStory(): String = buildString {
         fun part(name: String, lines: () -> List<String>) {
             val all = try { lines() } catch (_: Throwable) { emptyList() }
-            if (all.isNotEmpty()) append(name).append(":\n").append(all.joinToString("") { "    ${it.take(420)}\n" })
+            if (all.isNotEmpty()) append(name).append(":\n").append(all.joinToString("") { "    ${it.take(if (name == "Luce nei filmati") 1_400 else 420)}\n" })
         }
         part("Passi") { synchronized(steps) { steps.toList() } }
         part("Ultimi zoom") { zoomFollower?.diary?.lines().orEmpty() }
         part("Misure del mirino") { viewfinderLog?.lines().orEmpty() }
         part("Eventi") { shotLog.eventLines() }
         part("Scatti") { shotLog.lines() }
+        part("Luce nei filmati") { filmLight?.lines().orEmpty() }
     }
 
     /** La misura del video che si è chiesta e quella che la fotocamera ha dato. */
@@ -10444,6 +10458,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             "Sguardi larghi per il riquadro" to (follower?.glances?.toString() ?: "-"),
             "Misure del mirino" to (viewfinderLog?.lines()?.takeIf { it.isNotEmpty() }?.joinToString("") { "\n    $it" } ?: "-"),
             "Ultima esposizione" to String.format(Locale.US, "ISO %d, %.1f ms", lastAutoIso, lastAutoExposureNs / 1_000_000.0),
+            "Luce nei filmati" to (filmLight?.lines()?.takeIf { it.isNotEmpty() }?.joinToString("") { "\n    $it" } ?: "-"),
             "Buio stimato (0-1)" to String.format(Locale.US, "%.2f", lowLightFluidityEngine.getLowLightBlend()),
             "Indicatore notte del telefono" to when (nightIndicator) {
                 CameraMetadata.EXTENSION_NIGHT_MODE_INDICATOR_ON -> "sì"

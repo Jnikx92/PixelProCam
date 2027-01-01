@@ -70,6 +70,19 @@ object CloseNotes {
         }
     }
 
+    /** L'ultima volta l'app è caduta per un errore, suo o del telefono? Sulle versioni che non lo dicono si pensa di sì. */
+    fun lastWasCrash(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return true
+        return try {
+            val manager = context.getSystemService(ActivityManager::class.java)
+            val last = manager.getHistoricalProcessExitReasons(context.packageName, 0, 6).firstOrNull { it.processName == context.packageName }
+            last == null || last.reason == ApplicationExitInfo.REASON_CRASH_NATIVE || last.reason == ApplicationExitInfo.REASON_CRASH ||
+                last.reason == ApplicationExitInfo.REASON_ANR || last.reason == ApplicationExitInfo.REASON_SIGNALED
+        } catch (_: Exception) {
+            true
+        }
+    }
+
     private fun exits(context: Context): List<String> {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return listOf("registro non disponibile su questa versione di Android")
         val manager = context.getSystemService(ActivityManager::class.java)
