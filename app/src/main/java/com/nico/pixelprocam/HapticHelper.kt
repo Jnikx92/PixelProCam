@@ -20,42 +20,26 @@ class HapticHelper(context: Context) {
         context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
     }
 
-    fun tick(view: View? = null) {
-        if (!enabled) return
-        view?.performHapticFeedback(
-            HapticFeedbackConstants.CLOCK_TICK,
-            HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING
-        )
-        vibrateEffect(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK))
-    }
+    fun tick(view: View? = null) = feel(view, HapticFeedbackConstants.CLOCK_TICK, VibrationEffect.EFFECT_TICK)
 
-    fun click(view: View? = null) {
-        if (!enabled) return
-        view?.performHapticFeedback(
-            HapticFeedbackConstants.VIRTUAL_KEY,
-            HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING
-        )
-        vibrateEffect(VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK))
-    }
+    fun click(view: View? = null) = feel(view, HapticFeedbackConstants.VIRTUAL_KEY, VibrationEffect.EFFECT_CLICK)
 
-    fun shutter(view: View? = null) {
-        if (!enabled) return
-        view?.performHapticFeedback(
-            HapticFeedbackConstants.LONG_PRESS,
-            HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING
-        )
-        vibrateEffect(VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK))
-    }
+    fun shutter(view: View? = null) = feel(view, HapticFeedbackConstants.LONG_PRESS, VibrationEffect.EFFECT_HEAVY_CLICK)
 
-    fun confirm(view: View? = null) {
+    fun confirm(view: View? = null) = feel(
+        view,
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.VIRTUAL_KEY,
+        VibrationEffect.EFFECT_DOUBLE_CLICK
+    )
+
+    /**
+     * Una vibrazione sola: quella che il telefono ha accordato per quel gesto, o l'effetto semplice dove non c'è una vista a cui chiederla.
+     * Prima partivano tutte e due insieme, e la seconda troncava la prima: ogni tacca dello zoom si sentiva sporca.
+     */
+    private fun feel(view: View?, tuned: Int, plain: Int) {
         if (!enabled) return
-        val flag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            HapticFeedbackConstants.CONFIRM
-        } else {
-            HapticFeedbackConstants.VIRTUAL_KEY
-        }
-        view?.performHapticFeedback(flag, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING)
-        vibrateEffect(VibrationEffect.createPredefined(VibrationEffect.EFFECT_DOUBLE_CLICK))
+        if (view?.performHapticFeedback(tuned, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING) == true) return
+        vibrateEffect(VibrationEffect.createPredefined(plain))
     }
 
     private fun vibrateEffect(effect: VibrationEffect) {

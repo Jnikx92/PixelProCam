@@ -2563,7 +2563,9 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         // passaggio, si riparte da lei: la copertura vecchia è di due modalità fa, e tornerebbe di colpo su fondo nero
         if (!waitingForReveal || snap.visibility != View.VISIBLE || snap.drawable == null || snap.alpha < 0.05f) {
             // Nessuna immagine da mostrare (es. primissimo avvio): si lascia com'è
+            val began = SystemClock.elapsedRealtime()
             val live = captureFastPreviewSnapshot() ?: run { endPassage(); return }
+            coverMs = SystemClock.elapsedRealtime() - began
             snap.animate().cancel()
             snap.colorFilter = shownColorFilter()
             snap.setImageBitmap(live)
@@ -2650,6 +2652,8 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
     private val modeMatch = ModeMatch()
     private var coverSmall: java.util.concurrent.Future<ModeMatch.Small>? = null
     private var coverZoom = 1f
+    /** Quanto è costato copiare l'immagine sullo schermo: in quel tempo non si muove niente. */
+    private var coverMs = 0L
     private var coverAspect = 0.75f
     private var coverMode = ""
     private var seenMode = ""
@@ -2762,7 +2766,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
             !fit.seen -> "combacia per i conti"
             else -> String.format(Locale.US, "combacia x%.2f %+.1f%% %+.1f%%", fit.extra, fit.x * 100f, fit.y * 100f)
         }
-        viewfinderLog?.note("${viewfinderLog?.mode}: immagine nuova dopo ${SystemClock.elapsedRealtime() - transitionStartedMs} ms, aggancio $lastBindMs ms, $how")
+        viewfinderLog?.note("${viewfinderLog?.mode}: immagine nuova dopo ${SystemClock.elapsedRealtime() - transitionStartedMs} ms, aggancio $lastBindMs ms, copia $coverMs ms, $how")
     }
 
     private fun stepPassage(dt: Float): Boolean {
