@@ -356,7 +356,9 @@ object PortraitDepthMapEngine {
 
         // A 1x grandangolo proteggiamo con più naturalezza il piano d'appoggio (cuscino/divano/pavimento vicino al soggetto)
         val baseThresholdFrac = if (isWide1x) 0.42f else 0.50f
-        val touchesBottomOrTable = !isOpticalDefocusMode && hasValidBounds && (maxY >= (h * baseThresholdFrac))
+        // Una persona tagliata dal bordo in basso non poggia su niente che si veda: accanto al busto non c'è un pavimento da tenere nitido
+        val cutBelow = isPerson && hasValidBounds && maxY >= h * 0.965f
+        val touchesBottomOrTable = !isOpticalDefocusMode && hasValidBounds && !cutBelow && (maxY >= (h * baseThresholdFrac))
         val contactBandY = if (hasValidBounds) {
             val bandRatio = if (isWide1x) 0.34f else 0.24f
             (maxY - subjH * bandRatio).coerceIn(h * 0.30f, h * 0.94f)
@@ -369,7 +371,9 @@ object PortraitDepthMapEngine {
         for (i in 0 until n) {
             if (guidedSubject[i] >= 0.55f) distFromSubj[i] = 0f
         }
-        val stepOrtho = 1f / (min(w, h) * (if (isWide1x) 0.28f else 0.22f)).coerceAtLeast(10f)
+        // Dietro una persona lo sfondo è lontano anche subito accanto a lei: sfocandolo un po' per volta le restava attorno un alone nitido
+        val near = if (isPerson) 0.035f else if (isWide1x) 0.28f else 0.22f
+        val stepOrtho = 1f / (min(w, h) * near).coerceAtLeast(10f)
         val stepDiag = stepOrtho * 1.414f
         for (y in 1 until h - 1) {
             val row = y * w
@@ -458,9 +462,10 @@ object PortraitDepthMapEngine {
                 }
 
                 // B) Profondità lato sfondo: a 1x grandangolo cresce più gradualmente vicino al soggetto (niente taglio a parete!)
-                val baseNearBg = if (isWide1x) 0.26f else 0.38f
+                val baseNearBg = if (isPerson) 0.60f else if (isWide1x) 0.26f else 0.38f
                 var bgDepth = (baseNearBg + (1f - baseNearBg) * (d2d * d2d * (3f - 2f * d2d)))
-                bgDepth = (bgDepth * 0.58f + (0.26f + 0.74f * relDefocus) * 0.42f).coerceIn(0.16f, 1f)
+                bgDepth = if (isPerson) bgDepth * 0.78f + (0.45f + 0.55f * relDefocus) * 0.22f
+                else (bgDepth * 0.58f + (0.26f + 0.74f * relDefocus) * 0.42f).coerceIn(0.16f, 1f)
                 if (upperBgFactor > 0.01f) {
                     val upperFloor = if (isWide1x) 0.58f else 0.68f
                     val boostedUpper = max(bgDepth, upperFloor + (1f - upperFloor) * max(d2d, relDefocus))
