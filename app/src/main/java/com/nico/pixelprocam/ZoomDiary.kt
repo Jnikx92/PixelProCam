@@ -19,8 +19,12 @@ class ZoomDiary {
         var stillMs = 0.0
         var upscale = 1.0
         var draws = 0
+        var pace = ""
         val lenses = ArrayList<String>()
     }
+
+    /** Come si sta chiedendo allo schermo la velocità piena: vedi [ScreenPace]. */
+    @Volatile var pace = ""
 
     private val past = ArrayDeque<Trip>()
     private var trip: Trip? = null
@@ -41,6 +45,7 @@ class ZoomDiary {
                 if (t == null) {
                     val delay = (nowNs - askedNs) / 1e6
                     t = Trip(prevLog, nowNs, if (delay in 0.0..1500.0) delay else -1.0)
+                    t.pace = pace
                     trip = t
                 } else {
                     t.stillMs = max(t.stillMs, (nowNs - t.endedNs) / 1e6)
@@ -84,9 +89,9 @@ class ZoomDiary {
 
     private fun trips(): List<String> = (past + listOfNotNull(trip)).map { t ->
         String.format(
-            Locale.US, "%.1fx → %.1fx: parte dopo %s, dura %.0f ms (%.0f disegni/s), passo %.2f, fermata %.0f ms, sgranato %.1fx%s",
+            Locale.US, "%.1fx → %.1fx: parte dopo %s, dura %.0f ms (%.0f disegni/s%s), passo %.2f, fermata %.0f ms, sgranato %.1fx%s",
             exp(t.from), exp(t.to), if (t.delayMs < 0) "?" else "%.0f ms".format(Locale.US, t.delayMs),
-            (t.endedNs - t.startedNs) / 1e6, t.draws * 1e9 / max(1L, t.endedNs - t.startedNs), t.step, t.stillMs, t.upscale,
+            (t.endedNs - t.startedNs) / 1e6, max(0, t.draws - 1) * 1e9 / max(1L, t.endedNs - t.startedNs), if (t.pace.isEmpty()) "" else ", ${t.pace}", t.step, t.stillMs, t.upscale,
             if (t.lenses.isEmpty()) "" else ", lenti: " + t.lenses.joinToString("; ")
         )
     }
@@ -96,6 +101,6 @@ class ZoomDiary {
         // I ritocchi minuscoli non interessano
         if (abs(t.to - t.from) < 0.05) return
         past.addLast(t)
-        while (past.size > 12) past.removeFirst()
+        while (past.size > 18) past.removeFirst()
     }
 }
