@@ -59,6 +59,8 @@ class CameraChoicesTest {
         assertNull(CameraChoices.videoRange(emptyList(), 30))
         assertEquals(Fps(15, 30), CameraChoices.nightVideoRange(full, 30))
         assertEquals("senza variabili resta il fisso", Fps(30, 30), CameraChoices.nightVideoRange(listOf(Fps(30, 30)), 30))
+        val many = listOf(Fps(15, 30), Fps(30, 30), Fps(15, 60), Fps(30, 60), Fps(60, 60))
+        assertEquals("a 60 non si scende fino a 15", Fps(30, 60), CameraChoices.nightVideoRange(many, 60))
     }
 
     @Test

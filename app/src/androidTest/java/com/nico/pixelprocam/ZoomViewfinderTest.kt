@@ -214,7 +214,13 @@ class ZoomViewfinderTest {
                     image.close()
                 }
             }, Handler(thread.looper))
-            closing.add { r.close() }
+            // Prima si ferma chi sta leggendo: un'immagine chiusa sotto i suoi occhi farebbe cadere la prova dopo
+            closing.add {
+                r.setOnImageAvailableListener(null, null)
+                thread.quitSafely()
+                thread.join(3_000L)
+                r.close()
+            }
         }
 
         private val line = ByteArray(W * 4)
@@ -540,6 +546,8 @@ class ZoomViewfinderTest {
         val wide = zoom / HoldStill.room(zoom.toFloat())
         val (view, camera) = open(null, listOf(screen to false), wide)
         view.keepsWide = true
+        // Come nell'app: fin dove arriva la fotocamera lo dice chi la comanda, il resto lo ingrandisce il mirino
+        view.model.topLog = ln(30.0)
         view.setDesiredZoom(zoom.toFloat(), System.nanoTime())
         camera.ask(wide, last = true)
         SystemClock.sleep(1_500L)

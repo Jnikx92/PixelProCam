@@ -97,6 +97,7 @@ import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.MirrorMode
 import androidx.camera.core.Preview
 import androidx.camera.core.UseCaseGroup
+import androidx.camera.core.ZoomState
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionFilter
 import androidx.camera.core.resolutionselector.ResolutionSelector
@@ -122,10 +123,12 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LiveData
 import com.nico.pixelprocam.databinding.ActivityMainBinding
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
@@ -157,6 +160,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         /** Due cambi di fila entro questo tempo: il secondo aspetta un attimo, nel caso ne arrivi un terzo. */
         const val REOPEN_AGAIN_MS = 600L
         const val REOPEN_WAIT_MS = 140L
+        /** Fuori dall'app per più di così, tornarci è riaprirla. */
+        const val REOPENED_MS = 180_000L
+        /** Quanto si aspetta un video appena fermato, prima di riaprire la fotocamera in un'altra modalità. */
+        const val CLOSING_MS = 1_500L
         /** Fotocamera frontale: quanto resta larga dopo l'ultimo zoom, e quanto in fretta l'immagine va dietro al dito (1/s). */
         const val FRONT_WIDE_MS = 900L
         /** Davanti: fin quanto si può ingrandire il campo largo senza che si veda sgranato. */
@@ -333,6 +340,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var currentVideoSubMode: VideoSubMode = VideoSubMode.STANDARD
     private var gridMode: GridMode = GridMode.OFF
     private var flashMode: FlashMode = FlashMode.OFF
+    /** Quello scelto per le foto, mentre si è nei video. */
+    private var flashOfPhoto: FlashMode = FlashMode.OFF
     private var volumeKeyAction: VolumeKeyAction = VolumeKeyAction.SHUTTER
     private var isStylesPanelVisible: Boolean = false
     private var styleShadowsOffset: Int = 0
@@ -343,6 +352,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private var videoResolution: VideoResolution = VideoResolution.UHD_4K
     private var videoFps: Int = 60
+    /** Il Video Notturno ha la sua velocità: parte da 30, perché a 60 ogni posa prende metà della luce. */
+    private var nightVideoFps: Int = 30
+    private val wantedVideoFps: Int get() = if (isVideoMode && currentVideoSubMode == VideoSubMode.NIGHT) nightVideoFps else videoFps
     private var hevcVideoEnabled: Boolean = false
     private val supportsHevc10Bit: Boolean get() = activeFacts?.video?.hdr?.isNotEmpty() == true
     private var portraitPhotoAspectRatio: PhotoAspectRatio = PhotoAspectRatio.RATIO_4_3
@@ -381,8 +393,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     // Gestione completa dei 3 sensori posteriori del Pixel (Ultra-wide 0.5x, Principale 1x, Tele 5x)
     private var selectedRearSensor: RearSensorSlot = RearSensorSlot.AUTO
-    private val discoveredRearSensors = mutableMapOf<RearSensorSlot, RearSensorInfo>()
-    private val physicalIdToSlot = mutableMapOf<String, RearSensorSlot>()
+    // Le legge anche la fotocamera, a ogni fotogramma, dal suo thread
+    private val discoveredRearSensors: MutableMap<RearSensorSlot, RearSensorInfo> = ConcurrentHashMap()
+    private val physicalIdToSlot: MutableMap<String, RearSensorSlot> = ConcurrentHashMap()
     private var discoveredFrontSensor: FrontSensorInfo? = null
     private var activePixelLensProfile: Pixel11LensProfile = Pixel11LensCatalog.resolve(
         uwHasAutofocus = null,
@@ -604,6 +617,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var needsRebindOnResume: Boolean = false
     /** L'app è stata nascosta: la fotocamera si è spenta. */
     private var cameraWasStopped: Boolean = false
+    private var leftAtMs = 0L
     /**
      * Sessione semplice: solo mirino e foto o video, senza effetti GPU, fps forzati, stabilizzazione e Ultra HDR.
      * Si usa da sola quando quella completa non dà immagini. Vale per un aggancio soltanto: al successivo si riprova la
@@ -1013,6 +1027,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         } else {
             videoResolution.supportedFps.last()
         }
+        nightVideoFps = prefs.getInt("night_video_fps", 30).takeIf { it in VideoResolution.UHD_4K.supportedFps } ?: 30
         hevcVideoEnabled = prefs.getBoolean("hevc_video_enabled", false)
         nightVideoEvBoostSteps = prefs.getInt("night_video_ev_steps", 3).let {
             if (it in listOf(0, 3, 6)) it else 3
@@ -1026,7 +1041,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             FlashMode.OFF
         )
         // Evita di accendere la torcia involontariamente all'avvio dell'app
-        flashMode = if (savedFlash == FlashMode.TORCH) FlashMode.OFF else savedFlash
+        flashOfPhoto = if (savedFlash == FlashMode.TORCH) FlashMode.OFF else savedFlash
+        flashMode = flashOfPhoto
         timerSeconds = prefs.getInt("timer_seconds", 0).let {
             if (it in TIMERS) it else 0
         }
@@ -1098,10 +1114,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             .putString("portrait_blur_level", portraitBlurLevel.name)
             .putString("video_resolution", videoResolution.name)
             .putInt("video_fps", videoFps)
+            .putInt("night_video_fps", nightVideoFps)
             .putBoolean("hevc_video_enabled", hevcVideoEnabled)
             .putInt("night_video_ev_steps", nightVideoEvBoostSteps)
             .putBoolean("night_video_adaptive_fps", nightVideoAdaptiveLightFps)
-            .putString("flash_mode", if (flashMode == FlashMode.TORCH) FlashMode.OFF.name else flashMode.name)
+            .putString("flash_mode", (if (isVideoMode) flashOfPhoto else flashMode).let { if (it == FlashMode.TORCH) FlashMode.OFF else it }.name)
             .putInt("timer_seconds", timerSeconds)
             .putString("grid_mode", gridMode.name)
             .remove("photo_style")
@@ -1148,6 +1165,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 isVideoMode = false
             }
         }
+        if (isVideoMode) flashMode = FlashMode.OFF
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
@@ -1245,11 +1263,17 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     override fun onStart() {
         super.onStart()
         registerMediaStoreObserver()
+        // A ogni apertura la Macro riparte da Auto; un salto in galleria e ritorno non è un'apertura
+        if (leftAtMs > 0L && SystemClock.elapsedRealtime() - leftAtMs > REOPENED_MS) {
+            macroChoice = MacroChoice.AUTO
+            macroWatch.reset()
+        }
     }
 
     override fun onStop() {
         unregisterMediaStoreObserver()
         cameraWasStopped = true
+        leftAtMs = SystemClock.elapsedRealtime()
         super.onStop()
         // A schermo spento sopra il blocco non deve restare niente
         if (onLockScreen) finish()
@@ -1370,6 +1394,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         exitDualStreamZoomImmediate(rebindCameraX = false)
         isTransientAwbLockActive = false
         if (activeRecording != null) {
+            stopAsked = true
             activeRecording?.stop()
             activeRecording = null
         }
@@ -2215,7 +2240,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     /** Fps che un video avrebbe davvero con la fotocamera e la risoluzione attuali: quelli da scrivere sullo schermo. */
     private fun realVideoFps(): Int {
-        val wanted = if (videoFps > 30 && !currentCameraSupports60Fps()) 30 else videoFps
+        val wanted = if (wantedVideoFps > 30 && !currentCameraSupports60Fps()) 30 else wantedVideoFps
         val (w, h) = videoTargetSize()
         return activeFacts?.videoFps(wanted, w, h) ?: wanted
     }
@@ -2488,7 +2513,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
      */
     private fun scheduleCameraRebind(delayMs: Long = 0L) {
         pendingRebindRunnable?.let { mainHandler.removeCallbacks(it) }
-        val runnable = Runnable { rebindNow() }
+        val asked = SystemClock.elapsedRealtime()
+        val runnable = object : Runnable {
+            override fun run() {
+                // Il video appena fermato si sta ancora chiudendo: riaprendo adesso perderebbe gli ultimi istanti
+                if (openRecordings > 0 && SystemClock.elapsedRealtime() - asked < CLOSING_MS) mainHandler.postDelayed(this, 25L) else rebindNow()
+            }
+        }
         pendingRebindRunnable = runnable
         val again = SystemClock.elapsedRealtime() - boundAtMs < REOPEN_AGAIN_MS
         val wait = if (delayMs == 0L && again) REOPEN_WAIT_MS else delayMs
@@ -2703,7 +2734,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val isNightVideoActive = isVideoMode && currentVideoSubMode == VideoSubMode.NIGHT
         val videoLimits = if (isVideoPipeline) facts?.readVideo() else null
         val effectiveVideoFps = if (!isVideoPipeline) videoFps else {
-            val allowed = if ((isNightVideoActive || !currentCameraSupports60Fps()) && videoFps > 30) 30 else videoFps
+            val allowed = if (!currentCameraSupports60Fps() && wantedVideoFps > 30) 30 else wantedVideoFps
             videoTargetSize().let { (w, h) -> facts?.videoFps(allowed, w, h) ?: allowed }
         }
         lowLightFluidityEngine.resetVideoDropGuard()
@@ -2716,7 +2747,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             simpleSession -> null
             isQuickVideoRebindSession -> videoFpsRange(30)
             // Notturno: intervallo variabile (es. 15-30) per far entrare molta più luce
-            isNightVideoActive && nightVideoAdaptiveLightFps -> facts?.nightVideoRange(effectiveVideoFps.coerceAtMost(30))
+            isNightVideoActive && nightVideoAdaptiveLightFps -> facts?.nightVideoRange(effectiveVideoFps)
             else -> videoFpsRange(
                 if (isVideoMode && !isNightVideoActive) lowLightBindTuning.recommendedFps else effectiveVideoFps
             )
@@ -3955,11 +3986,16 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
+    private var zoomStates: LiveData<ZoomState>? = null
+
     private fun observeZoomState(boundCamera: Camera) {
         boundCamera.cameraInfo.zoomState.value?.let { initialState ->
             minZoomRatio = initialState.minZoomRatio
             maxHardwareZoomRatio = initialState.maxZoomRatio
         }
+        // La stessa fotocamera si riapre tante volte: l'ascolto di prima va tolto, se no ne resta uno per ogni cambio di modalità
+        zoomStates?.removeObservers(this)
+        zoomStates = boundCamera.cameraInfo.zoomState
         boundCamera.cameraInfo.zoomState.observe(this) { state ->
             if (boundCamera != camera) return@observe
             val rangeChanged = abs(minZoomRatio - state.minZoomRatio) > 0.005f ||
@@ -4877,7 +4913,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun buildDualStreamControlState(): DualStreamZoomController.ControlState {
         val lowLightTuning = lowLightFluidityEngine.resolveTuning(
             slot = getCurrentActiveLensColorSlot(),
-            requestedFps = if (isVideoMode) videoFps else 60,
+            requestedFps = if (isVideoMode) wantedVideoFps else 60,
             isPixelProProfile = isPixelProLowLightDevice()
         )
         val effEv = if (manualIso == null && manualShutterNs == null && evCompensation == 0) {
@@ -5534,13 +5570,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val isVideoLikeSession = isVideoMode || isQuickVideoRebindSession
         val lowLightTuning = lowLightFluidityEngine.resolveTuning(
             slot = getCurrentActiveLensColorSlot(),
-            requestedFps = if (isVideoMode) videoFps else 60,
+            requestedFps = if (isVideoMode) wantedVideoFps else 60,
             isPixelProProfile = isPixelProLowLightDevice()
         )
         if (!isManualExposure && boundCamera.cameraInfo.exposureState.isExposureCompensationSupported) {
             val modeEvBoost = when {
-                isNightVideoMode -> nightVideoEvBoostSteps
-                !isVideoMode && currentPhotoMode == PhotoMode.NIGHT && activeExtensionMode == ExtensionMode.NONE -> 4
+                // Di notte un po' di luce in più, e sopra quella scelta a mano
+                isNightVideoMode -> nightVideoEvBoostSteps + evCompensation
+                !isVideoMode && currentPhotoMode == PhotoMode.NIGHT && activeExtensionMode == ExtensionMode.NONE -> 4 + evCompensation
                 // Micro-protezione ombre -1 EV SOLO in Video / Video Rapido (mai sulle Foto, per non chiudere le ombre!)
                 evCompensation == 0 && (isVideoMode || isQuickVideoRebindSession) ->
                     lowLightTuning.evProtectionBias
@@ -6648,6 +6685,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         closePanels()
         isVideoMode = false
         syncNightQuickMode()
+        if (flashMode != FlashMode.TORCH) flashMode = flashOfPhoto
         startCameraTransition()
         // Davanti Foto e Video hanno numeri diversi: si riparte da 1x, come aprendo la frontale
         desiredZoomRatio = if (isFrontCamera) FrontZoom.START else openingZoom(currentPhotoMode, desiredZoomRatio)
@@ -6667,6 +6705,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         closePanels()
         isVideoMode = true
         syncNightQuickMode()
+        // Nei video il flash è la torcia: quello scelto per le foto si mette da parte e si ritrova tornando
+        flashOfPhoto = if (flashMode == FlashMode.TORCH) FlashMode.OFF else flashMode
         if (flashMode != FlashMode.TORCH) flashMode = FlashMode.OFF
         startCameraTransition()
         if (isFrontCamera) desiredZoomRatio = FrontZoom.START
@@ -6713,7 +6753,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         if (isFrontCamera) {
             desiredZoomRatio = FrontZoom.START
             zoomOfMode = 0f
-            if (videoFps !in listOf(30, 60)) videoFps = 30
         } else {
             desiredZoomRatio = if (isVideoMode) 1.0f else openingZoom(currentPhotoMode, 1.0f)
         }
@@ -7184,7 +7223,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 tapped(); setVideoResolution(if (it == 1) VideoResolution.UHD_4K else VideoResolution.FHD_1080P)
             })
             val rates = getEffectiveSupportedFpsForCurrentCamera()
-            if (rates.size > 1) rows.add(SettingRow("f/s", rates.map { it.toString() }, max(0, rates.indexOfLast { it <= videoFps })) { tapped(); setVideoFps(rates[it]) })
+            if (rates.size > 1) rows.add(SettingRow("f/s", rates.map { it.toString() }, max(0, rates.indexOfLast { it <= wantedVideoFps })) { tapped(); setVideoFps(rates[it]) })
             macro()
             if (supportsHevc10Bit) rows.add(SettingRow("HDR", listOf("Off", "On"), if (hevcVideoEnabled) 1 else 0) { tapped(); setHevcVideoEnabled(it == 1) })
             if (currentVideoSubMode == VideoSubMode.NIGHT) {
@@ -7670,6 +7709,23 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         mainHandler.postDelayed(teleAutoRefocusRunnable, delayMs)
     }
 
+    /**
+     * Il punto che la fotocamera deve guardare per mettere a fuoco ciò che nel mirino sta in ([x], [y]), in pixel della vista.
+     * Oltre il suo zoom massimo, e con la mano accesa, sullo schermo c'è solo una parte di ciò che lei inquadra.
+     */
+    private fun meteringPointAt(x: Float, y: Float): androidx.camera.core.MeteringPoint {
+        val view = binding.previewView
+        val w = view.width.coerceAtLeast(1).toFloat()
+        val h = view.height.coerceAtLeast(1).toFloat()
+        val magnified = currentDigitalExtraScale.coerceAtLeast(1f)
+        val aim = zoomFollower?.takeIf { it.holding }?.centreAt(0L)?.let {
+            StillCrop.turned(it[0], it[1], camera?.cameraInfo?.getSensorRotationDegrees(view.display?.rotation ?: Surface.ROTATION_0) ?: 90)
+        }
+        return view.meteringPointFactory.createPoint(
+            w * (aim?.get(0) ?: 0.5f) + (x - w / 2f) / magnified, h * (aim?.get(1) ?: 0.5f) + (y - h / 2f) / magnified
+        )
+    }
+
     private fun triggerCenterAutoFocus(afOnly: Boolean = false) {
         if (!continuousAutoFocusEnabled || manualFocusDist != null || isAfAeLocked) return
         if (isDualStreamZoomActive) {
@@ -7682,7 +7738,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         if (w <= 0 || h <= 0) return
 
         try {
-            val centerPoint = binding.previewView.meteringPointFactory.createPoint(w / 2f, h / 2f)
+            val centerPoint = meteringPointAt(w / 2f, h / 2f)
             val flags = if (afOnly || manualIso != null || manualShutterNs != null) {
                 FocusMeteringAction.FLAG_AF
             } else {
@@ -7732,15 +7788,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             return
         }
         val safeCamera = boundCamera ?: return
-        // Oltre lo zoom massimo della fotocamera lo schermo mostra solo il centro di ciò che lei inquadra
-        val magnified = currentDigitalExtraScale.coerceAtLeast(1f)
-        // Con la mano accesa quel centro si sposta
-        val aim = zoomFollower?.takeIf { it.holding }?.centreAt(0L)?.let {
-            StillCrop.turned(it[0], it[1], safeCamera.cameraInfo.getSensorRotationDegrees(binding.previewView.display?.rotation ?: Surface.ROTATION_0))
-        }
-        val meteringPoint = binding.previewView.meteringPointFactory.createPoint(
-            vfW * (aim?.get(0) ?: 0.5f) + (x - vfW / 2f) / magnified, vfH * (aim?.get(1) ?: 0.5f) + (y - vfH / 2f) / magnified
-        )
+        val meteringPoint = meteringPointAt(x, y)
         val flags = if (manualIso != null || manualShutterNs != null) {
             FocusMeteringAction.FLAG_AF
         } else {
@@ -7903,8 +7951,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             isCapturing = true
             lightScreen()
             mainHandler.postDelayed({
+                // Se intanto si è usciti dall'app lo schermo è già tornato normale: lo scatto si perde, ma l'otturatore no
+                isCapturing = false
                 if (screenLit) {
-                    isCapturing = false
                     if (!isVideoMode && imageCapture != null && hasWindowFocus()) capturePhoto() else dimScreen()
                 }
             }, 480L)
@@ -8088,7 +8137,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         directCaptureRunning = true
         runPhotoJob {
-            val outcome = rawCaptureHelper.captureUltraHighResJpegSync(config)
+            // Qualunque cosa succeda, anche a memoria finita, il mirino deve tornare
+            val outcome = try {
+                rawCaptureHelper.captureUltraHighResJpegSync(config)
+            } catch (t: Throwable) {
+                RawCaptureHelper.CaptureOutcome(false, errorMessage = t.javaClass.simpleName)
+            }
             if (outcome.success && outcome.jpegUri != null && (activeStyleMatrix != null || doShadowBoost || look != Look.ORIGINAL || crop > 1.03f)) {
                 applyPostCaptureProcessing(
                     uri = outcome.jpegUri,
@@ -8191,7 +8245,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         directCaptureRunning = true
         runPhotoJob {
-            val outcome = rawCaptureHelper.captureRawAndJpegSync(config)
+            val outcome = try {
+                rawCaptureHelper.captureRawAndJpegSync(config)
+            } catch (t: Throwable) {
+                RawCaptureHelper.CaptureOutcome(false, errorMessage = t.javaClass.simpleName)
+            }
             if (outcome.success && outcome.jpegUri != null && (activeStyleMatrix != null || look != Look.ORIGINAL)) {
                 applyPostCaptureProcessing(outcome.jpegUri, 1.0f, activeStyleMatrix, look)
             }
@@ -8491,7 +8549,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             try {
                 val fxPx = (portraitFocusX * binding.previewView.width).coerceIn(1f, binding.previewView.width - 1f)
                 val fyPx = (portraitFocusY * binding.previewView.height).coerceIn(1f, binding.previewView.height - 1f)
-                val pt = binding.previewView.meteringPointFactory.createPoint(fxPx, fyPx)
+                val pt = meteringPointAt(fxPx, fyPx)
                 val afAction = FocusMeteringAction.Builder(pt, FocusMeteringAction.FLAG_AF)
                     .setAutoCancelDuration(1500L, TimeUnit.MILLISECONDS)
                     .build()
@@ -9142,6 +9200,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     /** Registrazioni avviate e non ancora chiuse: CameraX ne accetta una alla volta e altrimenti genera un errore. */
     private var openRecordings = 0
+    /** L'ultimo video l'ha fermato chi riprende: se si chiude un po' di traverso non c'è niente da segnalare. */
+    private var stopAsked = false
 
     private fun toggleVideoRecording() {
         if (isDualStreamVideoRecording) {
@@ -9150,6 +9210,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
         val currentRec = activeRecording
         if (currentRec != null) {
+            stopAsked = true
             currentRec.stop()
             activeRecording = null
             return
@@ -9375,6 +9436,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
         val currentRec = activeRecording
         if (currentRec != null) {
+            stopAsked = true
             currentRec.stop()
             activeRecording = null
         } else {
@@ -9382,8 +9444,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
+    private var shownSeconds = -1L
+
+    /** CameraX avvisa a ogni pezzo scritto, cento volte al secondo: riscrivere il tempo rifà i conti di tutta la schermata, e si fa solo se cambia. */
     private fun showRecordedTime(seconds: Long) {
         val view = binding.tvRecTimer
+        if (seconds == shownSeconds && view.visibility == View.VISIBLE) return
+        shownSeconds = seconds
         view.text = if (seconds >= 3600L) String.format(Locale.US, "%d:%02d:%02d", seconds / 3600L, seconds / 60L % 60L, seconds % 60L)
         else String.format(Locale.US, "%d:%02d", seconds / 60L, seconds % 60L)
         view.visibility = View.VISIBLE
@@ -9492,7 +9559,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                             loadVideoThumbnail(savedUri)
                             setQuickShareDockVisible(true, autoHide = true)
                             showStatus(if (isQuickVideo) "Video rapido salvato" else "Video salvato")
-                            if (event.hasError()) notice("Registrazione interrotta, il video è salvo fin qui")
+                            if (event.hasError() && !stopAsked) notice("Registrazione interrotta, il video è salvo fin qui")
                         }
                     } else if (isQuickVideo && event.error == VideoRecordEvent.Finalize.ERROR_NO_VALID_DATA) {
                         notice("Tieni premuto più a lungo per il video")
@@ -9520,6 +9587,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             }
             recording = pending.start(ContextCompat.getMainExecutor(this), onEvent)
             activeRecording = recording
+            stopAsked = false
             openRecordings++
             refreshScreen()
         } catch (e: Exception) {
@@ -9622,7 +9690,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             val retriever = MediaMetadataRetriever()
             try {
                 retriever.setDataSource(this, uri)
-                val frame = retriever.getFrameAtTime(0)
+                // Piccola: un fotogramma 4K intero sono 33 MB, per un tondino di un centimetro
+                val frame = retriever.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 384, 384)
                 runOnUiThread {
                     if (frame != null) {
                         binding.ivLastPhoto.setImageBitmap(frame)
@@ -9801,7 +9870,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val slot = getCurrentActiveLensColorSlot()
         val tuning = lowLightFluidityEngine.resolveTuning(
             slot = slot,
-            requestedFps = if (isVideoMode) videoFps else 60,
+            requestedFps = if (isVideoMode) wantedVideoFps else 60,
             isPixelProProfile = isPixelProLowLightDevice()
         )
         val matrix = if (shouldApplyColorPipeline()) buildEffectiveColorMatrix() else null
@@ -9873,8 +9942,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun getTargetVideoBitrateBps(tenBit: Boolean = false): Int {
         val base = when (videoResolution) {
             VideoResolution.UHD_8K -> 100_000_000
-            VideoResolution.UHD_4K -> if (videoFps >= 60) 80_000_000 else 55_000_000
-            VideoResolution.FHD_1080P -> if (videoFps >= 60) 28_000_000 else 20_000_000
+            VideoResolution.UHD_4K -> if (realVideoFps() >= 60) 80_000_000 else 55_000_000
+            VideoResolution.FHD_1080P -> if (realVideoFps() >= 60) 28_000_000 else 20_000_000
         }
         return if (tenBit) (base * 0.85f).toInt() else base
     }
@@ -9955,7 +10024,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 }
             )
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && supportsPreviewStabilization) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && supportsPreviewStabilization && !simpleSession) {
             // Oltre 15x l'immagine la tiene ferma la mano; quella della fotocamera serve solo dove il mirino fluido non c'è
             val steadyZoom = isZoomStabilizationActive && zoomFollower == null
             if (isVideoMode || isQuickVideoRebindSession || (!isFrontCamera && steadyZoom)) {
@@ -9986,7 +10055,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val isManualExposureNow = manualExposureNow() != null
         val lowLightTuning = lowLightFluidityEngine.resolveTuning(
             slot = getCurrentActiveLensColorSlot(),
-            requestedFps = if (isVideoMode) videoFps else 60,
+            requestedFps = if (isVideoMode) wantedVideoFps else 60,
             isPixelProProfile = isPixelProLowLightDevice()
         )
         val photoFps = activePhotoPreviewFpsRange
@@ -10125,27 +10194,21 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             notice("Questa fotocamera non registra in 4K")
             return
         }
-        val resChanged = videoResolution != targetRes
+        if (videoResolution == targetRes) return
+        // La velocità scelta resta: dove la fotocamera non ci arriva ci pensa [realVideoFps]
         videoResolution = targetRes
-        val allowedFps = getEffectiveSupportedFpsForCurrentCamera()
-        var fpsAdjusted = false
-        if (videoFps !in allowedFps) {
-            videoFps = if (videoFps == 24 && 30 in allowedFps) 30 else if (60 in allowedFps) 60 else allowedFps.last()
-            fpsAdjusted = true
-        }
-        if (!resChanged && !fpsAdjusted) return
         savePreferences()
         refreshScreen()
         if (isVideoMode) bindCameraUseCases(animateTransition = true)
     }
 
     private fun setVideoFps(targetFps: Int) {
-        if (activeRecording != null || videoFps == targetFps) return
+        if (activeRecording != null || wantedVideoFps == targetFps) return
         if (targetFps !in getEffectiveSupportedFpsForCurrentCamera()) {
             notice("Questa fotocamera non arriva a $targetFps immagini al secondo")
             return
         }
-        videoFps = targetFps
+        if (currentVideoSubMode == VideoSubMode.NIGHT) nightVideoFps = targetFps else videoFps = targetFps
         savePreferences()
         refreshScreen()
         if (isVideoMode) bindCameraUseCases(animateTransition = true)

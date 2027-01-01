@@ -57,9 +57,9 @@ object CameraChoices {
             ?: ranges.filter { it.high == fps }.maxByOrNull { it.low }
             ?: ranges.filter { it.high in (fps - fps / 30)..fps }.maxByOrNull { it.low }
 
-    /** Per il video notturno: tetto a [cap] ma libertà di rallentare, così entra più luce. */
+    /** Per il video notturno: tetto a [cap] ma libertà di rallentare, così entra più luce. Chi chiede 60 non scende sotto 24. */
     fun nightVideoRange(ranges: Collection<Fps>, cap: Int): Fps? =
-        ranges.filter { it.high == cap && it.low < cap }.minByOrNull { it.low } ?: videoRange(ranges, cap)
+        ranges.filter { it.high == cap && it.low < cap && (cap <= 30 || it.low >= 24) }.minByOrNull { it.low } ?: videoRange(ranges, cap)
 
     // ---------------------------------------------------------------------------------------------- foto
 

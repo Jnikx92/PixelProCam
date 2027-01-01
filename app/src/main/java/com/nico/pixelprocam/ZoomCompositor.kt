@@ -41,6 +41,8 @@ class ZoomCompositor(
         private const val THUMB_W = 144
         // Un confronto che tarda non deve fermare il mirino: più di così non si aspetta
         private const val COMPARE_TIMEOUT_NS = 45_000_000L
+        // Quelli per la miniatura non fermano nessuno: su un telefono lento possono metterci di più
+        private const val ASIDE_TIMEOUT_NS = 160_000_000L
         // Telefono in movimento, in schermi al secondo: da qui in su la mano copre ogni cambio di lente, e raccordarlo farebbe
         // solo restare indietro l'immagine. Per tornare alla calma bisogna rallentare di più, e per un po'
         private const val RUSH_ON = 1.0
@@ -977,9 +979,9 @@ class ZoomCompositor(
         comparison?.let {
             val late = nowNs - it.askedNs > COMPARE_TIMEOUT_NS
             if (it.aside) {
-                if (late) comparison = null
+                if (nowNs - it.askedNs > ASIDE_TIMEOUT_NS) comparison = null
                 // Con la mano accesa il confronto con l'immagine ampia va portato a termine: il fotogramma nuovo aspetta un attimo
-                else if (holding && !rush && it.old == null) return
+                else if (holding && !rush && it.old == null && !late) return
             } else if (late) conclude(it, null) else return
         }
         while (true) {

@@ -661,6 +661,8 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
                     }
                     log?.shown(input.ts, System.nanoTime(), exp(compositor.shownLog), compositor.pace, compositor.inRush, wide = false)
                     if (canFollow && compositor.hasPicture) drawMiniature()
+                    // A zoom fermo resta da seguire ciò che si muove attorno alla miniatura, se c'è
+                    compare()
                 }
                 makeDummyCurrent()
             } catch (e: Throwable) {
