@@ -52,6 +52,8 @@ class ZoomSyncModel {
         private const val SPARE_HELD = 0.22
         private const val NEW_LENS_MARGIN = 0.33
         private const val STEP_AHEAD = 0.45
+        /** Tra quanto il dito deve passare su un'altra lente perché la si accenda. */
+        private const val LENS_SOON_S = 0.060
         private const val LATCHED_RING = 15
         private const val RECORD_MARGIN_NS = 10_000_000L
 
@@ -719,11 +721,11 @@ class ZoomSyncModel {
         val most = if (rush > 0.0) max(AHEAD_CALM, min(AHEAD_CALM + (AHEAD_RUSH - AHEAD_CALM) * rush, landsAfter(-finger))) else AHEAD_CALM
         val ahead = if (stepwise) (velocity * leadS * 2.2).coerceIn(-1.1, -STEP_AHEAD) else max(velocity * leadS, -most) - spare
         var ask = here + ahead
-        if (!stepwise && rush > 0.0 && cmdCount > 0) {
-            // La corsa da sola non basta per cambiare lente: se il dito si ferma prima, l'altra ingrandita sarebbe sgranata. E
-            // mai due lenti più in là di dove si è
+        if (!stepwise && cmdCount > 0) {
+            // Una lente più larga si chiede solo quando il dito ci sta arrivando davvero. Di solito ci si ferma proprio sul numero dove
+            // ne comincia una (1x, 5x): chiedendola prima si accendeva e si spegneva per niente, e intanto l'altra tardava
             val lens = lensStarts.indexOfLast { it <= min(here, topLog) + 0.003 }
-            if (lens >= 0 && here + max(velocity * leadS, -AHEAD_CALM) - spare >= lensStarts[lens]) ask = max(ask, lensStarts[lens] + 0.004)
+            if (lens >= 0 && here + velocity * LENS_SOON_S >= lensStarts[lens]) ask = max(ask, lensStarts[lens] + 0.004)
             if (lens > 0) ask = max(ask, lensStarts[lens - 1] + 0.004)
             // La lente in uso, se le si chiede subito la prossima, resta con il suo zoom finché l'altra non è accesa: prima
             // deve riprendere almeno un fotogramma con tutto il suo campo
