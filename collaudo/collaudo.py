@@ -2097,6 +2097,11 @@ def main():
                 pass
             with open(os.path.join(a.out, f"log_{len(results):02d}.txt"), "w") as fh:
                 fh.write(run(["adb", "logcat", "-d", "-v", "time", "-t", "20000"], 60))
+            # Se il telefono emulato si è riavviato da solo, qui c'è scritto perché: le ultime righe del nucleo prima di fermarsi
+            last = run(["adb", "shell", "su 0 cat /sys/fs/pstore/console-ramoops-0 2>/dev/null | tail -n 400"], 60)
+            if len(last) > 400:
+                with open(os.path.join(a.out, f"nucleo_{len(results):02d}.txt"), "w") as fh:
+                    fh.write(last)
             p.threads(os.path.join(a.out, f"fili_{len(results):02d}.txt"))
         run(["adb", "logcat", "-c"])
         results.append({"prova": name, "gruppo": group, "esito": state, "nota": note, "sec": round(time.time() - t, 1)})
