@@ -23,8 +23,12 @@ class PaceView @JvmOverloads constructor(context: Context, attrs: AttributeSet? 
     var top = 0f
         private set
 
-    /** Con [ScreenPace.Way.WINDOW] a chiedere è la finestra intera, e qui si tace. */
-    var silent = false
+    /** Il modo di chiederla: vedi [ScreenPace.Way]. */
+    var way = ScreenPace.Way.SCROLL
+        set(value) {
+            field = value
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM && value != ScreenPace.Way.RATE) requestedFrameRate = REQUESTED_FRAME_RATE_CATEGORY_DEFAULT
+        }
 
     init {
         setWillNotDraw(false)
@@ -33,11 +37,14 @@ class PaceView @JvmOverloads constructor(context: Context, attrs: AttributeSet? 
 
     /** Un passo di un'animazione. */
     fun beat() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM || silent || !isAttachedToWindow) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM || !isAttachedToWindow) return
         if (top == 0f) learn()
-        requestedFrameRate = top
-        // È il modo in cui Android stesso chiede la velocità piena mentre si scorre una pagina
-        setFrameContentVelocity(FAST)
+        // Uno alla volta: due richieste diverse insieme Android le considera in conflitto
+        when (way) {
+            ScreenPace.Way.SCROLL -> setFrameContentVelocity(FAST)
+            ScreenPace.Way.RATE -> requestedFrameRate = top
+            ScreenPace.Way.WINDOW -> return
+        }
         invalidate()
     }
 
@@ -54,13 +61,20 @@ class PaceView @JvmOverloads constructor(context: Context, attrs: AttributeSet? 
 }
 
 /**
- * Misura com'è andato ogni zoom: quante immagini al secondo ha mostrato lo schermo e quanto è costato prepararle. I due modi di
- * chiedere la velocità piena si alternano da soli ogni qualche zoom, a mirino fermo: la diagnostica dice quale dei due il
- * telefono ascolta. Solo nella versione di prova.
+ * Misura com'è andato ogni zoom: quante immagini al secondo ha mostrato lo schermo e quanto è costato prepararle. I tre modi di
+ * chiedere la velocità piena si alternano da soli ogni qualche zoom, a mirino fermo: la diagnostica dice quale di loro il
+ * telefono ascolta, e resterà quello. Solo nella versione di prova.
  */
 class ScreenPace(private val window: Window, private val beat: PaceView) {
 
-    enum class Way(val label: String) { BEAT("metronomo"), WINDOW("finestra") }
+    enum class Way(val label: String) {
+        /** Come Android quando si scorre una pagina: "qui dentro il contenuto corre". */
+        SCROLL("come scorrendo"),
+        /** La velocità chiesta per nome, 120. */
+        RATE("velocità chiesta"),
+        /** La finestra intera rinuncia al risparmio. */
+        WINDOW("tutta la finestra")
+    }
 
     private class Log {
         var trips = 0
@@ -73,7 +87,7 @@ class ScreenPace(private val window: Window, private val beat: PaceView) {
     }
 
     private val logs = Array(Way.entries.size) { Log() }
-    private var way = Way.BEAT
+    private var way = Way.SCROLL
     private var tripsInRow = 0
     @Volatile private var zooming = false
     private var lastVsync = 0L
@@ -116,10 +130,12 @@ class ScreenPace(private val window: Window, private val beat: PaceView) {
 
     @RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
     private fun change() {
-        val next = if (way == Way.BEAT) Way.WINDOW else Way.BEAT
-        beat.silent = next == Way.WINDOW
-        window.isFrameRatePowerSavingsBalanced = next != Way.WINDOW
-        window.attributes = window.attributes.apply { preferredRefreshRate = if (next == Way.WINDOW) beat.top else 0f }
+        val next = Way.entries[(way.ordinal + 1) % Way.entries.size]
+        beat.way = next
+        if (next == Way.WINDOW || way == Way.WINDOW) {
+            window.isFrameRatePowerSavingsBalanced = next != Way.WINDOW
+            window.attributes = window.attributes.apply { preferredRefreshRate = if (next == Way.WINDOW) beat.top else 0f }
+        }
         synchronized(logs) { way = next }
     }
 
@@ -159,6 +175,6 @@ class ScreenPace(private val window: Window, private val beat: PaceView) {
 
     private companion object {
         const val KEEP = 2400
-        const val IN_A_ROW = 4
+        const val IN_A_ROW = 3
     }
 }

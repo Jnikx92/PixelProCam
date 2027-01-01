@@ -27,12 +27,43 @@ class ModeMatch {
     class Fit(val extra: Float, val x: Float, val y: Float, val seen: Boolean)
 
     private var aligner: LensAligner? = null
+    private val learned = java.util.concurrent.ConcurrentHashMap<String, Float>()
 
-    /** [frame]: larghezza della cornice diviso l'altezza. [zooms]: lo zoom della vecchia diviso quello della nuova. */
-    fun find(old: Small, new: Small, frame: Float, zooms: Float): Fit {
+    private fun usual(oldAspect: Float, newAspect: Float): Float = when {
+        oldAspect < 0.66f && newAspect > 0.7f -> 1f / MARGIN
+        oldAspect > 0.7f && newAspect < 0.66f -> MARGIN
+        else -> 1f
+    }
+
+    /**
+     * Quanto andrà ingrandita la vecchia quando la cornice avrà la forma nuova, per quel che se ne sa prima di vedere: se va
+     * avvicinata può cominciare subito, insieme alla cornice, mentre la fotocamera si apre.
+     */
+    fun foresee(key: String, oldAspect: Float, newAspect: Float, zooms: Float): Float =
+        (learned[key] ?: usual(oldAspect, newAspect)) / ratio(oldAspect, newAspect, newAspect, 1f, zooms)
+
+    /**
+     * [frame]: larghezza della cornice diviso l'altezza. [zooms]: lo zoom della vecchia diviso quello della nuova. [key]: da quale
+     * modalità a quale. La stabilizzazione dei video si tiene un margine che il telefono non dichiara (sul Pixel 11 Pro XL il 16%):
+     * si parte da quello, o da ciò che si è misurato l'ultima volta, e se non torna si prova senza.
+     */
+    fun find(old: Small, new: Small, frame: Float, zooms: Float, key: String = ""): Fit {
+        val usual = usual(old.aspect, new.aspect)
+        val tries = listOfNotNull(learned[key], usual, 1f).fold(ArrayList<Float>()) { all, g -> if (all.none { abs(ln(it / g)) < 0.06f }) all.add(g); all }
+        for (guess in tries) {
+            val fit = find(old, new, frame, zooms, guess)
+            if (!fit.seen) continue
+            learned[key] = fit.extra
+            return fit
+        }
+        // Niente da riconoscere (buio, un muro): vale l'ultima misura
+        return Fit(learned[key] ?: usual, 0f, 0f, false)
+    }
+
+    private fun find(old: Small, new: Small, frame: Float, zooms: Float, guess: Float): Fit {
         val high = ((WIDE / frame) / 12f).roundToInt().coerceAtLeast(4) * 12
         val a = aligner?.takeIf { it.windowW == WIDE && it.windowH == high } ?: LensAligner(WIDE, high).also { aligner = it }
-        val ratio = ratio(old.aspect, new.aspect, frame, 1f, zooms)
+        val ratio = ratio(old.aspect, new.aspect, frame, 1f, zooms) / guess
         val oldInside = ratio >= 1f
         val narrow = if (oldInside) old else new
         val wide = if (oldInside) new else old
@@ -43,8 +74,8 @@ class ModeMatch {
         )
         if (!m.found || abs(ln(m.scale)) > 0.16f || max(abs(m.shiftX), abs(m.shiftY)) > 0.2f) return Fit(1f, 0f, 0f, false)
         // Un punto della stretta in x sta nell'ampia in x * scale + shift
-        return if (oldInside) Fit(m.scale, m.shiftX / ratio, m.shiftY / ratio, true)
-        else Fit(1f / m.scale, -m.shiftX / m.scale, -m.shiftY / m.scale, true)
+        return if (oldInside) Fit(guess * m.scale, m.shiftX / ratio, m.shiftY / ratio, true)
+        else Fit(guess / m.scale, -m.shiftX / m.scale, -m.shiftY / m.scale, true)
     }
 
     /** [src] come si vede in una cornice, ingrandita ancora di [zoom]; [span] = 1,5 vuol dire metà cornice in più tutto attorno. */
@@ -102,6 +133,7 @@ class ModeMatch {
 
         private var time = 0f
         private var wait = -1f
+        private var join = JOIN_S
 
         /** Un passo di [dt] secondi in una cornice [w] per [h]. Falso quando è finito. */
         fun step(dt: Float, w: Float, h: Float): Boolean {
@@ -119,10 +151,13 @@ class ModeMatch {
             val goalX = newScale * fit.x + newX
             val goalY = newScale * fit.y + newY
             if (wait < 0f) {
-                val far = max(abs(ln(goalScale / startScale)) / 2f, max(abs(goalX - startX), abs(goalY - startY)))
-                wait = if (far > 0.004f) JOIN_S * 0.6f else 0f
+                val grows = abs(ln(goalScale / startScale))
+                val far = max(grows / 2f, max(abs(goalX - startX), abs(goalY - startY)))
+                // Da 1x a 5x c'è più strada che per il solo margine dei video
+                join = min(JOIN_MOST_S, JOIN_S + 0.1f * grows)
+                wait = if (far > 0.004f) join * 0.6f else 0f
             }
-            val q = ease(time / JOIN_S)
+            val q = ease(time / join)
             oldScale = startScale + (goalScale - startScale) * q
             oldX = startX + (goalX - startX) * q
             oldY = startY + (goalY - startY) * q
@@ -137,9 +172,11 @@ class ModeMatch {
 
     companion object {
         private const val WIDE = 120
+        private const val MARGIN = 1.16f
         /** Secondi: la nuova che si apre, la vecchia che la raggiunge, la vecchia che svanisce. */
         private const val OPEN_S = 0.34f
         private const val JOIN_S = 0.09f
+        private const val JOIN_MOST_S = 0.24f
         private const val FADE_S = 0.13f
 
         /** Quante volte la vecchia ingrandisce più della nuova, riempiendo tutte e due una cornice [w] per [h]. */
