@@ -637,7 +637,8 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
                 val moving = canFollow && compositor.isSetFor(input.width, input.height) && run {
                     compositor.prepare(clock)
                     note(clock)
-                    compositor.known && (compositor.animating || !model.isIdle(now))
+                    // Con la Macro l'immagine è ingrandita anche a zoom fermo, e il filmato con lei
+                    compositor.known && (compositor.animating || !model.isIdle(now) || compositor.upscale > 1.003)
                 }
                 if (moving && compositor.isWaiting(input.ts)) filmTs = input.ts else film(input, painter, moving)
                 if (moving) {

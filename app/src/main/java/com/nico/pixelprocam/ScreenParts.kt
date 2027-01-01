@@ -137,6 +137,20 @@ object Glyphs {
     val lockOpen by lazy { Glyph("M8.2 10.5h7.6a3 3 0 0 1 3 3v3.5a3 3 0 0 1 -3 3h-7.6a3 3 0 0 1 -3 -3v-3.5a3 3 0 0 1 3 -3z", "M8 10.5V7.5a4 4 0 0 1 7.7 -1.5", 2.2f) }
     val lockShut by lazy { Glyph("M8.2 10.5h7.6a3 3 0 0 1 3 3v3.5a3 3 0 0 1 -3 3h-7.6a3 3 0 0 1 -3 -3v-3.5a3 3 0 0 1 3 -3z", "M8 10.5V8a4 4 0 0 1 8 0v2.5", 2.2f) }
     val steady by lazy { Glyph(null, "M4 8.5c-1.2 1.2 -1.2 2.3 0 3.5s1.2 2.3 0 3.5M20 8.5c1.2 1.2 1.2 2.3 0 3.5s-1.2 2.3 0 3.5M10.5 5.5h3a2.5 2.5 0 0 1 2.5 2.5v8a2.5 2.5 0 0 1 -2.5 2.5h-3a2.5 2.5 0 0 1 -2.5 -2.5v-8a2.5 2.5 0 0 1 2.5 -2.5z") }
+    /** Tiene fermo lo zoom spinto: la mano che trema, come nella Fotocamera Pixel. */
+    val hand by lazy {
+        Glyph(
+            "M7.9 11.2h9v4.3a4.9 4.9 0 0 1 -4.9 4.9h-0.5c-1.8 0 -3.1 -0.8 -4.1 -2.3l-2.5 -3.9a1.2 1.2 0 0 1 1.9 -1.45l1.1 1.25z",
+            "M8.9 12.4V7.3M11.3 11.4V5.7M13.7 11.4V6.3M16 12.6V8.5M2.6 7.4c-1 1 -1 1.9 0 2.9s1 1.9 0 2.9M20.9 7.4c1 1 1 1.9 0 2.9s-1 1.9 0 2.9", 1.9f
+        )
+    }
+    val flower by lazy {
+        Glyph(
+            dot(12f, 5.35f, 2.08f) + dot(15.38f, 7.8f, 2.08f) + dot(14.09f, 11.77f, 2.08f) + dot(9.91f, 11.77f, 2.08f) + dot(8.62f, 7.8f, 2.08f) +
+                dot(12f, 8.9f, 1.25f),
+            "M12 14.6V21M12 20.8c-0.2 -2.5 -2 -4 -5 -4.1M12 20.8c0.2 -2.5 2 -4 5 -4.1", 1.9f
+        )
+    }
     val more by lazy { Glyph(dot(5.5f, 12f, 2f) + dot(12f, 12f, 2f) + dot(18.5f, 12f, 2f), null) }
     val play by lazy { Glyph("M8.5 6.2a1 1 0 0 1 1.5 -0.9l8.4 5.1a1.9 1.9 0 0 1 0 3.2l-8.4 5.1a1 1 0 0 1 -1.5 -0.9z", null) }
 

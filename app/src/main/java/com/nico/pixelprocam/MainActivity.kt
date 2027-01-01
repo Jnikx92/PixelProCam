@@ -163,7 +163,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         /** Comparsa e scomparsa dei comandi sopra la barra zoom (Sfocato, Luce Notte). */
         const val CONTROLS_FADE_MS = 200L
         val TIMERS = listOf(0, 3, 5, 10)
-        const val MACRO_HINT = "Prova Macro"
+        /** Il nome sulla targhetta quando la Macro è al lavoro, e fino a quale zoom ha senso: oltre c'è il teleobiettivo. */
+        const val MACRO = "Macro"
+        const val MACRO_MOST_ZOOM = 2.6f
         /** Quante volte, al massimo, la freccetta dice da sola "Impostazioni" a chi non l'ha mai tirata su. */
         const val HANDLE_CALLS = 24
         /** Mezza larghezza del vetro di uno stile rispetto all'immagine. */
@@ -205,7 +207,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         PORTRAIT("Ritratto"),
         STANDARD("Foto"),
         ADD_ME("Aggiungimi"),
-        MACRO("Macro"),
         LONG_EXPOSURE("Lunga esp."),
         HDR("HDR+"),
         PRO("Pro")
@@ -214,7 +215,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private enum class VideoSubMode(val label: String) {
         STANDARD("Video"),
         NIGHT("Video Notturno"),
-        MACRO("Macro"),
         PAN("Panoramica"),
         PRO("Pro")
     }
@@ -630,8 +630,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     @Volatile private var firstTelemetryMs: Long = 0L
     // Android 16: il telefono dice da solo se per questa scena conviene la notturna (0 = non lo sa)
     @Volatile private var nightIndicator: Int = 0
-    private var nearLimitSinceMs: Long = 0L
-    private var lastMacroHintMs: Long = 0L
     @Volatile private var isDualStreamZoomActive: Boolean = false
     @Volatile private var dualStreamUnsupportedOnDevice: Boolean = false
     private var isDualStreamVideoRecording: Boolean = false
@@ -2197,16 +2195,22 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         return !isFrontCamera && !isVideoMode && currentPhotoMode == PhotoMode.PORTRAIT
     }
 
-    private fun isRearMacroMode(): Boolean {
-        return !isFrontCamera && !isVideoMode && currentPhotoMode == PhotoMode.MACRO
+    /** La Macro ha senso qui: dietro, in Foto, in Notturna e nel Video normale, se la grandangolare mette a fuoco da vicino. */
+    private fun macroOffered(): Boolean {
+        val here = if (isVideoMode) currentVideoSubMode == VideoSubMode.STANDARD
+        else currentPhotoMode == PhotoMode.STANDARD || currentPhotoMode == PhotoMode.NIGHT
+        return here && !isFrontCamera && selectedRearSensor == RearSensorSlot.AUTO && !isBoundDirectlyToPhysicalSensor &&
+            !isMacroOnWideLens() && minZoomRatio <= 0.75f
     }
 
-    private fun isRearUwMacroMode(): Boolean {
-        return isRearMacroMode() &&
-            selectedRearSensor == RearSensorSlot.AUTO &&
-            !isMacroOnWideLens() &&
-            (discoveredRearSensors.containsKey(RearSensorSlot.ULTRAWIDE) || minZoomRatio <= 0.75f)
-    }
+    private fun macroPossible(zoom: Float = desiredZoomRatio): Boolean =
+        macroOffered() && zoom <= MACRO_MOST_ZOOM && manualFocusDist == null && (!isVideoMode || isVideoGlEffectActive)
+
+    private fun macroOnAt(zoom: Float): Boolean =
+        (macroChoice == MacroChoice.ON || macroChoice == MacroChoice.AUTO && macroWatch.near) && macroPossible(zoom)
+
+    /** La Macro sta lavorando adesso. */
+    private val macroOn: Boolean get() = macroOnAt(desiredZoomRatio)
 
     private fun getEffectiveMaxContinuousZoom(): Float {
         if (isVideoMode) {
@@ -2217,10 +2221,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             val teleMax = if (hasPhysicalTelephoto()) max(getMidTelePresetZoom(), 5.0f) else 3.0f
             return teleMax.coerceAtMost(maxHardwareZoomRatio.coerceAtLeast(2.0f))
         }
-        if (isRearMacroMode()) {
-            // Macro Focus su Ultrawide 48 MP: range pulito 0,5x -> 2x (default 1x) senza saltare sulla lente principale
-            return 2.0f
-        }
+        // La Notturna si ferma a 30x, come nella Fotocamera Pixel
+        if (!isFrontCamera && currentPhotoMode == PhotoMode.NIGHT) return min(30f, max(maxHardwareZoomRatio, 2f))
         return if (hasPhysicalTelephoto()) {
             maxContinuousZoom
         } else {
@@ -2254,11 +2256,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val uwInfo = discoveredRearSensors[RearSensorSlot.ULTRAWIDE]
         if (uwInfo != null && !uwInfo.supportsAutofocus) return true
         return activePixelLensProfile.macroOnWideLens
-    }
-
-    private fun getMacroTargetZoom(): Float {
-        // Default 1x (crop centrale 2x sull'Ultrawide 48 MP -> nessuna distorsione, nessuna ombra, stile Pixel Macro Focus!)
-        return 1.0f
     }
 
     private fun currentRearLensSupports60Fps(): Boolean {
@@ -2328,7 +2325,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         val effectiveDirectSlot = when {
             selectedRearSensor != RearSensorSlot.AUTO -> selectedRearSensor
-            isRearUwMacroMode() -> RearSensorSlot.ULTRAWIDE
             else -> RearSensorSlot.AUTO
         }
         if (effectiveDirectSlot != RearSensorSlot.AUTO) {
@@ -2592,12 +2588,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun viewfinderMagnifies(): Boolean {
         if (isFrontCamera || isDualStreamZoomActive) return false
         val follower = zoomFollower ?: return false
+        // Nei video il filmato passa dallo stesso mirino: ciò che si ingrandisce sullo schermo è ingrandito anche lì
+        if (isVideoGlEffectActive) return follower === activeVideoGlProcessor?.viewfinder
         // In Notturna finché non si sa niente dei fotogrammi il mirino li mostra come arrivano, senza ingrandirli
         return follower === zoomSyncProcessor?.viewfinder && (activeExtensionMode == ExtensionMode.NONE || follower.model.isFed())
     }
 
-    /** True se la Macro usa l'ultra-grandangolo dentro la fotocamera composta: ci si resta finché lo zoom non arriva a 1x. */
-    private fun isMacroLockedToUw(): Boolean = isRearUwMacroMode() && !isBoundDirectlyToPhysicalSensor
+    /** La Macro tiene la fotocamera sulla grandangolare anche da 1x in su: l'ingrandimento lo fa il mirino. */
+    private fun isMacroLockedToUw(zoom: Float = desiredZoomRatio): Boolean = macroOnAt(zoom)
 
     /** Zoom massimo da chiedere alla fotocamera: oltre, l'immagine si ingrandisce soltanto. */
     private fun cameraZoomLimit(): Float = if (isMacroLockedToUw()) 0.95f.coerceAtLeast(minZoomRatio) else maxHardwareZoomRatio
@@ -2669,10 +2667,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         // Telefoni o tablet con una fotocamera sola: si usa quella che c'è
         if (isFrontCamera && !hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) && hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)) {
             isFrontCamera = false
-            fitModeToCamera()
+            syncNightQuickMode()
         } else if (!isFrontCamera && !hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) && hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)) {
             isFrontCamera = true
-            fitModeToCamera()
+            syncNightQuickMode()
         }
         val baseSelector = getBaseCameraSelector()
         // I limiti letti dopo l'aggancio precedente potrebbero essere dell'altra fotocamera
@@ -3208,6 +3206,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             tuneZoomFollower()
 
             // Applica zoom iniziale coerente con la modalità scelta
+            macroWatch.reset()
+            macroShown = macroOn
             sendZoomAfterStart()
             boundCamera.cameraControl.enableTorch(flashMode == FlashMode.TORCH)
 
@@ -3459,30 +3459,44 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     /**
-     * Il soggetto è più vicino di quanto la lente principale riesca a mettere a fuoco: propone la Macro.
-     * Se il telefono è già passato da solo all'ultra-grandangolo non dice niente.
+     * Macro su Auto: se il soggetto è più vicino di quanto la lente principale riesca a mettere a fuoco si passa alla
+     * grandangolare, con la stessa inquadratura; quando si allontana si torna indietro. Vedi [MacroWatch].
      */
-    private fun watchNearLimit(result: TotalCaptureResult) {
+    private fun watchMacro(result: TotalCaptureResult) {
+        if (macroChoice != MacroChoice.AUTO || isCapturing || !macroPossible()) return
         val distance = result.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: return
         val slot = result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)?.let { physicalIdToSlot[it] }
-        val atLimit = !isFrontCamera && !isVideoMode && currentPhotoMode == PhotoMode.STANDARD &&
-            desiredZoomRatio in 0.98f..2.6f && selectedRearSensor == RearSensorSlot.AUTO && manualFocusDist == null &&
-            slot != RearSensorSlot.ULTRAWIDE && minFocusDistance > 2f && distance >= minFocusDistance * 0.97f
-        val now = SystemClock.elapsedRealtime()
-        if (!atLimit) {
-            nearLimitSinceMs = 0L
-            return
-        }
-        if (nearLimitSinceMs == 0L) nearLimitSinceMs = now
-        if (now - nearLimitSinceMs < 900L || now - lastMacroHintMs < 30_000L) return
-        lastMacroHintMs = now
-        mainHandler.post {
-            if (isCapturing || isFinishing || currentPhotoMode != PhotoMode.STANDARD || isVideoMode) return@post
-            macroHint = true
-            refreshScreen()
-            mainHandler.removeCallbacks(dropMacroHint)
-            mainHandler.postDelayed(dropMacroHint, 5_000L)
-        }
+        // Il telefono ci è già passato da solo, o con questo zoom riprende comunque la grandangolare
+        if (!macroOn && (slot == RearSensorSlot.ULTRAWIDE || desiredZoomRatio < 0.98f)) return
+        val af = result.get(CaptureResult.CONTROL_AF_STATE)
+        val sharp = af == CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED || af == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED
+        val before = macroWatch.near
+        val near = macroWatch.update(
+            System.nanoTime(), distance, minFocusDistance, macroOn && slot != RearSensorSlot.MAIN, sharp,
+            lastAutoIso >= 1600 && lastAutoExposureNs >= 30_000_000L
+        )
+        if (near != before) mainHandler.post { syncMacro() }
+    }
+
+    /** La Macro si accende o si spegne: cambia la lente, non l'inquadratura. */
+    private fun syncMacro() {
+        val on = macroOn
+        if (on == macroShown || isDestroyed) return
+        macroShown = on
+        // Il mirino deve aspettarsi il cambio di lente, per raccordare le due immagini
+        tuneZoomFollower(lenses = !on)
+        mainHandler.removeCallbacks(retuneZoomRunnable)
+        mainHandler.postDelayed(retuneZoomRunnable, 900L)
+        if (zoomAnimator?.isRunning != true && !isSmoothZoomLoopRunning) applyHybridZoom(desiredZoomRatio, allowMicroCrossfade = false)
+        if (continuousAutoFocusEnabled && !isAfAeLocked) scheduleAutoRefocus(if (on) 240L else 420L)
+        refreshScreen()
+    }
+
+    private fun setMacroChoice(choice: MacroChoice) {
+        macroChoice = choice
+        macroWatch.reset()
+        syncMacro()
+        refreshScreen()
     }
 
     private val stillResultCallback = object : CameraCaptureSession.CaptureCallback() {
@@ -3939,14 +3953,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     floatArrayOf(1f, 2f)
                 }
             }
-            isRearMacroMode() -> {
-                if (isRearUwMacroMode()) {
-                    val uw = ((getEffectiveMinDisplayZoom() * 10f).roundToInt() / 10f).coerceIn(0.5f, 0.8f)
-                    floatArrayOf(uw, 1f, 2f)
-                } else {
-                    floatArrayOf(1f, 2f)
-                }
-            }
             isVideoMode -> {
                 val uw = ((getEffectiveMinDisplayZoom() * 10f).roundToInt() / 10f).coerceIn(0.5f, 0.8f)
                 val maxVidZ = getEffectiveMaxContinuousZoom()
@@ -3981,9 +3987,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             }
         }
         val uwZoom = getUltrawideOpticalZoom()
-        if (isRearMacroMode() && !isBoundDirectlyToPhysicalSensor) {
-            return if (isRearUwMacroMode()) minZoomRatio.coerceAtLeast(0.5f) else 1.0f.coerceAtLeast(minZoomRatio)
-        }
         if (isBoundDirectlyToPhysicalSensor) return (minZoomRatio * directSensorOpticalFactor).coerceAtLeast(uwZoom)
         return when (selectedRearSensor) {
             RearSensorSlot.AUTO -> minZoomRatio.coerceAtLeast(0.5f)
@@ -3999,9 +4002,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val uwZoom = getUltrawideOpticalZoom()
         val maxDeviceZoom = getEffectiveMaxContinuousZoom()
         val hasTele = hasPhysicalTelephoto()
-        if (isRearMacroMode()) {
-            return 2.0f
-        }
         if (isBoundDirectlyToPhysicalSensor) {
             return when (selectedRearSensor) {
                 RearSensorSlot.ULTRAWIDE -> max(maxHardwareZoomRatio * uwZoom, 2.0f).coerceAtMost(maxDeviceZoom)
@@ -4332,7 +4332,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         } else {
             zoomToOpticalZone(clamped)
         }
-        val lockLogicalUwMacro = isMacroLockedToUw()
+        val lockLogicalUwMacro = isMacroLockedToUw(clamped)
         val logicalMacroUwCap = 0.95f.coerceAtLeast(minZoomRatio)
         val crossedOpticalZone = !isFrontCamera && !isBoundDirectlyToPhysicalSensor && !lockLogicalUwMacro && newZone != lastOpticalLensZone
         if (clamped < prevZoom - 0.002f && isZoomSeamActive) {
@@ -4458,6 +4458,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
 
         showZoom()
+        if (macroOn != macroShown) mainHandler.post { syncMacro() }
         if (!isFrontCamera) {
             // Mai eseguire readback GPU sincrono (previewView.bitmap) durante i cambi lente 0.5x..10x:
             // cattura il riferimento PiP solo in prossimità della soglia 15x e a transizione ferma!
@@ -4497,7 +4498,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     /** Zoom (in logaritmo) a cui il telefono passa alla lente successiva: principale e teleobiettivo. */
     private fun lensStarts(): DoubleArray {
-        if (isFrontCamera || isBoundDirectlyToPhysicalSensor || isRearUwMacroMode()) return DoubleArray(0)
+        if (isFrontCamera || isBoundDirectlyToPhysicalSensor || isMacroLockedToUw()) return DoubleArray(0)
         val starts = ArrayList<Double>(2)
         if (minZoomRatio < 0.98f) starts.add(0.0)
         val tele = getTelephotoOpticalZoom()
@@ -4577,7 +4578,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
      */
     private fun fingerOnZoom(down: Boolean) {
         val follower = zoomFollower ?: return
-        follower.model.held = down && !follower.guessesZoom && !isBoundDirectlyToPhysicalSensor && !isRearMacroMode() &&
+        follower.model.held = down && !follower.guessesZoom && !isBoundDirectlyToPhysicalSensor && !macroOn &&
             !isCapturing && activeCountdown == null
         if (!follower.model.held) return
         if (zoomAnimator?.isRunning == true || isSmoothZoomLoopRunning || follower.model.isRamping()) return
@@ -4604,7 +4605,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         dropLensTapTarget()
         val zoomSync = zoomFollower ?: return
         if (zoomSync.guessesZoom || isFrontCamera) return
-        if (isBoundDirectlyToPhysicalSensor || isRearMacroMode()) return
+        if (isBoundDirectlyToPhysicalSensor || macroOn) return
         if (isCapturing || activeRecording != null || activeCountdown != null) return
         if (zoomAnimator?.isRunning == true || isSmoothZoomLoopRunning || zoomSync.model.isRamping()) return
         val current = lastSentRearHwZoom
@@ -5910,7 +5911,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
                 nightIndicator = result.get(CaptureResult.EXTENSION_NIGHT_MODE_INDICATOR) ?: 0
             }
-            watchNearLimit(result)
+            watchMacro(result)
             val iso = result.get(CaptureResult.SENSOR_SENSITIVITY)
             val exp = result.get(CaptureResult.SENSOR_EXPOSURE_TIME)
             val wbGains = result.get(CaptureResult.COLOR_CORRECTION_GAINS)
@@ -6396,37 +6397,24 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         if (cameraProvider != null && !simpleSession) videoGraphics().viewfinder.warmUp()
     }
 
-    private val rearPhotoModes = listOf(PhotoMode.NIGHT, PhotoMode.PORTRAIT, PhotoMode.STANDARD, PhotoMode.MACRO)
+    private val photoModes = listOf(PhotoMode.NIGHT, PhotoMode.PORTRAIT, PhotoMode.STANDARD)
 
-    /** Davanti, in Foto, la Macro non serve: è l'ultima della fila, così gli altri tasti restano gli stessi. */
-    private val photoModes: List<PhotoMode> get() = if (isFrontCamera) rearPhotoModes.dropLast(1) else rearPhotoModes
+    // ---- Macro: a ogni apertura dell'app riparte da Auto
 
-    /** La Macro messa da parte girando la fotocamera: tornando dietro si ritrova. */
-    private var modeLeftBehind: PhotoMode? = null
-
-    /** La fotocamera è cambiata: se di qua la modalità in uso non c'è si passa a Foto. */
-    private fun fitModeToCamera() {
-        val left = modeLeftBehind
-        if (currentPhotoMode !in photoModes) {
-            modeLeftBehind = currentPhotoMode
-            currentPhotoMode = PhotoMode.STANDARD
-        } else if (!isFrontCamera && left != null) {
-            // Chi davanti ha scelto Ritratto lo ritrova anche dietro
-            if (currentPhotoMode == PhotoMode.STANDARD) currentPhotoMode = left
-            modeLeftBehind = null
-        }
-        syncNightQuickMode()
-    }
+    private enum class MacroChoice { OFF, AUTO, ON }
+    private var macroChoice = MacroChoice.AUTO
+    private val macroWatch = MacroWatch()
+    /** Com'era l'ultima volta che si è avvisata la fotocamera. */
+    private var macroShown = false
 
     private val videoModes = listOf(VideoSubMode.STANDARD, VideoSubMode.NIGHT)
 
     private fun syncModes() {
         val group = binding.modeGroup
-        group.showLast(isVideoMode || !isFrontCamera)
         if (isVideoMode) {
             group.setItems(videoModes.map { val t = if (it == VideoSubMode.NIGHT) "Notturno" else "Video"; ConnectedGroup.Item(t, "Modalità $t") }, videoModes.indexOf(currentVideoSubMode))
         } else {
-            group.setItems(rearPhotoModes.map { ConnectedGroup.Item(it.label, "Modalità ${it.label}") }, rearPhotoModes.indexOf(currentPhotoMode))
+            group.setItems(photoModes.map { ConnectedGroup.Item(it.label, "Modalità ${it.label}") }, photoModes.indexOf(currentPhotoMode))
         }
         binding.primaryModeSwitch.choose(if (isVideoMode) 1 else 0)
     }
@@ -6471,8 +6459,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private var shownBadges = ""
-    private var macroHint = false
-    private val dropMacroHint = Runnable { macroHint = false; refreshScreen() }
     private var shownFull = false
 
     /** In alto solo ciò che è acceso; un tocco lo spegne. */
@@ -6490,8 +6476,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             if (highResNow()) on.add(highResLabel() to { setHighRes(false) })
             if (rawDngEnabled && currentSensorSupportsRaw && currentPhotoMode == PhotoMode.STANDARD) on.add("RAW" to { setRawDngEnabled(false) })
         }
-        val hint = macroHint && !isVideoMode && !isFrontCamera && currentPhotoMode == PhotoMode.STANDARD
-        if (hint) on.add(MACRO_HINT to { macroHint = false; selectPhotoMode(PhotoMode.MACRO, binding.modeGroup) })
+        // Toccandola si spegne: resta spenta finché il soggetto non si allontana
+        if (macroOn) on.add(0, MACRO to { macroChoice = MacroChoice.AUTO; macroWatch.dismiss(); syncMacro(); refreshScreen() })
         if (hasAnyDockManualOverride() || styleShadowsOffset != 0) on.add("Manuale" to { resetManualControls(); matchVideoPath() })
         val glassy = isWide16x9ViewfinderActive()
         val key = on.joinToString("|") { it.first } + glassy
@@ -6507,8 +6493,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 colors = this@MainActivity.colors
                 overImage = glassy
                 backdrop = binding.viewfinderCard
-                val said = if (name == MACRO_HINT) "$name: sei troppo vicino per questa lente" else "$name: tocca per spegnere"
-                setItems(listOf(ConnectedGroup.Item(name, said)), if (name == MACRO_HINT) 0 else -1)
+                setItems(listOf(ConnectedGroup.Item(name, "$name: tocca per spegnere", if (name == MACRO) Glyphs.flower else null)), if (name == MACRO) 0 else -1)
                 onPick = { haptics.tick(this); if (activeRecording == null) off() }
             }
             row.addView(chip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(28)).apply { rightMargin = dp(5) })
@@ -6891,7 +6876,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         currentFrontHwZoom = -1f
         lastSentRearHwZoom = -1f
         isFrontCamera = goingToFront
-        fitModeToCamera()
+        syncNightQuickMode()
         if (isFrontCamera) {
             desiredZoomRatio = FrontZoom.START
             zoomOfMode = 0f
@@ -7348,41 +7333,45 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             val lamp = hasFlash && !flashIsScreen()
             if (!lamp && !flashIsScreen()) return
             val all = listOf(FlashMode.OFF, FlashMode.AUTO, FlashMode.ON, FlashMode.TORCH).filter { lamp || it != FlashMode.TORCH }
-            val names = listOf("No", "Auto", "Sì", "Torcia").take(all.size)
+            val names = listOf("Off", "Auto", "On", "Torcia").take(all.size)
             rows.add(SettingRow("Flash", names, max(0, all.indexOf(flashMode))) { tapped(); setFlashModeSetting(all[it]) })
         }
-        fun timer() = rows.add(SettingRow("Timer", listOf("No", "3", "5", "10"), TIMERS.indexOf(timerSeconds)) { tapped(); setTimerSetting(TIMERS[it]) })
-        fun ratio() = rows.add(SettingRow("Formato", listOf("4:3", "16:9"), if (photoAspectRatio == PhotoAspectRatio.RATIO_16_9) 1 else 0) {
+        fun timer() = rows.add(SettingRow("Timer", listOf("Off", "3", "5", "10"), TIMERS.indexOf(timerSeconds)) { tapped(); setTimerSetting(TIMERS[it]) })
+        fun macro() {
+            if (!macroOffered()) return
+            rows.add(SettingRow("Macro", listOf("Off", "Auto", "On"), macroChoice.ordinal) { tapped(); setMacroChoice(MacroChoice.entries[it]) })
+        }
+        fun ratio() = rows.add(SettingRow("Proporzioni", listOf("4:3", "16:9"), if (photoAspectRatio == PhotoAspectRatio.RATIO_16_9) 1 else 0) {
             tapped(); setPhotoAspectRatio(if (it == 1) PhotoAspectRatio.RATIO_16_9 else PhotoAspectRatio.RATIO_4_3)
         })
         if (isVideoMode) {
-            val sizes = if (activeCameraRecords4k()) listOf("1080p", "4K") else listOf("1080p")
-            if (sizes.size > 1) rows.add(SettingRow("Qualità", sizes, if (videoResolution == VideoResolution.UHD_4K && sizes.size > 1) 1 else 0) {
+            if (hasFlash) rows.add(SettingRow("Flash", listOf("Off", "On"), if (flashMode == FlashMode.TORCH) 1 else 0) { tapped(); setFlashModeSetting(if (it == 1) FlashMode.TORCH else FlashMode.OFF) })
+            val sizes = if (activeCameraRecords4k()) listOf("FHD", "4K") else listOf("FHD")
+            if (sizes.size > 1) rows.add(SettingRow("Risoluzione", sizes, if (videoResolution == VideoResolution.UHD_4K && sizes.size > 1) 1 else 0) {
                 tapped(); setVideoResolution(if (it == 1) VideoResolution.UHD_4K else VideoResolution.FHD_1080P)
             })
             val rates = getEffectiveSupportedFpsForCurrentCamera()
-            if (rates.size > 1) rows.add(SettingRow("Fluidità", rates.map { it.toString() }, max(0, rates.indexOfLast { it <= videoFps })) { tapped(); setVideoFps(rates[it]) })
-            if (supportsHevc10Bit) rows.add(SettingRow("HDR", listOf("No", "Sì"), if (hevcVideoEnabled) 1 else 0) { tapped(); setHevcVideoEnabled(it == 1) })
+            if (rates.size > 1) rows.add(SettingRow("f/s", rates.map { it.toString() }, max(0, rates.indexOfLast { it <= videoFps })) { tapped(); setVideoFps(rates[it]) })
+            macro()
+            if (supportsHevc10Bit) rows.add(SettingRow("HDR", listOf("Off", "On"), if (hevcVideoEnabled) 1 else 0) { tapped(); setHevcVideoEnabled(it == 1) })
             if (currentVideoSubMode == VideoSubMode.NIGHT) {
                 val steps = listOf(0, 3, 6)
                 rows.add(SettingRow("Luce", listOf("Auto", "+1", "+2"), steps.indexOf(nightVideoEvBoostSteps)) { tapped(); setNightVideoEvBoost(steps[it]) })
             }
-            if (hasFlash) rows.add(SettingRow("Torcia", listOf("No", "Sì"), if (flashMode == FlashMode.TORCH) 1 else 0) { tapped(); setFlashModeSetting(if (it == 1) FlashMode.TORCH else FlashMode.OFF) })
         } else when (currentPhotoMode) {
             PhotoMode.PORTRAIT -> {
                 val levels = listOf(PortraitBokehEngine.BlurLevel.AUTO, PortraitBokehEngine.BlurLevel.LIGHT, PortraitBokehEngine.BlurLevel.MEDIUM, PortraitBokehEngine.BlurLevel.STRONG)
                 rows.add(SettingRow("Sfocato", listOf("Auto", "Poco", "Medio", "Molto"), levels.indexOf(portraitBlurLevel)) { tapped(); setPortraitBlurLevel(levels[it]) })
                 flash(); timer(); ratio()
             }
-            PhotoMode.NIGHT -> { timer(); ratio() }
-            PhotoMode.MACRO -> { flash(); timer(); ratio() }
+            PhotoMode.NIGHT -> { timer(); macro(); ratio() }
             else -> {
-                flash(); timer(); ratio()
+                flash(); timer(); macro(); ratio()
                 if (highResAvailable()) {
                     val low = if (isFrontCamera) frontUsualLabel() else activePixelLensProfile.rearStandardLabel
                     rows.add(SettingRow("Dettaglio", listOf(low, highResLabel()), if (highResWanted()) 1 else 0) { tapped(); setHighRes(it == 1) })
                 }
-                if (currentSensorSupportsRaw) rows.add(SettingRow("RAW", listOf("No", "Sì"), if (rawDngEnabled) 1 else 0) { tapped(); setRawDngEnabled(it == 1) })
+                if (currentSensorSupportsRaw) rows.add(SettingRow("RAW", listOf("Off", "On"), if (rawDngEnabled) 1 else 0) { tapped(); setRawDngEnabled(it == 1) })
             }
         }
         binding.settingsSheet.show(rows)
@@ -7628,7 +7617,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 val most = if (hasPhysicalTelephoto()) max(getMidTelePresetZoom(), 5.0f) else 3.0f
                 if (current < 1.8f || current > most + 0.1f) 2.0f else current
             }
-            PhotoMode.MACRO -> getMacroTargetZoom()
+            PhotoMode.NIGHT -> min(30f, current)
             else -> current
         }
     }
@@ -7638,13 +7627,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         haptics.click(view)
 
         val prevMode = currentPhotoMode
-        val prevWasUwMacro = isRearUwMacroMode()
         val zoomNow = chosenZoom()
         currentPhotoMode = mode
-        val nextIsUwMacro = isRearUwMacroMode()
-        val uwDirectOpenable = discoveredRearSensors[RearSensorSlot.ULTRAWIDE]?.openableCameraId != null
-        fun reopensCamera() = resolveExtensionForCurrentPhotoMode() != activeExtensionMode || pendingRebindRunnable != null ||
-            (uwDirectOpenable && prevWasUwMacro != nextIsUwMacro)
+        fun reopensCamera() = resolveExtensionForCurrentPhotoMode() != activeExtensionMode || pendingRebindRunnable != null
         if (isCapturing && reopensCamera()) {
             // Riaprire la fotocamera adesso farebbe perdere lo scatto in corso
             currentPhotoMode = prevMode
@@ -7674,18 +7659,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             scheduleCameraRebind()
         } else {
             applyCamera2ProControls()
-            // Verso la Macro, o da lì, cambia lente: il mirino deve aspettarselo per raccordare le due immagini
-            tuneZoomFollower(lenses = !nextIsUwMacro)
-            mainHandler.removeCallbacks(retuneZoomRunnable)
-            mainHandler.postDelayed(retuneZoomRunnable, 900L)
-            if (prevWasUwMacro != nextIsUwMacro && !viewfinderMagnifies()) {
-                // Handoff istantaneo tra Ultrawide Macro (<=0.95x) e Principale 1x anche a parità di displayZoom 1.0x!
-                syncZoomBar()
-                applyHybridZoom(targetZoom, allowMicroCrossfade = false)
-            } else {
-                smoothAnimateZoomTo(targetZoom)
-                syncZoomBar()
-            }
+            tuneZoomFollower()
+            smoothAnimateZoomTo(targetZoom)
+            syncZoomBar()
+            // In Ritratto la Macro non c'è: se era accesa si torna alla lente principale
+            syncMacro()
         }
         refreshScreen()
         if (!reopens) showStatus(sessionSummary())
@@ -8448,7 +8426,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         // Micro-dettaglio solo dove c'è ingrandimento (2x/5x/10x, Macro, super-zoom): a 0,5x e 1x il JPEG resta
         // quello originale dell'ISP, senza seconda compressione e con EXIF e gain map intatti.
         val doAdaptiveStillDetail = !isVideoMode && !doPortraitBokeh && !doNightFallbackEnhance && !capturedFront &&
-            (capturedZoomRatio >= 1.8f || extraDigitalCrop > 1.03f || currentPhotoMode == PhotoMode.MACRO)
+            (capturedZoomRatio >= 1.8f || extraDigitalCrop > 1.03f || macroOn)
         val focusRecent = (SystemClock.elapsedRealtime() - lastPortraitFocusTimeMs) <= 12_000L
         val portraitFocusX = if (focusRecent) lastPortraitFocusNormX else 0.5f
         val portraitFocusY = if (focusRecent) lastPortraitFocusNormY else 0.46f
@@ -8625,9 +8603,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         // con timeout rapido (380ms Ritratto, 300ms Foto tele, 280ms Macro) per scatti sempre inchiodati a fuoco!
         val boundCam = camera
         val isPhotoOrPortraitTele = !isVideoMode && (doPortraitBokeh || currentPhotoMode == PhotoMode.STANDARD) && capturedZoomRatio >= 3.8f
-        val isRearMacroAfShot = !isVideoMode && !isFrontCamera && currentPhotoMode == PhotoMode.MACRO
-        // In Foto con il tele, se il fuoco è già fermo si scatta senza rifarlo
-        val alreadySharp = !doPortraitBokeh && !isRearMacroAfShot &&
+        val isRearMacroAfShot = !isVideoMode && macroOn
+        // In Foto con il tele o in Macro, se il fuoco è già fermo si scatta senza rifarlo
+        val alreadySharp = !doPortraitBokeh &&
             SystemClock.elapsedRealtime() - lastTelemetryMs < 400L &&
             (lastAfState == CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED ||
                 lastAfState == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED)
@@ -8687,9 +8665,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         // Oltre 15x in modalità Foto resta lo scatto singolo, come nelle versioni prima
         if (currentPhotoMode == PhotoMode.STANDARD && !isFrontCamera && zoom >= 14.8f) return null
         val night = currentPhotoMode == PhotoMode.NIGHT
-        if (!night && currentPhotoMode != PhotoMode.STANDARD && currentPhotoMode != PhotoMode.PORTRAIT &&
-            currentPhotoMode != PhotoMode.MACRO
-        ) {
+        if (!night && currentPhotoMode != PhotoMode.STANDARD && currentPhotoMode != PhotoMode.PORTRAIT) {
             return null
         }
 
@@ -9877,7 +9853,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         // è una scelta di chi vuole tutto il dettaglio
         if (isFrontCamera) return frontHighRes && frontFullTarget() != null
         if (selectedRearSensor == RearSensorSlot.MACRO) return false
-        if (currentPhotoMode == PhotoMode.MACRO) return false
         if (activePixelLensProfile.family == Pixel11DeviceFamily.PIXEL_8A && !isRearHighResAvailableOnHardware()) {
             return false
         }
@@ -9967,7 +9942,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun getCurrentActiveLensColorSlot(preferConfirmedHardware: Boolean = true): LensColorHarmonizer.LensSlot {
         if (isFrontCamera) return LensColorHarmonizer.LensSlot.FRONT
-        if (isRearUwMacroMode()) return LensColorHarmonizer.LensSlot.ULTRAWIDE
+        if (macroOn) return LensColorHarmonizer.LensSlot.ULTRAWIDE
         if (selectedRearSensor != RearSensorSlot.AUTO) {
             return when (selectedRearSensor) {
                 RearSensorSlot.ULTRAWIDE -> LensColorHarmonizer.LensSlot.ULTRAWIDE

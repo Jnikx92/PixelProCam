@@ -214,6 +214,8 @@ class RoundButton @JvmOverloads constructor(context: Context, attrs: AttributeSe
 
 /** Il fondo dei tasti spenti dentro il vetro delle impostazioni: bianco, quasi trasparente. */
 private const val GLASS_KEY = 0x21FFFFFF
+/** Posto, in dp, per l'icona accanto alla scritta di un tasto. */
+private const val SMALL_GLYPH = 18f
 
 /**
  * Gruppo di tasti collegati di Material 3 Expressive: quello scelto si stacca con la sua forma tonda, quello premuto si
@@ -372,7 +374,8 @@ class ConnectedGroup @JvmOverloads constructor(context: Context, attrs: Attribut
     private fun measureText() {
         items.forEachIndexed { i, it ->
             val s = spots.getOrNull(i) ?: return@forEachIndexed
-            s.natural = if (it.wide > 0f) it.narrow * density else max(least * density, label.measureText(it.text ?: "") + pad * 2f * density)
+            val beside = if (it.glyph != null && it.text != null) SMALL_GLYPH * density else 0f
+            s.natural = if (it.wide > 0f) it.narrow * density else max(least * density, label.measureText(it.text ?: "") + beside + pad * 2f * density)
         }
     }
 
@@ -513,10 +516,14 @@ class ConnectedGroup @JvmOverloads constructor(context: Context, attrs: Attribut
             if (!faded) ink = fade(ink, 0.45f)
             if (seen < 1f) ink = fade(ink, seen * seen)
             val item = items[i]
-            if (item.glyph != null) item.glyph.draw(canvas, s.rect.centerX(), s.rect.centerY(), 27f * density, ink, turn)
+            if (item.glyph != null && item.text == null) item.glyph.draw(canvas, s.rect.centerX(), s.rect.centerY(), 27f * density, ink, turn)
             else {
                 label.color = ink
-                canvas.drawText(item.text ?: "", s.rect.centerX(), Fonts.baseline(label, s.rect.centerY()), label)
+                // Con l'icona accanto: prima lei, poi la scritta
+                val beside = if (item.glyph != null) SMALL_GLYPH * density else 0f
+                val words = label.measureText(item.text ?: "")
+                item.glyph?.draw(canvas, s.rect.centerX() - words / 2f, s.rect.centerY(), (SMALL_GLYPH - 1f) * density, ink)
+                canvas.drawText(item.text ?: "", s.rect.centerX() + beside / 2f, Fonts.baseline(label, s.rect.centerY()), label)
             }
             if (pops) canvas.restore()
         }
