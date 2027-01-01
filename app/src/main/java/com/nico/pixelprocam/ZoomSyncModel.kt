@@ -55,6 +55,9 @@ class ZoomSyncModel {
         /** Tra quanto il dito deve passare su un'altra lente perché la si accenda. */
         private const val LENS_SOON_S = 0.060
         private const val LATCHED_RING = 15
+        /** Una lente nuova va in scena un attimo dopo che il mirino ci è arrivato, mai prima: prima dovrebbe aspettare. */
+        private const val WAKE_SPARE_NS = 9_000_000.0
+        private const val MOST_WAKE_NS = 260_000_000.0
         private const val RECORD_MARGIN_NS = 10_000_000L
 
         // I campioni UI vengono riletti con ~1 vsync di ritardo: elimina il tremolio tra thread UI e thread GL
@@ -458,6 +461,7 @@ class ZoomSyncModel {
             // Su alcuni telefoni i dati arrivano dopo l'immagine
             if (latencyPending && abs(sensorTimestampNs - lastLatchedTs) <= MATCH_TOLERANCE_NS) {
                 if (nowNs > 0L) resultDelayNs += ((nowNs - lastLatchedNs).toDouble().coerceIn(0.0, 1e8) - resultDelayNs) * 0.1
+                measureWake(i)
                 measureLatency(i)
             }
         }
@@ -490,7 +494,45 @@ class ZoomSyncModel {
         val at = exactIndex(frameTimestampNs)
         if (at >= 0) {
             resultDelayNs *= 0.9
+            measureWake(at)
             measureLatency(at)
+        }
+    }
+
+    /** Di quanto il primo fotogramma oltre l'inizio di ogni lente tarda in più del solito (ns); NaN = mai misurato. */
+    private val wakeNs = DoubleArray(4) { Double.NaN }
+
+    /** Con quanto anticipo, oltre al ritardo normale, chiedere ogni lente (secondi, uno per [lensStarts]). */
+    fun lensWakes(): DoubleArray = synchronized(lock) {
+        DoubleArray(lensStarts.size) { k ->
+            val w = wakeNs.getOrElse(k) { Double.NaN }
+            if (w.isNaN()) ZoomRamp.LENS_WAKE_S else ((w - WAKE_SPARE_NS) / 1e9).coerceIn(-0.05, 0.26)
+        }
+    }
+
+    /** Gli stessi, da ricordare per la prossima volta (ns). */
+    var usualWakes: DoubleArray
+        get() = synchronized(lock) { wakeNs.copyOf() }
+        set(value) = synchronized(lock) { for (k in wakeNs.indices) if (wakeNs[k].isNaN()) wakeNs[k] = value.getOrElse(k) { Double.NaN } }
+
+    /** È arrivato il primo fotogramma di una lente più stretta: quanto tempo dopo che la si era chiesta? */
+    private fun measureWake(frame: Int) {
+        if (frameCount < 2 || frame != (frameCount - 1) % FRAME_RING) return
+        val before = frameLog[(frameCount - 2) % FRAME_RING]
+        val now = frameLog[frame]
+        for (k in lensStarts.indices.reversed()) {
+            if (k >= wakeNs.size || before >= lensStarts[k] - 0.003 || now < lensStarts[k] - 0.003) continue
+            var at = 0L
+            for (c in cmdCount - 1 downTo max(0, cmdCount - CMD_RING)) {
+                if (cmdLog[c % CMD_RING] < lensStarts[k] - 0.003) break
+                at = cmdTs[c % CMD_RING]
+            }
+            if (at == 0L) return
+            val sample = lastLatchedNs - at - latencyNs
+            if (sample in -60_000_000.0..MOST_WAKE_NS) {
+                wakeNs[k] = if (wakeNs[k].isNaN()) sample else wakeNs[k] + (sample - wakeNs[k]) * (if (sample > wakeNs[k]) 0.5 else 0.3)
+            }
+            return
         }
     }
 

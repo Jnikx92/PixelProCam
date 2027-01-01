@@ -42,22 +42,22 @@ class ZoomRamp(
     /**
      * Zoom da chiedere alla fotocamera [t] secondi dopo il tocco. Il fotogramma arriva [latency] secondi più tardi:
      * - in avanti si chiede un punto appena prima di quello in cui sarà il mirino in quel momento: un fotogramma un po'
-     *   largo si può ingrandire, uno troppo stretto deve aspettare. Ogni lente nuova va svegliata prima, perché per
-     *   accendersi impiega fino a 200 ms in più (tempi misurati nel video girato sul Pixel 11 Pro XL);
+     *   largo si può ingrandire, uno troppo stretto deve aspettare. Ogni lente nuova va svegliata un po' prima, di quanto
+     *   ci mette in più ad accendersi ([wake], in secondi): chiesta troppo presto arriva quando il mirino è ancora
+     *   largo, e intanto l'immagine resta ferma (sul Pixel 11 Pro XL 0,15 s di anticipo la fermavano per 0,1);
      * - indietro si allarga subito al massimo della lente in uso, che risponde prima, e poi si va alla destinazione.
      * [lensStarts] = zoom (ln) in cui comincia ogni lente dopo la prima, in ordine crescente. [cameraFrom] = zoom che la
      * fotocamera ha adesso: se la transizione ne interrompe un'altra può essere diverso da quello mostrato.
      */
-    fun cameraAt(t: Double, latency: Double, lensStarts: DoubleArray, cameraFrom: Double = from): Double {
+    fun cameraAt(t: Double, latency: Double, lensStarts: DoubleArray, cameraFrom: Double = from, wake: DoubleArray? = null): Double {
         if (t >= seconds) return to
         if (zoomingIn) {
             var ask = at(t + latency * 0.9)
-            val soon = at(t + latency + LENS_WAKE_S)
             var crossed = 0
-            for (start in lensStarts) {
+            for ((k, start) in lensStarts.withIndex()) {
                 if (min(from, cameraFrom) >= start - EDGE || to < start - EDGE) continue
                 // Se le lenti da attraversare sono due, la prima deve avere il tempo di dare qualche immagine
-                if (soon >= start - EDGE && t >= crossed * LENS_TURN_S) ask = max(ask, start + EDGE)
+                if (at(t + latency + (wake?.getOrNull(k) ?: LENS_WAKE_S)) >= start - EDGE && t >= crossed * LENS_TURN_S) ask = max(ask, start + EDGE)
                 else ask = min(ask, start - EDGE)
                 crossed++
             }
@@ -69,7 +69,8 @@ class ZoomRamp(
 
     companion object {
         private const val EDGE = 0.004
-        private const val LENS_WAKE_S = 0.150
+        /** Finché non si è misurato quanto ci mette davvero. */
+        const val LENS_WAKE_S = 0.040
         private const val LENS_TURN_S = 0.200
         private const val FIRST_STEP_S = 0.034
 
