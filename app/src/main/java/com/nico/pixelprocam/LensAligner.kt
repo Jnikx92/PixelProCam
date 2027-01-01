@@ -38,6 +38,7 @@ class LensAligner(val windowW: Int, val windowH: Int) {
         private const val MAX_SCALE_LOG = 0.165f
         private const val MIN_OVERLAP = 0.40f
         private const val MIN_TEXTURE = 1.1f
+        private const val RICH_TEXTURE = 2.2f
         private const val EASY = 0.93f
         // Quanto può essere incerta una misura, in frazioni della finestra, prima di considerarla inventata
         private const val DOUBT = 0.008f
@@ -76,7 +77,9 @@ class LensAligner(val windowW: Int, val windowH: Int) {
         val narrowRgb: FloatArray,
         val wideRgb: FloatArray,
         /** La scena ha troppo poco dettaglio per dire dove si è: nemmeno chi guarda si accorgerebbe di un piccolo scarto. */
-        val weak: Boolean = false
+        val weak: Boolean = false,
+        /** L'immagine stretta ha dettagli quanto basta per essere riconosciuta, se nell'altra ci fosse. */
+        val rich: Boolean = false
     )
 
     val canvasW: Int = (windowW * CANVAS).toInt()
@@ -183,7 +186,7 @@ class LensAligner(val windowW: Int, val windowH: Int) {
         }
         return Match(
             found, sx, sy, if (found) exp(best.s) else 1f, best.score, second, best.error, best.seen == 2, best.alongX, best.alongY, light,
-            narrowRgb, wideRgb, texture < MIN_TEXTURE || best.seen == 0
+            narrowRgb, wideRgb, texture < MIN_TEXTURE || best.seen == 0, texture >= RICH_TEXTURE
         )
     }
 

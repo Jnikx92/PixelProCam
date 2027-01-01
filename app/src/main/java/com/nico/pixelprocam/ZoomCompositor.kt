@@ -46,6 +46,13 @@ class ZoomCompositor(
         private const val COMPARE_TIMEOUT_NS = 45_000_000L
         // Passando a un'altra lente invece vale la pena: sbagliare dove metterla si vede di più di un'immagine un attimo più vecchia
         private const val CROSSING_TIMEOUT_NS = 90_000_000L
+        /** Quando si sa già dove va la lente nuova basta poco: nel frattempo si resta su quella di prima. */
+        private const val LEAP_TIMEOUT_NS = 40_000_000L
+        /** Una lente appena accesa che ingrandisce così tanto di più o di meno (ln) del dichiarato non è pronta; dopo questo tempo lo è. */
+        private const val ODD_SCALE = 0.06
+        /** La prima volta che la si vede, di quanto sbaglia il dichiarato non si sa ancora. */
+        private const val VERY_ODD_SCALE = 0.13
+        private const val ODD_NS = 120_000_000L
         // Quelli per la miniatura non fermano nessuno: su un telefono lento possono metterci di più
         private const val ASIDE_TIMEOUT_NS = 160_000_000L
         // Telefono in movimento, in schermi al secondo: da qui in su la mano copre ogni cambio di lente, e raccordarlo farebbe
@@ -398,6 +405,10 @@ class ZoomCompositor(
         var track = false
         /** Per i confronti con un'immagine ampia: quale (0 = la più stretta) e in che posto di memoria si trova. */
         var turn = 0
+        /** È entrata un'altra lente. */
+        var entrance = false
+        /** E di quanto è spostata si sa già: scala (ln), x, y. Vedi [leapTo]. */
+        var leap: DoubleArray? = null
         /** Una precisa, invece: vedi [checkBack]. */
         var place = -1
         var index = 0
@@ -1217,7 +1228,7 @@ class ZoomCompositor(
         // Resta solo il confronto che serve a capire con quale zoom è stato ripreso
         if (rush && comparison?.let { !it.aside && it.others == null } == true) comparison = null
         comparison?.let {
-            val late = nowNs - it.askedNs > (if (it.crossing) CROSSING_TIMEOUT_NS else COMPARE_TIMEOUT_NS)
+            val late = nowNs - it.askedNs > (if (it.leap != null) LEAP_TIMEOUT_NS else if (it.crossing) CROSSING_TIMEOUT_NS else COMPARE_TIMEOUT_NS)
             if (it.aside) {
                 if (nowNs - it.askedNs > ASIDE_TIMEOUT_NS) comparison = null
                 // Con la mano accesa il confronto con l'immagine ampia va portato a termine: il fotogramma nuovo aspetta un attimo
@@ -1269,13 +1280,19 @@ class ZoomCompositor(
             // e quanto è cambiata la luce lo dice un confronto fatto intanto, senza trattenerlo
             val told = !holding && !guesses && fresh.lens != null && fresh.lens == old.lens && tells(fresh.lens!!)
             if (otherLens && !holding && !guesses && !rush && !rest && tells(fresh.lens!!)) {
-                // Passaggio già fatto altre volte: la lente nuova si mette dove stava allora, e anche qui si corregge intanto
-                val leap = memory.leap(old.label, labelFor(fresh), System.nanoTime())
-                if (leap != null) {
-                    leapTo(fresh, old, leap)
-                    comparison = Comparison(fresh, old, nowNs, crossing = true, aside = true).also { it.track = true }
-                    continue
+                val name = labelFor(fresh)
+                if (entering != name) {
+                    entering = name
+                    enteringTs = fresh.ts
+                    enteringOdd = false
                 }
+                // Passaggio già fatto altre volte: si sa dove va messa la lente nuova. Ma appena accesa può riprendere ancora con un
+                // altro ingrandimento, e si vedrebbe doppio: prima di mostrarla la si guarda. Se la risposta tarda, vale ciò che si sapeva
+                comparison = Comparison(fresh, old, nowNs, crossing = true).also {
+                    it.entrance = true
+                    it.leap = memory.leap(old.label, name, System.nanoTime())
+                }
+                return
             }
             if (holding && same && !rush && !rest && model.isFed() && (fresh.ts >= watchUntil || certain)) {
                 if (waiting > 2 && fresh !== look.slot) {
@@ -1330,6 +1347,14 @@ class ZoomCompositor(
         val from = sure?.takeIf { it.filled && it.placed && it.ts == sureTs && it.view == fresh.view && it !== fresh } ?: old
         comparison = Comparison(fresh, from, nowNs, crossing = false, aside = true).also { it.track = true }
     }
+
+    /** La lente che sta entrando, e da quando arrivano i suoi fotogrammi. */
+    private var entering = ""
+    private var enteringTs = 0L
+    private var enteringOdd = false
+    /** Fotogrammi di una lente appena accesa scartati perché il loro ingrandimento non era quello dichiarato. */
+    @Volatile var oddFrames = 0
+        private set
 
     /** È entrata un'altra lente, e di quanto è spostata si sa già: [leap] = scala (ln), x, y. */
     private fun leapTo(fresh: Slot, old: Slot, leap: DoubleArray) {
@@ -1676,6 +1701,24 @@ class ZoomCompositor(
         c.others?.let { if (!settleGuess(c, match, it)) return }
         // Deciso per uno zoom diverso da quello dell'ultimo confronto: di quel confronto non resta niente di buono
         val m = if (fresh.zoom == supposed) match else null
+        if (c.entrance && fresh.ts - enteringTs < ODD_NS) {
+            val step = if (m != null && m.found && m.scaleError < SURE_SCALE) ln(m.scale.toDouble()) * (if (c.narrowIsFresh) -1.0 else 1.0) else Double.NaN
+            // Il confronto arriva fino al 15% di ingrandimento in più o in meno: se la scena ha dettagli e non combacia da nessuna parte è
+            // quasi certamente quello. E se quello prima sbagliava e di questo non si sa, non ci si fida
+            val odd = if (!step.isNaN()) abs(step - (c.leap?.get(0) ?: 0.0)) > (if (c.leap != null) ODD_SCALE else VERY_ODD_SCALE)
+            else enteringOdd || (m != null && !m.found && m.rich)
+            if (odd) {
+                // Si resta sulla lente di prima ancora per un fotogramma
+                enteringOdd = true
+                fresh.filled = false
+                oddFrames++
+                return
+            }
+        }
+        c.leap?.let { leap ->
+            leapTo(fresh, c.old ?: return, leap)
+            return settleTrack(c, m)
+        }
         if (c.track) return settleTrack(c, m)
         if (c.steady) return settleSteady(c, m)
         val old = c.old
@@ -1913,6 +1956,7 @@ class ZoomCompositor(
     private fun enter(s: Slot) {
         s.view = ++views
         s.label = labelFor(s)
+        entering = ""
         crossingUntil = 0L
         lensChanges++
     }
