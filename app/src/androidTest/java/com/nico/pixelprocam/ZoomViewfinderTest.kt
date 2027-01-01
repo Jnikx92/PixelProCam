@@ -644,7 +644,7 @@ class ZoomViewfinderTest {
     fun recordedVideoZoomsSmoothlyAndKeepsEveryFrame() {
         val screen = Screen(film = false, undo = ::uncurve)
         val film = Screen(film = true, undo = ::uncurve)
-        val painter = VideoGradePainter().apply { updateParameters(null, 0f, 0f, 0f, 0f) }
+        val painter = VideoGradePainter().apply { updateParameters(null, 0f, 0f, 0f) }
         val (view, camera) = open(painter, listOf(screen to false, film to true), 1.0)
         val firstTs = System.nanoTime()
         for ((name, to) in listOf("video 1 > 4" to 4.0, "video 4 > 0,5" to 0.5, "video 0,5 > 1" to 1.0)) {

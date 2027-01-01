@@ -179,6 +179,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         const val HANDLE_CALLS = 24
         /** Mezza larghezza del vetro di uno stile rispetto all'immagine. */
         const val STYLE_PANE = 176f / 396f
+        /** I social appena comparsi da soli: per questo tempo un tocco lì vale ancora per la riga di prima. */
+        const val SOCIAL_SETTLES_MS = 700L
         /** Video Notturno: quanta luce in più alle ombre quando è buio del tutto. Zero sopra la metà della scala. */
         const val NIGHT_SHADOW_LIFT = 0.55f
     }
@@ -7052,9 +7054,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                fun on(view: View) = ev.x >= view.x && ev.x <= view.x + view.width && ev.y >= view.y && ev.y <= view.y + view.height
+                // La riga è cambiata da sola mentre il dito scendeva: voleva una modalità, non aprire un social
+                if (isShareDockVisible && SystemClock.elapsedRealtime() - socialCameMs < SOCIAL_SETTLES_MS && on(binding.quickShareDock)) {
+                    setQuickShareDockVisible(false)
+                    binding.quickShareDock.visibility = View.INVISIBLE
+                }
                 // Toccando qualunque altra cosa le impostazioni si tolgono, e il tocco fa quello che deve fare
                 if (isSettingsPanelVisible) {
-                    fun on(view: View) = ev.x >= view.x && ev.x <= view.x + view.width && ev.y >= view.y && ev.y <= view.y + view.height
                     val b = binding
                     if (!on(b.btnCameraSettings) && !on(b.settingsHandle) && !b.settingsSheet.holds(ev.x, ev.y)) setSettingsPanelVisible(false)
                 }
@@ -7238,9 +7245,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         if (next && autoHide) mainHandler.postDelayed(autoHideShareDockRunnable, 6000L)
         if (isShareDockVisible == next) return
         isShareDockVisible = next
+        socialCameMs = if (next && autoHide) SystemClock.elapsedRealtime() else 0L
         binding.btnQuickShareToggle.on = next
         syncSlot()
     }
+
+    /** Quando i social sono comparsi da soli, a foto pronta, al posto delle modalità; zero se li ha aperti chi usa l'app. */
+    private var socialCameMs = 0L
 
     private fun closeSocial() { if (isShareDockVisible) setQuickShareDockVisible(false) }
 
