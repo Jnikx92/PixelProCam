@@ -7516,6 +7516,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun selectVideoSubMode(subMode: VideoSubMode, view: View) {
         if (activeRecording != null || subMode == currentVideoSubMode) return
         haptics.click(view)
+        val before = filmShape()
         currentVideoSubMode = subMode
         step("modalità ${subMode.label}")
         nightSightQuickMode = if (subMode == VideoSubMode.NIGHT) NightSightQuickMode.ON else NightSightQuickMode.AUTO
@@ -7523,8 +7524,22 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         setManualVisible(false)
         hideFocus()
         refreshNow()
+        val bound = camera
+        if (bound != null && pendingRebindRunnable == null && !simpleSession && filmShape() == before) {
+            // Stessa misura e stessa velocità: cambiano solo luce e pulizia dell'immagine, e riaprire la fotocamera farebbe solo aspettare
+            if (bound.cameraInfo.hasFlashUnit()) bound.cameraControl.enableTorch(flashMode == FlashMode.TORCH)
+            applyCamera2ProControls()
+            activeVideoGlProcessor?.let { syncVideoGlProcessorUniforms(it) }
+            syncMacro()
+            refreshScreen()
+            showStatus(sessionSummary())
+            return
+        }
         bindCameraUseCases(animateTransition = true)
     }
+
+    /** Ciò che decide com'è fatta la sessione dei video. */
+    private fun filmShape() = listOf(isFrontCamera, videoTargetSize(), realVideoFps(), hevcVideoEnabled, videoSteady)
 
     private fun queryActivitiesCompat(intent: Intent): List<ResolveInfo> {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

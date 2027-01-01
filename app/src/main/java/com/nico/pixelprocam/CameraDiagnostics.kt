@@ -105,6 +105,14 @@ object CameraDiagnostics {
                 android.os.Debug.getMemoryInfo(m)
                 "${m.totalPss / 1024} MB, grafica ${m.getMemoryStat("summary.graphics")?.toLongOrNull()?.div(1024) ?: "?"} MB"
             },
+            "Ritmo dello schermo" to read {
+                val power = context.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+                val display = (context.getSystemService(Context.DISPLAY_SERVICE) as android.hardware.display.DisplayManager).getDisplay(android.view.Display.DEFAULT_DISPLAY)
+                val now = display.mode
+                val offered = display.supportedModes.filter { it.physicalWidth == now.physicalWidth }.map { it.refreshRate }.distinct().sorted()
+                String.format(Locale.US, "adesso %.0f Hz, offerti %s", display.refreshRate, offered.joinToString("/") { "%.0f".format(Locale.US, it) }) +
+                    (if (power.isPowerSaveMode) ", RISPARMIO ENERGETICO ACCESO" else "")
+            },
             "Temperatura" to read {
                 val power = context.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
                 val state = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) when (power.currentThermalStatus) {
