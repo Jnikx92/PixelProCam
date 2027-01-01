@@ -178,7 +178,10 @@ class CameraFacts private constructor(private val info: CameraInfo) {
             return CameraChoices.antiFlicker(modes, country)
         }
 
-        /** La Notturna del telefono accetta un fuoco fermo? Interrogarla può voler dire avviare un altro programma: mai dal thread principale. */
+        /**
+         * La Notturna del telefono accetta un fuoco fermo? Interrogarla può voler dire avviare un altro programma: mai dal thread
+         * principale, e mai mentre una sessione della Notturna nasce o muore.
+         */
         fun nightTakesFocus(context: Context, cameraId: String): Boolean {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
             return try {

@@ -1107,6 +1107,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         burstFusionEnabled = true
         lensMemory = prefs.getString("lens_memory_photo", null).orEmpty()
         lensMemoryVideo = prefs.getString("lens_memory_video", null).orEmpty()
+        nightTakesFocus = prefs.getString("night_focus", null) == Build.FINGERPRINT
         prefs.getString("refused_4k", null)?.split('|')?.let { if (it.first() == Build.FINGERPRINT) refused4k.addAll(it.drop(1)) }
         modeChoices.restore(prefs.getString("mode_choices", null).orEmpty())
         enterSection()
@@ -3207,7 +3208,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
             isAfAeLocked = false
             nightFocusHeld = false
-            if (activeExtensionMode == ExtensionMode.NIGHT && !isVideoMode) Camera2CameraInfo.from(boundCamera.cameraInfo).cameraId.let { askNightFocus(it) }
             applyCamera2ProControls()
             if (continuousAutoFocusEnabled && heldFocus == null) {
                 scheduleAutoRefocus(350L)
@@ -9648,12 +9648,15 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         if (isVideoMode) bindCameraUseCases(animateTransition = true)
     }
 
-    /** La Notturna del telefono accetta di tenere fermo il fuoco? Null finché non si sa: chiederglielo è lento. */
-    @Volatile private var nightTakesFocus: Boolean? = null
+    /**
+     * La Notturna del telefono accetta di tenere fermo il fuoco? Lo scopre la diagnostica, e resta scritto fino al prossimo aggiornamento
+     * del telefono. Chiederlo mentre la Notturna si accende no: Android si confonde su chi la sta usando, e uscendone l'app si chiude.
+     */
+    private var nightTakesFocus = false
     private var nightFocusHeld = false
 
     private fun nightFocusOffered(): Boolean =
-        !isFrontCamera && minFocusDistance > 0f && (activeExtensionMode == ExtensionMode.NONE || nightTakesFocus == true)
+        !isFrontCamera && minFocusDistance > 0f && (activeExtensionMode == ExtensionMode.NONE || nightTakesFocus)
 
     private fun setNightFar(on: Boolean) {
         if (nightFar == on) return
@@ -9684,21 +9687,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         } catch (e: Exception) {
             shotLog.event("fuoco fermo in Notturna rifiutato: ${e.message.orEmpty().take(80)}")
         }
-    }
-
-    /** Una volta sola, e da un altro thread: la risposta arriva da un altro programma del telefono. */
-    private fun askNightFocus(cameraId: String) {
-        if (nightTakesFocus != null) return
-        nightTakesFocus = false
-        Thread({
-            val takes = CameraFacts.nightTakesFocus(applicationContext, cameraId)
-            runOnUiThread {
-                nightTakesFocus = takes
-                if (!takes || isDestroyed) return@runOnUiThread
-                applyCamera2ProControls()
-                if (isSettingsPanelVisible) syncRows()
-            }
-        }, "GcamPro-Notturna").start()
     }
 
     private fun setNightVideoEvBoost(steps: Int) {
@@ -10355,9 +10343,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             "Fine sessione" to SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
         ) + shotLog.eventLines().map { "Evento" to it } +
             shotLog.lines().mapIndexed { i, line -> "Scatto ${i + 1}" to line }
+        val rear = if (!isFrontCamera) activeBoundCameraId else null
         runPhotoJob {
             val uri = try {
                 val report = CameraDiagnostics.buildReport(this, session)
+                if (rear != null && CameraFacts.nightTakesFocus(this, rear)) runOnUiThread {
+                    nightTakesFocus = true
+                    prefs.edit().putString("night_focus", Build.FINGERPRINT).apply()
+                }
                 CameraDiagnostics.saveToDownloads(this, report)
             } catch (_: Exception) {
                 null
