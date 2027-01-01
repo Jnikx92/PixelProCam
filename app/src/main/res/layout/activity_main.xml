@@ -94,7 +94,8 @@
         android:id="@+id/styleTitles"
         android:layout_width="match_parent"
         android:layout_height="80dp"
-        android:importantForAccessibility="no" />
+        android:importantForAccessibility="no"
+        android:visibility="invisible" />
 
     <!-- Ai bordi del vetro dello stile: dicono che si può scorrere -->
     <com.nico.pixelprocam.StyleArrowsView

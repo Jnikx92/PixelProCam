@@ -229,6 +229,10 @@ def colours(img):
     return float((np.abs(a[..., 0] - a[..., 1]) + np.abs(a[..., 1] - a[..., 2])).mean())
 
 
+# Gli stili nell'ordine della riga
+SHOWN = ["Originale", "Naturale", "Ombre", "Vaniglia", "Editorial", "Velvet", "Classic", "Digi", "Black Tie", "Minimal"]
+
+
 def style(p, name):
     """Sceglie uno stile toccandone il nome; se non è in vista fa scorrere la riga."""
     before, calm = None, False
