@@ -208,6 +208,15 @@ class ZoomSyncModel {
     private var shownVelocity = 0.0
     private var residual = 0.0
     private var residualVelocity = 0.0
+
+    /**
+     * Lo zoom come andrebbe se la fotocamera rispondesse all'istante: lo ripete il filmato, che ha le sue attese ([FilmZoom]) e
+     * non deve ereditare quelle del mirino.
+     */
+    private var ideal = Double.NaN
+    private var idealRest = 0.0
+    private var idealSpeed = 0.0
+    private var idealClock = 0.0
     private var lastWant = Double.NaN
     private var biasLog = 0.0
     private var lastVsyncNs = 0L
@@ -237,6 +246,9 @@ class ZoomSyncModel {
         shownVelocity = 0.0
         residual = 0.0
         residualVelocity = 0.0
+        ideal = Double.NaN
+        idealRest = 0.0
+        idealSpeed = 0.0
         lastWant = Double.NaN
         biasLog = 0.0
         lastVsyncNs = 0L
@@ -273,6 +285,9 @@ class ZoomSyncModel {
         shownVelocity = 0.0
         residual = 0.0
         residualVelocity = 0.0
+        ideal = Double.NaN
+        idealRest = 0.0
+        idealSpeed = 0.0
         lastWant = Double.NaN
         biasLog = 0.0
         lastScaleLog = 0.0
@@ -391,6 +406,9 @@ class ZoomSyncModel {
             residual = 0.0
             residualVelocity = 0.0
             biasLog = 0.0
+            idealRest = if (ideal.isNaN()) 0.0 else ideal - from
+            idealSpeed = 0.0
+            idealClock = 0.0
             ramp = if (abs(target - from) < 0.002) null else ZoomRamp(from, target, seconds, shownVelocity.coerceIn(-MAX_SPEED, MAX_SPEED))
             rampClock = 0.0
             rampRate = 1.0
@@ -597,7 +615,7 @@ class ZoomSyncModel {
         out.toTarget = r != null
         out.velocity = shownVelocity
         out.known = true
-        film.onShown(nowNs, out.shownLog)
+        film.onShown(nowNs, (if (ideal.isNaN()) seen else min(seen, ideal)) + driftLog)
         out
     }
 
@@ -753,6 +771,8 @@ class ZoomSyncModel {
         if (shown.isNaN()) return
         residual = shown - newWant
         residualVelocity = shownVelocity.coerceIn(-MAX_SPEED, MAX_SPEED)
+        idealRest = (if (ideal.isNaN()) shown else ideal) - newWant
+        idealSpeed = residualVelocity
         lastWant = newWant
         glided = newWant
         glideSpeed = 0.0
@@ -796,6 +816,8 @@ class ZoomSyncModel {
         }
         rampClock = next
         shown = max(r.at(next), min(wall, max(r.from, r.to)))
+        idealClock = min(idealClock + dt, r.seconds)
+        ideal = if (r.zoomingIn) shown else r.at(idealClock) + idealRest * (1.0 - idealClock / r.seconds)
         if (next < r.seconds) return true
         ramp = null
         residual = 0.0
@@ -886,6 +908,16 @@ class ZoomSyncModel {
                 residualVelocity = 0.0
             }
         }
+        if (idealRest != 0.0 || idealSpeed != 0.0) {
+            val k = idealSpeed + CATCH_UP_RATE * idealRest
+            val e = exp(-CATCH_UP_RATE * dt)
+            idealSpeed = (k - CATCH_UP_RATE * (idealRest + k * dt)) * e
+            idealRest = (idealRest + k * dt) * e
+            if (abs(idealRest) < 0.0006 && abs(idealSpeed) < 0.02) {
+                idealRest = 0.0
+                idealSpeed = 0.0
+            }
+        }
         var v = goal + residual
         val speed = if (lastWant.isNaN() || dt < 0.001) 0.0 else (want - lastWant) / dt
         if (!shown.isNaN() && dt > 0.001 && v < shown && nowNs - startedNs >= OPENING_NS) {
@@ -904,6 +936,12 @@ class ZoomSyncModel {
         }
         lastWant = want
         shown = v
+        // A zoom fermo, e finché il mirino è al passo, le due cose sono la stessa
+        ideal = if (residual == 0.0) v else min(v, goal + idealRest)
+        if (residual == 0.0) {
+            idealRest = 0.0
+            idealSpeed = 0.0
+        }
     }
 
     /**
