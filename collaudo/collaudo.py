@@ -1308,7 +1308,8 @@ def t_shot_right_after(p):
             raise Fail(f"{rid} e subito lo scatto: nessuna foto")
         i = good_photo(p, got[0])
         out.append(f"{rid[3:]} {i['w']}x{i['h']}")
-        time.sleep(1.5)
+        # I social dello scatto arrivano al posto dei nomi e dopo sei secondi se ne vanno: il prossimo tocco deve trovare i nomi
+        time.sleep(8.5)
         p.vf = None
         p.check_live("dopo " + rid, 12)
         check_bar(p, "dopo " + rid)

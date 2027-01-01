@@ -6303,14 +6303,23 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         })
     }
 
+    /** Com'era fatto lo schermo quando sono arrivate le misure delle sue barre. */
+    private var insetsFor = 0
+
     /** True se sono cambiate. */
     private fun takeInsets(windowInsets: WindowInsetsCompat): Boolean {
+        val screen = resources.configuration.run { screenWidthDp * 10_000 + screenHeightDp }
+        // Se sullo stesso schermo una barra sparisce del tutto è Android che la sta rifacendo: torna subito, e intanto i tasti restano dove
+        // sono. Su un telefono emulato si sono visti scendere tutti e poi risalire
+        val same = insetsKnown && screen == insetsFor
+        insetsFor = screen
+        fun held(now: Int, before: Int) = if (now == 0 && same) before else now
         // Anche con l'ora nascosta il suo posto resta contato: i tasti non si devono muovere quando sparisce
         val bars = windowInsets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.systemBars())
         val hole = windowInsets.getInsets(WindowInsetsCompat.Type.displayCutout())
-        val top = max(bars.top, hole.top)
-        val bottom = max(bars.bottom, hole.bottom)
-        val gesture = windowInsets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.mandatorySystemGestures()).bottom
+        val top = held(max(bars.top, hole.top), insetTopPx)
+        val bottom = held(max(bars.bottom, hole.bottom), insetBottomPx)
+        val gesture = held(windowInsets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.mandatorySystemGestures()).bottom, insetGesturePx)
         if (top == insetTopPx && bottom == insetBottomPx && gesture == insetGesturePx) return false
         insetTopPx = top
         insetBottomPx = bottom
@@ -6320,8 +6329,8 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun applySystemBarInsets() {
         ViewCompat.setOnApplyWindowInsetsListener(binding.rootLayout) { _, windowInsets ->
-            insetsKnown = true
             if (takeInsets(windowInsets)) stage = null
+            insetsKnown = true
             if (stage == null) binding.rootLayout.post { buildStage() }
             windowInsets
         }

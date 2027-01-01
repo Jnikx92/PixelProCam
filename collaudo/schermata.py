@@ -43,13 +43,20 @@ def by_desc(p, text, nodes=None):
 
 
 def tap_desc(p, text, sec=6, settle=0.9):
+    """Si tocca solo quando sta fermo: sul telefono emulato un pannello ci mette due secondi ad aprirsi, e il tocco finirebbe su un'altra voce."""
     end = time.time() + sec
+    last = None
     while True:
         n = by_desc(p, text)
-        if n:
+        if n and last and abs(n.cx - last[0]) + abs(n.cy - last[1]) <= 2:
             p.tap_xy(n.cx, n.cy)
             time.sleep(settle)
             return n
+        if n:
+            last = (n.cx, n.cy)
+            end = max(end, time.time() + 4)
+            time.sleep(0.2)
+            continue
         if time.time() > end:
             raise Fail(f"«{text}» non compare")
         time.sleep(0.4)
@@ -537,11 +544,18 @@ def t_open(p):
     pic(p, "foto_4_3")
     began = re.search(r"TotalTime: (\d+)", p.started or "")
     i = good_photo(p, p.shoot()[0])
-    time.sleep(1.0)
-    pic(p, "dopo_lo_scatto_social")
-    # Su un telefono emulato la foto può arrivare anche dopo parecchi secondi, e i social compaiono con lei
-    nodes = comes(p, "quickShareDock", "dopo lo scatto i social non compaiono")
-    time.sleep(6.5)
+    # Restano sei secondi, e leggere la schermata può prenderne di più: si guarda la fotografia, dove c'è il verde di WhatsApp
+    end = time.time() + 22
+    while True:
+        img = np.asarray(pic(p, "dopo_lo_scatto_social").convert("RGB"), dtype=np.int16)
+        row = img[p.box43[3] + 10:p.box43[3] + int(90 * p.dens)]
+        green = (np.abs(row - np.array([37, 211, 102])).max(axis=2) < 26).sum()
+        if green > 300:
+            break
+        if time.time() > end:
+            raise Fail("dopo lo scatto i social non compaiono")
+        time.sleep(0.5)
+    time.sleep(7.5)
     if p.find("quickShareDock"):
         raise Fail("i social non se ne vanno da soli")
     fresh(p)
