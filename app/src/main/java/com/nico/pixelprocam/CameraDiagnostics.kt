@@ -207,9 +207,11 @@ object CameraDiagnostics {
         val map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
         if (map != null) {
             line("mirino") { topSizes(map.getOutputSizes(SurfaceTexture::class.java), 6) }
-            line("mirino 1440x1080 fps max") {
-                val ns = map.getOutputMinFrameDuration(SurfaceTexture::class.java, Size(1440, 1080))
-                if (ns > 0L) String.format(Locale.US, "%.1f", 1e9 / ns) else null
+            line("mirino, immagini al secondo") {
+                val all = map.getOutputSizes(SurfaceTexture::class.java).orEmpty().map { it to map.getOutputMinFrameDuration(SurfaceTexture::class.java, it) }
+                fun names(list: List<Pair<Size, Long>>) = list.sortedByDescending { it.first.width * it.first.height }.joinToString { "${it.first.width}x${it.first.height}" }
+                val fast = all.filter { it.second in 1L..17_200_000L }
+                "60: ${names(fast).ifEmpty { "nessuna" }}; 30: ${names(all.filter { it.second > 17_200_000L && it.first.width >= 1200 })}"
             }
             line("JPEG") { topSizes(map.getOutputSizes(ImageFormat.JPEG), 5) }
             line("YUV") { topSizes(map.getOutputSizes(ImageFormat.YUV_420_888), 4) }

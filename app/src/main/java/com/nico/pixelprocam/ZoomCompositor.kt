@@ -57,6 +57,7 @@ class ZoomCompositor(
         private const val FADE_BUSY = 0.10f
         /** Nel filmato, a lente appena cambiata: quanto può mancare ai bordi, che intanto copre l'immagine di prima (ln). */
         private const val FILM_COVER = 0.15
+        private const val FILM_REACH = 0.50
         // Finito uno sguardo largo, per quanto possono ancora arrivare immagini di quello zoom
         private const val GLANCE_TAIL_NS = 700_000_000L
         // Dopo l'ultimo cambio di zoom si continua a guardare per un po': la lente nuova può arrivare in ritardo
@@ -612,6 +613,8 @@ class ZoomCompositor(
     /** Ora dello scatto dell'immagine mostrata. */
     val shownTs: Long get() = look.slot?.ts ?: 0L
 
+    val frameSize: String get() = "${bufferW}x$bufferH"
+
     fun isSetFor(w: Int, h: Int): Boolean = w == bufferW && h == bufferH && slots.isNotEmpty()
 
     /** Crea programmi e memoria. Lancia un'eccezione se il telefono non lo permette. */
@@ -1035,7 +1038,7 @@ class ZoomCompositor(
         if (rushing || s.label != c.to || s.ts - c.ts > TINT_LATEST_NS) lensStep = null
         else if (s.ts - c.ts >= TINT_NS) {
             lensStep = null
-            memory.learnTint(c.from, c.to, DoubleArray(3) { s.tone[it] - c.tone[it] })
+            memory.learnTint(c.from, c.to, DoubleArray(3) { s.tone[it] - c.tone[it] }, System.nanoTime())
         }
     }
 
@@ -1586,10 +1589,27 @@ class ZoomCompositor(
             } catch (_: Throwable) {
                 null
             }
-            val finish = Runnable { if (born == generation && comparison === c) conclude(c, m) }
+            val finish = Runnable {
+                if (born == generation && comparison === c) {
+                    noteAnswer(System.nanoTime() - c.askedNs)
+                    conclude(c, m)
+                }
+            }
             if (worker != null) onAligned(finish) else finish.run()
         }
         if (worker != null) worker.execute(job) else job.run()
+    }
+
+    /** Quanto passa da quando si chiede un confronto a quando se ne ha l'esito: di solito e al massimo (ns). */
+    @Volatile var answerNs = 0.0
+        private set
+    @Volatile var longestAnswerNs = 0L
+        private set
+
+    private fun noteAnswer(ns: Long) {
+        if (ns !in 1L..1_000_000_000L) return
+        answerNs = if (answerNs == 0.0) ns.toDouble() else answerNs + (ns - answerNs) * 0.05
+        longestAnswerNs = max(longestAnswerNs, ns)
     }
 
     /** Il fotogramma si mette dove dice l'immagine, o accanto a quello prima se la scena non basta per capirlo. */
@@ -1986,7 +2006,10 @@ class ZoomCompositor(
         }
         val wall = fresh.zoom + fresh.shift
         val changed = before != null && fresh.view != before.view
-        val shown = model.film.next(clock, wall, fresh.shift, if ((changed || b.oldValid) && !rushing) FILM_COVER else 0.0)
+        // Stringendo, la lente nuova può arrivare quando il filmato è ancora più largo di lei. Il bordo lo copre l'immagine di prima, che
+        // arrivava più in là: saltare subito al campo della nuova, e poi aspettare, nei filmati del telefono si vedeva come uno strappo
+        val lent = if (changed) wall - l.shownLog else if (b.oldValid) wall - b.oldZoomLog else 0.0
+        val shown = model.film.next(clock, wall, fresh.shift, if (rushing) 0.0 else if (changed || b.oldValid) lent.coerceIn(FILM_COVER, FILM_REACH) else 0.0)
         val span = exp(wall - shown)
         val free = b.oldAlpha < 0.02f
         when {
@@ -2121,7 +2144,7 @@ class ZoomCompositor(
         if (!films) return null
         val zone = zoneOf(0.0)
         val main = (if (named) memory.home(zone) else "fascia$zone") ?: return null
-        return if (label == main) null else memory.evenOut(main, label)
+        return if (label == main) null else memory.evenOut(main, label, System.nanoTime())
     }
 
     /** Correzione di luce e colori per l'immagine della fotocamera così com'è, a zoom fermo. */

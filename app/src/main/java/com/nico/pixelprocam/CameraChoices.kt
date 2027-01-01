@@ -61,6 +61,34 @@ object CameraChoices {
     fun nightVideoRange(ranges: Collection<Fps>, cap: Int): Fps? =
         ranges.filter { it.high == cap && it.low < cap && (cap <= 30 || it.low >= 24) }.minByOrNull { it.low } ?: videoRange(ranges, cap)
 
+    /**
+     * Misura delle immagini del mirino: abbastanza nitida per lo schermo ma, prima di tutto, capace di 60 al secondo. In 4:3 molte
+     * fotocamere ci arrivano solo con alcune misure: la solita 1440x1080 sul Pixel 11 Pro XL si ferma a 30. [offered] = misure
+     * offerte, ognuna con il tempo minimo tra due immagini (ns). Se nessuna ci arriva resta la solita.
+     */
+    fun previewSize(offered: Collection<Pair<Dim, Long>>, wide: Boolean): Dim {
+        val usual = if (wide) Dim(1920, 1080) else Dim(1440, 1080)
+        val fast = offered.filter { (d, ns) ->
+            abs(d.ratio - usual.ratio) < 0.02f && maxOf(d.w, d.h) in 1280..2100 && ns in 1L..FAST_FRAME_NS
+        }.map { it.first }
+        if (fast.isEmpty() || usual in fast || offered.any { it.first == usual && it.second <= 0L }) return usual
+        return fast.minBy { abs(maxOf(it.w, it.h) - usual.w) }
+    }
+
+    private const val FAST_FRAME_NS = 17_200_000L
+
+    /**
+     * Velocità del mirino in Foto. Fissa a 60, se ci arriva: con l'intervallo 15-60 il telefono preferisce pose lunghe e in casa, la
+     * sera, scende a 30 e poi a 15. Con poca luce si torna a 30, al buio si può rallentare fino a 24 ma non oltre.
+     */
+    fun photoRange(ranges: Collection<Fps>, reaches60: Boolean, dim: Boolean, dark: Boolean): Fps? {
+        val fixed60 = ranges.filter { it.high in 58..60 && it.low >= 58 }.maxByOrNull { it.low }
+        if (reaches60 && !dim && !dark && fixed60 != null) return fixed60
+        val fixed30 = ranges.firstOrNull { it.low == 30 && it.high == 30 }
+        val calm = ranges.filter { it.high == 30 && it.low in 20..24 }.maxByOrNull { it.low }
+        return (if (dark) calm ?: fixed30 else fixed30 ?: calm) ?: ranges.filter { it.high >= 30 && it.low >= 10 }.minByOrNull { it.high }
+    }
+
     // ---------------------------------------------------------------------------------------------- foto
 
     /**

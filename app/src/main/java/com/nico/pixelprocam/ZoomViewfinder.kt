@@ -138,10 +138,14 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
     /** Quanti confronti tra immagini, quanti senza esito, e quali lenti dichiara il telefono. */
     val comparisons: String
         get() = String.format(
-            Locale.US, "%d confronti, %d non riusciti, lettura %.1f ms (massimo %.1f), lenti dichiarate %s",
+            Locale.US, "%d confronti, %d non riusciti, lettura %.1f ms (massimo %.1f), risposta dopo %.0f ms (massimo %.0f), lenti dichiarate %s",
             compositor.compared, compositor.unclear, compositor.readNs / 1e6, compositor.longestReadNs / 1e6,
+            compositor.answerNs / 1e6, compositor.longestAnswerNs / 1e6,
             synchronized(compositor.declared) { compositor.declared.joinToString(" ").ifEmpty { "nessuna" } }
         )
+    /** Misura delle immagini che arrivano davvero dalla fotocamera, e con quanto anticipo si chiede ogni lente: per la diagnostica. */
+    val frameSize: String get() = compositor.frameSize
+    val wakes: String get() = model.lensWakes().joinToString(" ") { String.format(Locale.US, "%.0f", it * 1000) }.ifEmpty { "-" } + " ms"
     /** Che cosa si vede adesso. Solo dal thread di [executor]. */
     fun describe(): String = compositor.describe()
     /** Movimenti del telefono: servono alla miniatura quando le immagini non bastano. */

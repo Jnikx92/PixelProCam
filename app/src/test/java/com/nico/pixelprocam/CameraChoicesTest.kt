@@ -254,6 +254,39 @@ class CameraChoicesTest {
     }
 }
 
+/** Il mirino in Foto: prima di tutto fluido. */
+class ViewfinderRateTest {
+
+    private fun fps(vararg r: Pair<Int, Int>) = r.map { CameraChoices.Fps(it.first, it.second) }
+    private val pixel = fps(15 to 15, 24 to 24, 15 to 30, 24 to 30, 30 to 30, 15 to 60, 60 to 60)
+
+    @org.junit.Test
+    fun `tra le misure del mirino vince quella che arriva a 60`() {
+        val slow = 33_333_333L
+        val quick = 16_666_666L
+        fun d(w: Int, h: Int) = CameraChoices.Dim(w, h)
+        val offered = listOf(d(4080, 3064) to slow, d(1920, 1440) to quick, d(1600, 1200) to quick, d(1440, 1080) to slow, d(1280, 960) to quick, d(1920, 1080) to quick, d(1024, 768) to quick)
+        org.junit.Assert.assertEquals(d(1600, 1200), CameraChoices.previewSize(offered, wide = false))
+        org.junit.Assert.assertEquals(d(1920, 1080), CameraChoices.previewSize(offered, wide = true))
+        val none = offered.filter { it.first.ratio > 1.5f || it.second == slow }
+        org.junit.Assert.assertEquals("nessuna ci arriva", d(1440, 1080), CameraChoices.previewSize(none, wide = false))
+        org.junit.Assert.assertEquals("non lo dice", d(1440, 1080), CameraChoices.previewSize(listOf(d(1440, 1080) to 0L, d(1280, 960) to quick), wide = false))
+        org.junit.Assert.assertEquals(d(1440, 1080), CameraChoices.previewSize(emptyList(), wide = false))
+    }
+
+    @org.junit.Test
+    fun `in casa 60 con poca luce 30 al buio non meno di 24`() {
+        fun range(reaches: Boolean, dim: Boolean = false, dark: Boolean = false, all: List<CameraChoices.Fps> = pixel) =
+            CameraChoices.photoRange(all, reaches, dim, dark)?.let { it.low to it.high }
+        org.junit.Assert.assertEquals(60 to 60, range(true))
+        org.junit.Assert.assertEquals(30 to 30, range(false))
+        org.junit.Assert.assertEquals(30 to 30, range(true, dim = true))
+        org.junit.Assert.assertEquals(24 to 30, range(true, dim = true, dark = true))
+        org.junit.Assert.assertEquals("un telefono che offre poco", 15 to 30, range(true, all = fps(15 to 30)))
+        org.junit.Assert.assertNull(range(true, all = emptyList()))
+    }
+}
+
 /** Ogni modalità ricorda le sue scelte, dietro e davanti. */
 class ModeChoicesTest {
 

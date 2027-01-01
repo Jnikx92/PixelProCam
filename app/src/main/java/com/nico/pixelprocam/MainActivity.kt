@@ -438,15 +438,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var supportsPreviewStabilization: Boolean = false
     private var supportsZoomSettingsOverride: Boolean = false
     @Volatile private var activePhotoPreviewFpsRange: Range<Int>? = null
-    private val photoLensBestFpsCache = mutableMapOf<String, Range<Int>>()
-    @Volatile private var fpsProbeLensKey: String? = null
-    @Volatile private var fpsProbeTierIndex: Int = 0
-    @Volatile private var fpsProbeLadder: List<Range<Int>> = emptyList()
-    @Volatile private var fpsProbeWarmupFrames: Int = 0
-    @Volatile private var fpsProbeSampleCount: Int = 0
-    @Volatile private var fpsProbeFrameMsSum: Float = 0f
-    @Volatile private var fpsProbeReportedLowHits: Int = 0
-    @Volatile private var fpsProbeLockedForKey: Boolean = false
     @Volatile private var lastPreviewFrameUptimeNs: Long = 0L
     private var lastAppliedRenderMatrixValues: FloatArray? = null
     private var supportsHqAberration: Boolean = false
@@ -467,6 +458,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var antiFlickerMode: Int? = null
     private var supportsAwbLock: Boolean = false
     private var opticalStabilizationEnabled: Boolean = true
+    /** Stabilizzazione della sessione video in corso; null = nessuna. */
+    private var steadyMode: Int? = null
 
     // Qualità Massima Foto/Video, Motore Uniformazione Colore Multi-Lente & Fluidità Low-Light Automatica
     private var maxMediaQualityEnabled: Boolean = true
@@ -637,6 +630,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private val shotLog = ShotLog()
     @Volatile private var lastAfState: Int = CaptureResult.CONTROL_AF_STATE_INACTIVE
     @Volatile private var lastAeState: Int = CaptureResult.CONTROL_AE_STATE_INACTIVE
+    /** La lente si sta spostando adesso per mettere a fuoco. */
+    @Volatile private var lensMoving = false
     @Volatile private var lastTelemetryMs: Long = 0L
     /** Quando è arrivato il primo dato della fotocamera dopo l'aggancio. */
     @Volatile private var firstTelemetryMs: Long = 0L
@@ -2671,14 +2666,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             photoAspectStrategy
         }
 
-        // Risoluzione mirino calibrata su 1080p (1440x1080 in 4:3, 1920x1080 in 16:9):
-        // nitidezza piena sullo schermo, 2-3x meno banda GPU/TextureView e sblocco frame rate nativo 60fps.
-        // Gli scatti salvati usano captureResolutionSelector a piena risoluzione (12 MP / 50 MP / 42 MP).
-        val targetPreviewSize = if (isVideoPipeline || photoAspectRatio == PhotoAspectRatio.RATIO_16_9) {
-            Size(1920, 1080)
-        } else {
-            Size(1440, 1080)
-        }
+        // Mirino attorno a 1080 punti di lato corto: nitido sullo schermo e leggero. Tra le misure offerte si prende quella che arriva
+        // a 60 immagini al secondo. Gli scatti salvati usano captureResolutionSelector, a piena risoluzione
+        val wideFrame = isVideoPipeline || photoAspectRatio == PhotoAspectRatio.RATIO_16_9
+        val targetPreviewSize = facts?.previewSize(wideFrame) ?: if (wideFrame) Size(1920, 1080) else Size(1440, 1080)
         val isUsingVendorExtension = !isVideoPipeline && activeExtensionMode != ExtensionMode.NONE
 
         val previewResolutionSelector = if (isUsingVendorExtension) {
@@ -2773,9 +2764,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         } else {
             null
         }
-        resetPhotoFpsProbeState()
+        lastPreviewFrameUptimeNs = 0L
         val photoPreviewFpsRange = if (!isVideoPipeline && !isUsingVendorExtension && !simpleSession) {
-            resolvePhotoPreviewFpsRange(provider, effectiveSelector, targetPreviewSize)
+            photoPreviewRange(facts, targetPreviewSize)
         } else {
             null
         }
@@ -2784,7 +2775,15 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         // Chiedere una stabilizzazione che la fotocamera non ha può far fallire la sessione. Dove manca non va
         // nemmeno detto "no": CameraX spegnerebbe anche quella del video.
         val stabilizeVideo = !simpleSession && videoLimits?.stabilization == true
-        val stabilizePreview = isVideoPipeline && !simpleSession && facts?.previewStabilization == true
+        // Con la stabilizzazione del mirino CameraX si ferma a 1440p: il 4K scelto nelle impostazioni diventava Full HD senza dirlo
+        val wants4k = isVideoMode && videoTargetSize().first > 1920
+        val stabilizePreview = isVideoPipeline && !simpleSession && !wants4k && facts?.previewStabilization == true
+        steadyMode = when {
+            !isVideoPipeline || simpleSession -> null
+            stabilizePreview -> CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_PREVIEW_STABILIZATION
+            stabilizeVideo -> CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON
+            else -> null
+        }
         if (isVideoPipeline) {
             if (stabilizePreview) {
                 previewBuilder.setPreviewStabilizationEnabled(true)
@@ -3087,7 +3086,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         }
                     }
                     val fallbackCapture = fbCaptureBuilder.build().also { imageCapture = it }
-                    val fallbackRange = resolveBestAdaptive60FallbackRange(provider, fallbackSelector)
+                    val fallbackRange = photoRangeNow() ?: Range(30, 30)
                     val fbPreviewBuilder = Preview.Builder()
                         .setResolutionSelector(previewResolutionSelector)
                         .setTargetRotation(getCurrentDisplayRotation())
@@ -3492,7 +3491,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     /**
      * Esegue [action] appena fuoco ed esposizione sono fermi, cioè quasi sempre subito. Aspetta al massimo
-     * [focusTimeoutMs] per il fuoco e 160 ms per la luce.
+     * [focusTimeoutMs] per il fuoco, e solo finché la lente si sposta: cercando il fuoco il telefono resta "in ricerca" anche quando
+     * l'ha già trovato, e sul Pixel 11 Pro XL ogni scatto partiva 0,1-0,35 s dopo il tocco. Per la luce 80 ms.
      */
     private fun whenCameraSettles(focusTimeoutMs: Long, action: () -> Unit) {
         val started = SystemClock.elapsedRealtime()
@@ -3501,12 +3501,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 val now = SystemClock.elapsedRealtime()
                 val waited = now - started
                 val fresh = activeExtensionMode == ExtensionMode.NONE && now - lastTelemetryMs < 400L
-                val focusing = fresh && continuousAutoFocusEnabled && manualFocusDist == null && minFocusDistance > 0f &&
+                val focusing = fresh && lensMoving && continuousAutoFocusEnabled && manualFocusDist == null && minFocusDistance > 0f &&
                     (lastAfState == CaptureResult.CONTROL_AF_STATE_PASSIVE_SCAN ||
                         lastAfState == CaptureResult.CONTROL_AF_STATE_ACTIVE_SCAN)
                 val metering = fresh && manualIso == null && manualShutterNs == null &&
                     lastAeState == CaptureResult.CONTROL_AE_STATE_SEARCHING
-                if ((focusing && waited < focusTimeoutMs) || (metering && waited < 160L)) {
+                if ((focusing && waited < focusTimeoutMs) || (metering && waited < 80L)) {
                     mainHandler.postDelayed(this, 12L)
                 } else {
                     action()
@@ -3686,205 +3686,34 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         refreshScreen()
     }
 
-    private fun resetPhotoFpsProbeState() {
-        fpsProbeLensKey = null
-        fpsProbeTierIndex = 0
-        fpsProbeLadder = emptyList()
-        fpsProbeWarmupFrames = 0
-        fpsProbeSampleCount = 0
-        fpsProbeFrameMsSum = 0f
-        fpsProbeReportedLowHits = 0
-        fpsProbeLockedForKey = false
-        lastPreviewFrameUptimeNs = 0L
-    }
-
-    private fun buildLockedPhotoFpsLadder(
-        availableRanges: List<Range<Int>>,
-        allow60Fps: Boolean,
-        preferAdaptive60: Boolean = false
-    ): List<Range<Int>> {
-        val ladder = mutableListOf<Range<Int>>()
-        if (availableRanges.isEmpty()) {
-            if (allow60Fps) {
-                if (preferAdaptive60) {
-                    ladder.add(Range(30, 60))
-                    ladder.add(Range(60, 60))
-                } else {
-                    ladder.add(Range(60, 60))
-                    ladder.add(Range(30, 60))
-                }
-            }
-            ladder.add(Range(30, 30))
-            return ladder
-        }
-        if (allow60Fps) {
-            val strict60 = availableRanges.firstOrNull { it.lower == 60 && it.upper == 60 }
-            // Include TUTTI i range adattivi 60 fps esposti dai Pixel (es. [30,60], [24,60], [15,60], [12,60])
-            val adaptive60s = availableRanges
-                .filter { it.upper >= 58 && it.lower in 12..59 }
-                .sortedWith(compareByDescending<Range<Int>> { it.lower }.thenByDescending { it.upper })
-
-            if (preferAdaptive60) {
-                // Con Ultra HDR 10-bit attivo: priorità al range adattivo 60 fps (accettato dall'HAL senza scendere a 30 fps!)
-                adaptive60s.forEach { if (it !in ladder) ladder.add(it) }
-                strict60?.let { if (it !in ladder) ladder.add(it) }
-            } else {
-                strict60?.let { ladder.add(it) }
-                adaptive60s.forEach { if (it !in ladder) ladder.add(it) }
-            }
-        }
-        availableRanges.firstOrNull { it.lower == 30 && it.upper == 30 }
-            ?.let { if (it !in ladder) ladder.add(it) }
-        availableRanges.filter { it.upper in 30..35 && it.lower in 24..29 }
-            .maxByOrNull { it.lower }
-            ?.let { if (it !in ladder) ladder.add(it) }
-        if (ladder.isEmpty()) {
-            availableRanges.filter { it.upper >= 30 }
-                .maxWithOrNull(compareBy<Range<Int>> { it.lower }.thenBy { it.upper })
-                ?.let { ladder.add(it) }
-        }
-        return ladder
-    }
-
-    private fun getPhotoFpsCacheKey(lensTag: String): String {
-        val camTag = if (isFrontCamera) "F" else "R"
-        val resTag = if (shouldUseHighResPhotoCapture()) "HI" else "12"
-        val uhdrTag = if (ultraHdrEnabled && (!shouldUseHighResPhotoCapture() || activePhotoUsingUltraHdr)) "UHDR" else "SDR"
-        return "${camTag}_${lensTag}_${photoAspectRatio.name}_${resTag}_${uhdrTag}"
-    }
-
-    /**
-     * Mirino fino a 60 fps, che con poca luce rallenta. Dove il telefono lo offre si ferma a 24, come la Fotocamera Pixel:
-     * a 15 il mirino si muove a scatti, e lo scatto guadagnerebbe solo mezzo diaframma ma con più mosso.
-     */
-    private val calmestPreviewRange = compareBy<Range<Int>> { it.lower !in 20..24 }
-        .thenBy { abs(it.lower - 15) }.thenByDescending { it.upper }
-
-    private fun resolveBestAdaptive60FallbackRange(
-        provider: ProcessCameraProvider,
-        selector: CameraSelector
-    ): Range<Int> {
-        val directRanges = try {
-            val preInfo = provider.getCameraInfo(selector)
-            val c2 = Camera2CameraInfo.from(preInfo)
-            c2.getCameraCharacteristic(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
-                ?.toList()
-                .orEmpty()
-        } catch (_: Exception) {
-            emptyList()
-        }
-        val candidates = if (directRanges.isNotEmpty()) directRanges else activeAvailableFpsRanges
-        val adaptive60 = candidates
-            .filter { it.upper >= 58 && it.lower in 10..30 }
-            .minWithOrNull(calmestPreviewRange)
-            ?: candidates
-                .filter { it.upper >= 58 && it.lower in 31..59 }
-                .minByOrNull { it.lower }
-        if (adaptive60 != null) return adaptive60
-        return candidates.firstOrNull { it.lower == 30 && it.upper == 30 } ?: Range(30, 30)
-    }
-
-    // Risolve il range FPS ottimale per il mirino Foto controllando la durata minima reale del frame
-    // per la risoluzione di preview e la cache verificata per singola lente (evita rigetti silenziosi HAL -> 15 fps!).
-    private fun resolvePhotoPreviewFpsRange(
-        provider: ProcessCameraProvider,
-        selector: CameraSelector,
-        targetPreviewSize: Size
-    ): Range<Int>? {
-        if (activeExtensionMode != ExtensionMode.NONE) return null
+    /** Quante immagini al secondo chiedere al mirino in Foto. Null = decide il telefono (Notturna, posa lunga). */
+    private fun photoPreviewRange(facts: CameraFacts?, size: Size): Range<Int>? {
+        if (activeExtensionMode != ExtensionMode.NONE || facts == null) return null
         if (currentPhotoMode == PhotoMode.NIGHT || currentPhotoMode == PhotoMode.LONG_EXPOSURE) return null
-
-        val initialLensTag = when {
-            isFrontCamera -> "Front"
-            selectedRearSensor != RearSensorSlot.AUTO -> selectedRearSensor.shortLabel
-            else -> when (zoomToOpticalZone(desiredZoomRatio)) {
-                0 -> RearSensorSlot.ULTRAWIDE.shortLabel
-                2 -> RearSensorSlot.TELEPHOTO.shortLabel
-                else -> RearSensorSlot.MAIN.shortLabel
-            }
-        }
-        val initialCacheKey = getPhotoFpsCacheKey(initialLensTag)
-        photoLensBestFpsCache[initialCacheKey]?.let { cached ->
-            fpsProbeLensKey = initialCacheKey
-            fpsProbeLockedForKey = true
-            return cached
-        }
-
-        var previewSupports60Hz = true
-        val directRanges = try {
-            val preInfo = provider.getCameraInfo(selector)
-            val c2 = Camera2CameraInfo.from(preInfo)
-            val streamMap = c2.getCameraCharacteristic(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-            if (streamMap != null) {
-                val sizes = streamMap.getOutputSizes(SurfaceTexture::class.java).orEmpty()
-                val matchedSize = sizes.minByOrNull {
-                    abs(it.width - targetPreviewSize.width) + abs(it.height - targetPreviewSize.height)
-                }
-                if (matchedSize != null) {
-                    val minDurNs = streamMap.getOutputMinFrameDuration(SurfaceTexture::class.java, matchedSize)
-                    if (minDurNs > 18_500_000L) {
-                        previewSupports60Hz = false
-                    }
-                }
-            }
-            c2.getCameraCharacteristic(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
-                ?.toList()
-                .orEmpty()
-        } catch (_: Exception) {
-            emptyList()
-        }
-
-        val slotForZoom = when {
-            isFrontCamera -> null
-            selectedRearSensor != RearSensorSlot.AUTO -> selectedRearSensor
-            else -> when (zoomToOpticalZone(desiredZoomRatio)) {
-                0 -> RearSensorSlot.ULTRAWIDE
-                2 -> RearSensorSlot.TELEPHOTO
-                else -> RearSensorSlot.MAIN
-            }
-        }
-        val sensorRanges = slotForZoom?.let { discoveredRearSensors[it]?.supportedFpsRanges }.orEmpty()
-        val candidates = when {
-            directRanges.isNotEmpty() -> directRanges
-            sensorRanges.isNotEmpty() -> sensorRanges
-            else -> activeAvailableFpsRanges
-        }
-        // Stile Fotocamera Pixel: un UNICO range adattivo 60 Hz condiviso da TUTTE le lenti (0,5x / 1x / 2x / 5x / 10x),
-        // impostato UNA SOLA VOLTA al bind e MAI mutato durante i cambi lente (elimina al 100% i freeze HAL da 180-258 ms!).
-        val unifiedAdaptive60 = if (previewSupports60Hz) {
-            candidates
-                .filter { it.upper >= 58 && it.lower in 10..30 }
-                .minWithOrNull(calmestPreviewRange)
-                ?: candidates
-                    .filter { it.upper >= 58 && it.lower in 31..59 }
-                    .minByOrNull { it.lower }
-        } else {
-            null
-        }
-        val chosen = unifiedAdaptive60
-            ?: candidates.firstOrNull { it.upper >= 30 && it.lower in 10..30 }
-            ?: buildLockedPhotoFpsLadder(
-                availableRanges = candidates,
-                allow60Fps = previewSupports60Hz,
-                preferAdaptive60 = true
-            ).firstOrNull()
-        fpsProbeLensKey = initialCacheKey
-        fpsProbeLadder = chosen?.let { listOf(it) } ?: emptyList()
-        fpsProbeTierIndex = 0
-        fpsProbeLockedForKey = true
-        return chosen
+        // Una sola per tutte le lenti, decisa qui: cambiarla a metà di uno zoom fermerebbe il mirino
+        photoRanges = facts.fps
+        photoReaches60 = CameraChoices.streamReaches(facts.minFrameNs(size.width, size.height), 60)
+        return photoRangeNow()
     }
 
-    // In modalità Foto NON mutiamo mai CONTROL_AE_TARGET_FPS_RANGE al volo sui cambi lente (evita il flush
-    // della pipeline Camera2 Tensor che causava i freeze da 180-258 ms su 0,5x e 10x).
-    private fun evaluatePhotoPreviewFpsTelemetry(
-        physId: String?,
-        frameDurNs: Long?,
-        reportedAeRange: Range<Int>?
-    ) {
-        // Range adattivo unificato già bloccato al bind: zero chiamate setCaptureRequestOptions durante i cambi lente!
-        return
+    /** La luce è cambiata: si va a 60 immagini al secondo, o si torna a 30 per farne entrare di più. */
+    private fun retunePhotoRate() {
+        if (isVideoMode || isCapturing || zoomAnimator != null || zoomFollower?.model?.isSteady(System.nanoTime()) == false) return
+        val next = photoRangeNow() ?: return
+        if (next == activePhotoPreviewFpsRange) return
+        viewfinderLog?.note("mirino da ${activePhotoPreviewFpsRange} a $next immagini al secondo")
+        activePhotoPreviewFpsRange = next
+        applyCamera2ProControls()
     }
+
+    private var photoReaches60 = false
+    private var photoRanges: List<CameraChoices.Fps> = emptyList()
+
+    /** L'intervallo di immagini al secondo del mirino in Foto con la luce che c'è. */
+    private fun photoRangeNow(): Range<Int>? = CameraChoices.photoRange(
+        photoRanges, photoReaches60,
+        dim = lowLightFluidityEngine.getCurrentTier() == LowLightFluidityEngine.LightTier.LOW_LIGHT, dark = isVeryDark()
+    )?.let { Range(it.low, it.high) }
 
     /**
      * Intervallo di fps per un video, preso solo tra quelli che QUESTA fotocamera dichiara. Null = decide il telefono.
@@ -4526,6 +4355,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         if (stored.isNotEmpty() && follower.lensMemory.save().isEmpty()) {
             follower.lensMemory.restore(stored)
             follower.model.usualLatencyNs = follower.lensMemory.latencyNs
+            follower.model.usualWakes = follower.lensMemory.wakesNs
         }
         syncHand()
     }
@@ -4564,6 +4394,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun keepLensMemory() {
         val follower = zoomFollower ?: return
         follower.model.usualLatencyNs.let { if (it > 0L) follower.lensMemory.latencyNs = it }
+        follower.lensMemory.wakesNs = follower.model.usualWakes
         val learned = follower.lensMemory.save()
         if (learned.isEmpty()) return
         if (follower === zoomSyncProcessor?.viewfinder) lensMemory = learned else lensMemoryVideo = learned
@@ -4754,7 +4585,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         fun cameraAt(r: ZoomRamp, seconds: Double): Float {
             val latency = (rampSync?.model?.latencyMs() ?: 150f) / 1000.0
-            return exp(r.cameraAt(seconds, latency, rampLenses, cameraFrom)).toFloat()
+            return exp(r.cameraAt(seconds, latency, rampLenses, cameraFrom, rampSync?.model?.lensWakes())).toFloat()
         }
 
         // Impulso iniziale immediato a t=0 (elimina il lag morto di 100-150ms in partenza su tutti i cambi lente!)
@@ -5794,6 +5625,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
             result.get(CaptureResult.CONTROL_AF_STATE)?.let { lastAfState = it }
             result.get(CaptureResult.CONTROL_AE_STATE)?.let { lastAeState = it }
+            lensMoving = result.get(CaptureResult.LENS_STATE) != CaptureResult.LENS_STATE_STATIONARY
             lastTelemetryMs = SystemClock.elapsedRealtime()
             if (firstTelemetryMs == 0L) firstTelemetryMs = lastTelemetryMs
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
@@ -5857,8 +5689,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 else -> "1x"
             }
 
-            evaluatePhotoPreviewFpsTelemetry(activePhysId, frameDurNs, reportedAeRange)
-
             val activeSlotForLight = getCurrentActiveLensColorSlot()
             val fallbackAperture = when (activeSlotForLight) {
                 LensColorHarmonizer.LensSlot.ULTRAWIDE -> activePixelLensProfile.ultrawide.aperture
@@ -5904,8 +5734,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     mainHandler.removeCallbacks(applyLowLightControlsRunnable)
                     mainHandler.post(applyLowLightControlsRunnable)
                 }
-                // In modalità Foto lasciamo il range adattivo 60 Hz unificato gestito nativamente dall'ISP Tensor:
-                // nessuna chiamata setCaptureRequestOptions al volo su cambio lente / luce -> ZERO freeze da 200 ms!
+                // In Foto si cambia velocità solo se la luce è cambiata davvero e per un po', mai durante uno zoom o uno scatto
+                if (!isVideoMode && activePhotoPreviewFpsRange != null) mainHandler.post { retunePhotoRate() }
             }
 
             val _oisState = result.get(CaptureResult.LENS_OPTICAL_STABILIZATION_MODE)
@@ -8582,7 +8412,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 executeTakePicture()
             }
         } else {
-            whenCameraSettles(focusTimeoutMs = 380L) { executeTakePicture() }
+            whenCameraSettles(focusTimeoutMs = if (doPortraitBokeh) 300L else 160L) { executeTakePicture() }
         }
     }
 
@@ -10092,10 +9922,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 }
             )
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && supportsPreviewStabilization && !simpleSession) {
+        val recording = isVideoMode || isQuickVideoRebindSession
+        if (recording) {
+            // La stessa con cui è nata la sessione: cambiarla al volo fermerebbe l'immagine
+            steadyMode?.let { builder.setCaptureRequestOption(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, it) }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && supportsPreviewStabilization && !simpleSession) {
             // Oltre 15x l'immagine la tiene ferma la mano; quella della fotocamera serve solo dove il mirino fluido non c'è
             val steadyZoom = isZoomStabilizationActive && zoomFollower == null
-            if (isVideoMode || isQuickVideoRebindSession || (!isFrontCamera && steadyZoom)) {
+            if (!isFrontCamera && steadyZoom) {
                 builder.setCaptureRequestOption(
                     CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
                     CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_PREVIEW_STABILIZATION
@@ -10346,7 +10180,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             "Estensioni CameraX frontale" to describeExtensions(CameraSelector.DEFAULT_FRONT_CAMERA),
             "Risoluzione foto" to (imageCapture?.resolutionInfo?.resolution?.let { "${it.width}x${it.height}" } ?: "-"),
             "Ultra HDR richiesto/attivo" to "$ultraHdrEnabled / $activePhotoUsingUltraHdr",
-            "Intervallo fps mirino" to (activePhotoPreviewFpsRange?.let { "${it.lower}-${it.upper}" } ?: "-"),
+            "Immagini al secondo chieste" to ((if (isVideoMode) activeVideoLockedFpsRange else activePhotoPreviewFpsRange)?.toString() ?: "decide il telefono"),
+            "Immagini dalla fotocamera" to (zoomFollower?.frameSize ?: "-"),
+            "Filmato" to (videoCapture?.let { v ->
+                val got = try { v.selectedQuality?.let { q -> mapOf(Quality.UHD to "4K", Quality.FHD to "Full HD", Quality.HD to "HD")[q] ?: "altro" } } catch (_: Throwable) { null }
+                "scelto ${if (videoTargetSize().first > 1920) "4K" else "Full HD"} a ${realVideoFps()}, avuto ${got ?: "?"}"
+            } ?: "-"),
+            "Lenti chieste in anticipo di" to (zoomFollower?.wakes ?: "-"),
             "Zoom" to String.format(Locale.US, "%.2f (hw %.2f-%.2f)", desiredZoomRatio, minZoomRatio, maxHardwareZoomRatio),
             "Zoom override HAL" to supportsZoomSettingsOverride.toString(),
             "Zoom sincronizzato" to when {

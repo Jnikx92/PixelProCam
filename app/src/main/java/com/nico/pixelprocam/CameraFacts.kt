@@ -110,6 +110,17 @@ class CameraFacts private constructor(private val info: CameraInfo) {
         0L
     }
 
+    /** Le misure offerte per il mirino, ognuna con il tempo minimo tra due immagini (ns). */
+    val previewSizes: List<Pair<CameraChoices.Dim, Long>> by lazy {
+        try {
+            streams?.getOutputSizes(SurfaceTexture::class.java)?.map { CameraChoices.Dim(it.width, it.height) to minFrameNs(it.width, it.height) }.orEmpty()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun previewSize(wide: Boolean): Size = CameraChoices.previewSize(previewSizes, wide).let { Size(it.w, it.h) }
+
     /** True se la fotocamera offre un flusso video di queste dimensioni. */
     fun offersVideo(width: Int, height: Int): Boolean = try {
         streams?.getOutputSizes(SurfaceTexture::class.java)?.any { it.width == width && it.height == height } == true

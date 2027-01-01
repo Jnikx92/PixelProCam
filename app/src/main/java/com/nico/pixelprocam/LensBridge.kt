@@ -258,52 +258,66 @@ class LensMemory {
         private const val SAME_SCENE_NS = 60_000_000_000L
 
         /**
-         * Valori di partenza misurati nel video girato sul telefono (29/12/2026): il quadro a 1x è più largo dell'8% e
-         * quello a 5x del 9% rispetto al dichiarato. Servono solo ai primi zoom, poi contano quelli imparati sul posto.
+         * Valori di partenza letti nella diagnostica del telefono (1/1/2027): la principale inquadra il 5% in più di quanto dichiara
+         * rispetto alla grandangolare, il teleobiettivo un altro 1%. Servono solo ai primi zoom, poi contano quelli imparati sul posto.
          */
         fun measuredOn(model: String): String = if (!model.startsWith("Pixel 11 Pro") || model.contains("Fold")) "" else
-            "s;0.5>1.0;-0.079|s;1.0>0.5;0.079|s;1.0>2.0;0.087|s;2.0>1.0;-0.087|s;2.0>5.0;-0.10|s;5.0>2.0;0.10|" +
-                "s;0.5>2.0;0.008|s;2.0>0.5;-0.008|s;0.5>5.0;-0.092|s;5.0>0.5;0.092|s;1.0>5.0;-0.013|s;5.0>1.0;0.013|" +
-                "s;0.5>10.0;-0.092|s;10.0>0.5;0.092|s;2.0>10.0;-0.10|s;10.0>2.0;0.10|s;1.0>10.0;-0.013|s;10.0>1.0;0.013"
+            "z;0;3/2.02|z;1;2/6.9|z;2;4/19.52|" +
+                "d;3/2.02>2/6.9;-0.0500|d;2/6.9>3/2.02;0.0500|d;2/6.9>4/19.52;-0.0110|d;4/19.52>2/6.9;0.0110|" +
+                "d;3/2.02>4/19.52;-0.0610|d;4/19.52>3/2.02;0.0610|" +
+                "s;0.5>1.0;-0.050|s;1.0>0.5;0.050|s;0.5>2.0;-0.052|s;2.0>0.5;0.052|s;0.5>5.0;-0.061|s;5.0>0.5;0.061|" +
+                "s;0.5>10.0;-0.061|s;10.0>0.5;0.061|s;1.0>5.0;-0.011|s;5.0>1.0;0.011|s;2.0>5.0;-0.010|s;5.0>2.0;0.010|" +
+                "s;1.0>10.0;-0.011|s;10.0>1.0;0.011|s;2.0>10.0;-0.010|s;10.0>2.0;0.010|l;102000000"
     }
 
     private class Move(var x: Double, var y: Double, var seen: Int, var atNs: Long = 0L)
 
-    /** Di quanto una lente è più chiara di un'altra (ln, rosso verde blu) sulla stessa scena, in media, e da quante misure. */
-    private class Tint(val rgb: DoubleArray, var seen: Int)
+    /**
+     * Di quanto la tinta di una lente si scosta da quella di un'altra (ln, rosso verde blu, a parità di luce) sulla stessa scena, in
+     * media, e da quante misure. La luce a parte: quanto ne sceglie l'esposizione dipende da che cosa inquadra ogni lente, quindi vale
+     * solo per la scena di adesso.
+     */
+    private class Tint(val rgb: DoubleArray, var seen: Int) {
+        var light = 0.0
+        var lightAtNs = 0L
+    }
 
     private val tints = HashMap<String, Tint>()
 
     /**
-     * La stessa scena, passata da [from] a [to] e assestata, risulta [rgb] più chiara (ln). La luce dipende anche da che cosa
-     * inquadra ogni lente, i colori quasi solo dalla lente: uno per volta si sbaglia, la media di tanti passaggi no.
+     * La stessa scena, passata da [from] a [to] e assestata, risulta [rgb] più chiara (ln). La luce dipende da che cosa inquadra
+     * ogni lente, i colori quasi solo dalla lente: uno per volta si sbaglia, la media di tanti passaggi no.
      */
     @Synchronized
-    fun learnTint(from: String, to: String, rgb: DoubleArray) {
+    fun learnTint(from: String, to: String, rgb: DoubleArray, nowNs: Long) {
         val light = rgb.average()
         if (abs(light) > 0.50 || rgb.any { abs(it - light) > 0.22 }) return
         for ((key, sign) in listOf("$from>$to" to 1.0, "$to>$from" to -1.0)) {
             val t = tints.getOrPut(key) { Tint(DoubleArray(3), 0) }
             val k = max(1.0 / (t.seen + 1), 0.12)
-            for (c in 0..2) t.rgb[c] += (rgb[c] * sign - t.rgb[c]) * k
+            for (c in 0..2) t.rgb[c] += ((rgb[c] - light) * sign - t.rgb[c]) * k
             t.seen++
+            t.light += (light * sign - t.light) * (if (nowNs - t.lightAtNs > SAME_SCENE_NS || t.lightAtNs == 0L) 1.0 else 0.4)
+            t.lightAtNs = nowNs
         }
     }
 
     /** Che cosa aggiungere (ln) all'immagine della lente [to] perché somigli a quella di [from]. Poche misure contano meno. */
     @Synchronized
-    fun evenOut(from: String, to: String): DoubleArray? {
+    fun evenOut(from: String, to: String, nowNs: Long): DoubleArray? {
         val t = tints["$from>$to"] ?: return null
         val sure = t.seen / (t.seen + 2.0)
-        val light = t.rgb.average()
-        return DoubleArray(3) { -((light * sure).coerceIn(-0.14, 0.14) + ((t.rgb[it] - light) * sure).coerceIn(-0.10, 0.10)) }
+        // Dopo un po' la scena è un'altra: la correzione di luce se ne va piano, quella dei colori resta
+        val here = if (t.lightAtNs == 0L) 0.0 else (2.0 - (nowNs - t.lightAtNs).toDouble() / SAME_SCENE_NS).coerceIn(0.0, 1.0)
+        val light = (t.light * here * 0.8).coerceIn(-0.14, 0.14)
+        return DoubleArray(3) { -(light + (t.rgb[it] * sure).coerceIn(-0.10, 0.10)) }
     }
 
     /** Quanto si sa di luce e colori, per la diagnostica. */
     @Synchronized
     fun describeTints(): String = tints.filterKeys { it.substringBefore('>') < it.substringAfter('>') }.entries.joinToString("; ") { (k, t) ->
-        "%s rosso %+.1f%% verde %+.1f%% blu %+.1f%% (%d)".format(
-            java.util.Locale.US, k, (exp(t.rgb[0]) - 1) * 100, (exp(t.rgb[1]) - 1) * 100, (exp(t.rgb[2]) - 1) * 100, t.seen
+        "%s luce %+.1f%%, tinta rosso %+.1f%% verde %+.1f%% blu %+.1f%% (%d)".format(
+            java.util.Locale.US, k, (exp(t.light) - 1) * 100, (exp(t.rgb[0]) - 1) * 100, (exp(t.rgb[1]) - 1) * 100, (exp(t.rgb[2]) - 1) * 100, t.seen
         )
     }
 
@@ -426,7 +440,10 @@ class LensMemory {
                 f.size == 6 && f[0] == "t" -> {
                     val rgb = DoubleArray(3) { f[2 + it].toDoubleOrNull() ?: Double.NaN }
                     val seen = f[5].toIntOrNull() ?: 0
-                    if (seen > 0 && rgb.all { abs(it) < 0.72 }) tints[f[1]] = Tint(rgb, seen)
+                    // Una lente con nome e una senza: erano le misure dei primi istanti, prima di sapere quale riprendeva
+                    if (seen <= 0 || rgb.any { it.isNaN() || abs(it) >= 0.72 } || ("fascia" in f[1] && "/" in f[1])) continue
+                    val light = rgb.average()
+                    tints[f[1]] = Tint(DoubleArray(3) { rgb[it] - light }, seen)
                 }
                 f.size == 2 && f[0] == "l" -> latencyNs = f[1].toLongOrNull() ?: continue
             }

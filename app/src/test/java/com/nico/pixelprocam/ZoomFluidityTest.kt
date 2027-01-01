@@ -27,7 +27,7 @@ class ZoomFluidityTest {
     private class Frame(val ts: Double, val arrives: Double, val dataAt: Double, val zoom: Double, val lens: Int)
 
     /** Un aggiornamento dello schermo: istante, zoom mostrato, zoom e lente del fotogramma usato. */
-    private class Shown(val t: Double, val zoom: Double, val frameZoom: Double, val lens: Int, val known: Boolean)
+    private class Shown(val t: Double, val zoom: Double, val frameZoom: Double, val lens: Int, val known: Boolean, val ts: Double)
 
     private fun lensFor(zoom: Double) = if (zoom < 0.999) 0 else if (zoom < 4.99) 1 else 2
 
@@ -37,10 +37,12 @@ class ZoomFluidityTest {
      */
     private fun play(
         taps: List<Pair<Double, Double>>, fps: Double, hz: Double = 60.0, until: Double = 1800.0, seed: Long = 1L,
-        dataLate: Double = -5.0, top: Double = Double.POSITIVE_INFINITY, touch: Double = Double.NaN, scrub: ((Double) -> Double)? = null
+        dataLate: Double = -5.0, top: Double = Double.POSITIVE_INFINITY, touch: Double = Double.NaN,
+        late: Double = if (fps > 25) 150.0 else 190.0,
+        wake: DoubleArray = doubleArrayOf(216.0, 229.0, 346.0), // accensione di ultragrandangolo, principale, teleobiettivo
+        scrub: ((Double) -> Double)? = null
     ): List<Shown> {
-        val latency = if (fps > 25) 150.0 else 190.0
-        val wake = doubleArrayOf(216.0, 229.0, 346.0) // accensione di ultragrandangolo, principale, teleobiettivo
+        val latency = late
         val random = Random(seed)
         val model = ZoomSyncModel()
         val starts = doubleArrayOf(0.0, ln(5.0))
@@ -98,7 +100,7 @@ class ZoomFluidityTest {
                 }
                 ramp?.let { r ->
                     val s = (t - rampAt) / 1000
-                    if (t - sentAt >= 15.9 || s == 0.0) send(t, exp(r.cameraAt(s, model.latencyMs() / 1000.0, starts, cameraFrom)), false)
+                    if (t - sentAt >= 15.9 || s == 0.0) send(t, exp(r.cameraAt(s, model.latencyMs() / 1000.0, starts, cameraFrom, model.lensWakes())), false)
                     if (s > r.seconds) {
                         send(t, target, true)
                         model.onDesiredZoom(target.toFloat(), ns(t))
@@ -147,7 +149,7 @@ class ZoomFluidityTest {
                 if (plan.index >= 0) {
                     val f = ring[plan.index]
                     showing = f
-                    out.add(Shown(t, if (plan.known) exp(plan.shownLog) else f.zoom, f.zoom, f.lens, plan.known))
+                    out.add(Shown(t, if (plan.known) exp(plan.shownLog) else f.zoom, f.zoom, f.lens, plan.known, f.ts))
                 }
             }
             t += 1000 / hz
@@ -198,6 +200,68 @@ class ZoomFluidityTest {
             sum += longest
         }
         return sum / 6
+    }
+
+    /** Quanto resta sullo schermo, al massimo, la stessa immagine della fotocamera tra [from] e [to]. */
+    private fun longestHold(shown: List<Shown>, from: Double, to: Double): Double {
+        var since = Double.NaN
+        var ts = Double.NaN
+        var worst = 0.0
+        for (s in shown) {
+            if (s.ts != ts) {
+                if (!since.isNaN() && s.t in from..to) worst = max(worst, s.t - since)
+                since = s.t
+                ts = s.ts
+            }
+        }
+        return worst
+    }
+
+    @Test
+    fun `se la fotocamera risponde in fretta il mirino non resta fermo ad aspettare lo zoom`() {
+        // Diagnostica del 1/1/2027: ritardo 102 ms e lenti pronte poco dopo. A ogni passaggio, avanti, la stessa immagine restava 84-134 ms
+        val quick = doubleArrayOf(137.0, 137.0, 137.0)
+        for (fps in listOf(60.0, 30.0)) for (seed in 1L..4L) {
+            val taps = listOf(0.0 to 0.5, 200.0 to 5.0, 1800.0 to 0.5, 3400.0 to 5.0, 5000.0 to 1.0, 6400.0 to 10.0)
+            val shown = play(taps, fps, 120.0, 7800.0, seed, late = 102.0, wake = quick)
+            val most = if (fps > 40) 52.0 else 88.0
+            assertTrue("$fps f/s, prima volta: ${longestHold(shown, 200.0, 1800.0)} ms", longestHold(shown, 200.0, 1800.0) <= most)
+            assertTrue("$fps f/s, poi: ${longestHold(shown, 3400.0, 5000.0)} ms", longestHold(shown, 3400.0, 5000.0) <= most)
+            assertTrue("$fps f/s, da 1x a 10x: ${longestHold(shown, 6400.0, 7800.0)} ms", longestHold(shown, 6400.0, 7800.0) <= most)
+            // E arriva quando deve: la corsa non si frena da sola
+            val arrived = shown.first { it.t > 3400 && it.zoom > 4.97 }.t - 3400
+            assertTrue("$fps f/s arriva dopo $arrived ms", arrived < ZoomRamp.secondsFor(ln(0.5), ln(5.0)) * 1000 + 25)
+        }
+    }
+
+    @Test
+    fun `quando chiedere ogni lente si impara e si ricorda`() {
+        fun ns(ms: Double) = ((ms + 1000) * 1e6).toLong()
+        val model = ZoomSyncModel()
+        model.lensStarts = doubleArrayOf(0.0, ln(5.0))
+        assertEquals(ZoomRamp.LENS_WAKE_S, model.lensWakes()[0], 1e-9)
+        var t = 0.0
+        fun frame(zoom: Double, late: Double) { model.onFrameLatched(ns(t), ns(t + late)); model.onFrameResult(ns(t), zoom.toFloat(), "x", ns(t + late + 1)) }
+        // Stessa lente: il ritardo normale è 100 ms
+        for (k in 0 until 40) {
+            val zoom = 1.2 + 0.05 * (k / 8)
+            if (k % 8 == 0) model.onCameraCommand(zoom.toFloat(), ns(t + 50 - 100))
+            frame(zoom, 50.0)
+            t += 16.7
+        }
+        val usual = model.latencyMs()
+        // Poi il teleobiettivo, pronto 60 ms più tardi di così
+        model.onCameraCommand(5.0f, ns(t))
+        repeat(9) { t += 16.7; frame(1.4, 50.0) }
+        t += 16.7
+        frame(5.0, 50.0)
+        val wake = model.lensWakes()[1] * 1000
+        val expected = 10 * 16.7 + 50 - usual - 9
+        assertEquals("misurato $wake", expected, wake, 2.0)
+        val memory = LensMemory().also { it.wakesNs = model.usualWakes }
+        val again = ZoomSyncModel().also { it.lensStarts = doubleArrayOf(0.0, ln(5.0)); it.usualWakes = LensMemory().apply { restore(memory.save()) }.wakesNs }
+        assertEquals(wake, again.lensWakes()[1] * 1000, 0.1)
+        assertEquals("mai misurata", ZoomRamp.LENS_WAKE_S, again.lensWakes()[0], 1e-9)
     }
 
     @Test
@@ -1095,8 +1159,28 @@ class ZoomFluidityTest {
             assertEquals(230_000_000L, m.latencyNs)
         }
         val pixel = LensMemory().apply { restore(LensMemory.measuredOn("Pixel 11 Pro XL")) }
-        assertTrue(pixel.scale(ln(0.5), ln(1.0)) < -0.05)
+        assertEquals(-0.05, pixel.scale(ln(0.5), ln(1.0)), 0.01)
+        assertEquals("il passaggio si conosce prima di farlo", -0.05, pixel.leap("3/2.02", "2/6.9", 1L)!![0], 1e-9)
+        assertEquals(0.061, pixel.leap("4/19.52", "3/2.02", 1L)!![0], 1e-9)
+        assertNull(pixel.leap("3/2.02", "7/1.0", 1L))
         assertEquals("", LensMemory.measuredOn("Pixel 10"))
+    }
+
+    @Test
+    fun `i colori di una lente si ricordano la luce della scena no`() {
+        val minute = 60_000_000_000L
+        val memory = LensMemory()
+        // La grandangolare vede una finestra e si scurisce del 14%, e per conto suo è un po' più fredda
+        repeat(20) { memory.learnTint("main/6.9", "uw/2.0", doubleArrayOf(-0.17, -0.15, -0.13), minute) }
+        val here = memory.evenOut("main/6.9", "uw/2.0", minute + 5)!!
+        assertTrue("nella stessa scena si pareggia la luce: ${here.average()}", here.average() in 0.10..0.14)
+        assertEquals("e la tinta", 0.04, here[0] - here[2], 0.006)
+        val later = memory.evenOut("main/6.9", "uw/2.0", minute * 4)!!
+        assertEquals("in un'altra scena la luce non c'entra più", 0.0, later.average(), 1e-3)
+        assertEquals(0.04, later[0] - later[2], 0.006)
+        val restored = LensMemory().apply { restore(memory.save() + "|t;fascia1>uw/2.0;0.2;0.0;0.0;3") }
+        assertEquals(0.0, restored.evenOut("main/6.9", "uw/2.0", minute)!!.average(), 1e-3)
+        assertNull("misure senza il nome della lente", restored.evenOut("fascia1", "uw/2.0", minute))
     }
 
     // ------------------------------------------------------------------ appunti per la Diagnostica
