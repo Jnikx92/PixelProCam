@@ -503,6 +503,9 @@ def t_open(p):
 @test("Impostazioni e 16:9: l'immagine cresce verso l'alto, i tasti stanno fermi", "schermata")
 def t_format(p):
     fresh(p)
+    # Da sola, senza la prova dell'apertura, le misure di partenza si prendono qui
+    p.home = p.home or places(p)
+    p.box43 = p.box43 or picture(p)
     open_panel(p, 1.4)
     pic(p, "impostazioni_foto")
     if max(abs(a - b) for a, b in zip(picture(p), p.box43)) > 3:
@@ -537,6 +540,10 @@ def t_format(p):
 @test("Impostazioni: vetro dentro l'immagine, freccetta sotto Foto e Video, si chiudono solo a mano", "schermata")
 def t_sheet(p):
     fresh(p)
+    # La prova di prima può essersi fermata in 16:9: lì dal basso dell'immagine c'è la barra dello zoom
+    setting(p, "Proporzioni: 4:3")
+    time.sleep(1.5)
+    p.home = p.home or places(p)
     l, t, r, b = picture(p)
     x, d = (l + r) // 2, p.dens
     nodes = p.dump()
