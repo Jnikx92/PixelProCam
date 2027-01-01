@@ -91,6 +91,8 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
 
     val model = ZoomSyncModel()
     val diary = ZoomDiary()
+    /** Solo nell'app di prova: vedi [ViewfinderLog]. */
+    @Volatile var log: ViewfinderLog? = null
 
     // -4 = Process.THREAD_PRIORITY_DISPLAY
     private val glThread = HandlerThread(name, -4).apply { start() }
@@ -560,6 +562,7 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
         input.ts = input.texture.timestamp
         if (!canFollow) return
         val now = System.nanoTime()
+        log?.arrived(now)
         model.onFrameLatched(input.ts, now)
         if (painter != null && !readyForVideo(input)) return
         compositor.store(input.textureId, input.matrix, input.ts, now)
@@ -647,6 +650,7 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
                             painter.paintCamera(input.textureId, input.width, input.height, matrix, false)
                         }
                     }
+                    log?.shown(input.ts, System.nanoTime(), exp(compositor.shownLog), compositor.pace, compositor.inRush, wide = false)
                     if (canFollow && compositor.hasPicture) drawMiniature()
                 }
                 makeDummyCurrent()
@@ -709,6 +713,7 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
                 }
             }
             compositor.drawn()
+            log?.shown(compositor.shownTs, System.nanoTime(), exp(compositor.shownLog), compositor.pace, compositor.inRush, compositor.glancing)
             drawMiniature()
             makeDummyCurrent()
         } catch (e: Throwable) {

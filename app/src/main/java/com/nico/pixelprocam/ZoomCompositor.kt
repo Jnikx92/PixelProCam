@@ -435,6 +435,10 @@ class ZoomCompositor(
     private var handUntilNs = 0L
     /** Il telefono si sta muovendo in fretta: i fotogrammi vanno dritti sullo schermo. */
     val inRush: Boolean get() = rushing
+    /** Quanti schermi al secondo attraversa la scena, secondo il sensore. */
+    var pace = 0.0
+        private set
+    val glancing: Boolean get() = glance.active
     // Quanto sensore e immagini vanno d'accordo: se si contraddicono il sensore non si usa. Con la stabilizzazione l'immagine
     // si sposta meno di quanto giri il telefono: anche questo si impara
     private var motionTrust = 0.0
@@ -722,6 +726,7 @@ class ZoomCompositor(
     /** Capisce se il telefono si muove in fretta: dal sensore, o dalle immagini se il sensore non c'è. */
     private fun feelRush(nowNs: Long) {
         val v = motion.speed(nowNs) * exp(plan.shownZoom)
+        pace = if (v.isNaN()) 0.0 else v
         // Il sensore sente solo le rotazioni: camminando di lato vicino a un oggetto parlano le immagini
         val fast = nowNs < handUntilNs || (!v.isNaN() && v > RUSH_ON)
         when {

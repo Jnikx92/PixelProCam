@@ -673,6 +673,176 @@ class ZoomFluidityTest {
         assertFalse("orari di un altro orologio", raised.moved(5_000_000_000L, 5_100_000_000L, out))
     }
 
+    @Test
+    fun `quanto corre il telefono lo dice il sensore e il tremolio non conta come spostamento`() {
+        val ms = 1_000_000L
+        val track = MotionTrack().apply { setField(1.44f, 1.08f, 90) }
+        assertTrue("senza letture non si sa", track.speed(0L).isNaN())
+        for (i in 0..60) track.add(1_000 * ms + i * 10 * ms, turn(0.01 * i, 0.0), 1_000 * ms + i * 10 * ms)
+        val now = 1_600 * ms
+        // Un centesimo di radiante ogni centesimo di secondo: 1 rad/s, cioè 1/1,08 di campo al secondo
+        assertEquals(1.0 / 1.08, track.speed(now), 0.03)
+        assertEquals(0.24 / 1.08, track.travel(now, 240 * ms), 0.02)
+        assertTrue("il sensore tace da un pezzo", track.speed(now + 400 * ms).isNaN())
+        val hand = MotionTrack().apply { setField(1.44f, 1.08f, 90) }
+        for (i in 0..60) hand.add(1_000 * ms + i * 10 * ms, turn(0.004 * kotlin.math.sin(i * 0.01 * 2 * Math.PI * 4.17), 0.0), 1_000 * ms + i * 10 * ms)
+        assertTrue("andata e ritorno si annullano", hand.travel(now, 240 * ms) < 0.002)
+    }
+
+    @Test
+    fun `con la frontale la scena va dall'altra parte e l'orologio diverso si corregge`() {
+        val out = DoubleArray(2)
+        val rear = MotionTrack().apply { setField(1.44f, 1.08f, 90) }
+        val front = MotionTrack().apply { setField(1.44f, 1.08f, 90, faces = true) }
+        val late = MotionTrack().apply { setField(1.44f, 1.08f, 90, aheadNs = 5_000_000_000L) }
+        for (i in 0..10) {
+            val at = 1_000_000_000L + i * 20_000_000L
+            rear.add(at, turn(0.005 * i, 0.0)); front.add(at, turn(0.005 * i, 0.0)); late.add(at + 5_000_000_000L, turn(0.005 * i, 0.0))
+        }
+        assertTrue(rear.moved(1_000_000_000L, 1_200_000_000L, out))
+        val seen = out[1]
+        assertTrue(front.moved(1_000_000_000L, 1_200_000_000L, out))
+        assertEquals("girandosi a destra, chi guarda dallo schermo si sposta alla sua sinistra... che nell'immagine è ancora a destra", abs(seen), abs(out[1]), 2e-3)
+        assertTrue(late.moved(1_000_000_000L, 1_200_000_000L, out))
+        assertEquals(seen, out[1], 1e-6)
+    }
+
+    /** Il riquadro a 8x mentre ci si sposta di [speed] riquadri al secondo fino a [stop] ms: quando si chiede il campo largo. */
+    private fun glances(speed: Double, stop: Int, shake: Double = 0.0): List<Pair<Int, Boolean>> {
+        val g = WideGlance()
+        val out = ArrayList<Pair<Int, Boolean>>()
+        var place = 0.0
+        var wideAt = 0.0
+        var wideTs = 0
+        var asked = -1
+        var left = -1
+        var now = false
+        for (ms in 0..3_000 step 33) {
+            val going = ms in 500..stop
+            if (going) place += speed * 0.033
+            val at = place + shake * kotlin.math.sin(ms * 0.02)
+            // La fotocamera ci mette 200 ms, sia ad allargarsi sia a tornare
+            val wideNow = asked >= 0 && ms - asked >= 200 && (left < 0 || ms - left < 200)
+            if (wideNow) { wideAt = at; wideTs = ms }
+            val margin = 0.026 - abs(at - wideAt)
+            val net = if (going) speed else 0.0
+            val on = g.update(ms * 1_000_000L, margin, (ms - wideTs) * 1_000_000L, abs(at - wideAt), net, net + shake * 20, going || shake > 0.0, wideNow, allowed = true)
+            if (on != now) {
+                out.add(ms to on)
+                if (on) { asked = ms; left = -1 } else left = ms
+                now = on
+            }
+        }
+        return out
+    }
+
+    @Test
+    fun `il riquadro chiede il campo largo solo quando ci si sposta davvero`() {
+        val run = glances(1.2, 1_800)
+        assertEquals("una volta sola: $run", 2, run.size)
+        assertTrue("parte appena serve: $run", run[0].second && run[0].first in 500..640)
+        assertTrue("finisce appena ci si ferma: $run", !run[1].second && run[1].first in 1_800..1_950)
+        assertTrue("fermi non si perde nitidezza", glances(0.0, 0).isEmpty())
+        assertTrue("il tremolio della mano non basta", glances(0.0, 0, shake = 0.03).isEmpty())
+    }
+
+    @Test
+    fun `senza immagini larghe il riquadro le chiede anche da fermo ma una volta`() {
+        val g = WideGlance()
+        var on = 0
+        var was = false
+        for (ms in 0..2_400 step 33) {
+            val now = g.update(ms * 1_000_000L, -1.0, 0L, 0.0, 0.0, 0.0, moving = false, wideNow = was, allowed = true)
+            if (now && !was) on++
+            was = now
+        }
+        assertEquals(1, on)
+        val still = WideGlance()
+        for (ms in 0..2_400 step 33) assertFalse("mai mentre si scatta o si registra", still.update(ms * 1_000_000L, -1.0, 0L, 0.0, 5.0, 5.0, true, false, allowed = false))
+    }
+
+    @Test
+    fun `il registro dice di chi e la colpa di una fermata`() {
+        val log = ViewfinderLog()
+        log.mode = "Foto"
+        var ms = 0L
+        fun show(ts: Long) = log.shown(ts, ms * 1_000_000L, 2.0, 1.5, rushing = true, wide = false)
+        for (k in 1..30) { log.arrived(ms * 1_000_000L); ms += 5; show(k.toLong()); ms += 28 }
+        // La fotocamera continua a mandare immagini e noi non le mostriamo
+        repeat(4) { log.arrived(ms * 1_000_000L); ms += 33 }
+        show(40)
+        // La fotocamera tace
+        ms += 150; log.arrived(ms * 1_000_000L); ms += 5; show(41)
+        val lines = log.lines()
+        assertEquals(3, lines.size)
+        assertTrue(lines[0], lines[0].startsWith("Foto 2-5x:") && "fermate nostre 1 (max 160 ms)" in lines[0] && "della fotocamera 1 (max 155 ms)" in lines[0])
+        assertTrue(lines[1], "nostra" in lines[1])
+        assertTrue(lines[2], "della fotocamera" in lines[2])
+    }
+
+    @Test
+    fun `un fotogramma appena piu stretto si mostra subito invece di fermare il mirino`() {
+        val m = ZoomSyncModel()
+        val ms = 1_000_000L
+        m.onDesiredZoom(5f, 0L)
+        val plan = ZoomSyncModel.Plan()
+        val ts = LongArray(2)
+        val at = LongArray(2)
+        val shift = DoubleArray(2)
+        for (k in 1..40) { m.onFrameResult(k * 33 * ms, 5f, "a", k * 33 * ms) }
+        ts[0] = 39 * 33 * ms; ts[1] = 40 * 33 * ms
+        at[0] = ts[0]; at[1] = ts[1]
+        m.plan(1_340 * ms, ts, at, 2, plan, shift)
+        assertEquals("la più recente", 1, plan.index)
+        // L'ultima risulta ingrandita mezzo punto in più del dichiarato
+        m.onFrameResult(41 * 33 * ms, 5f, "a", 41 * 33 * ms)
+        ts[0] = ts[1]; at[0] = at[1]; ts[1] = 41 * 33 * ms; at[1] = ts[1]; shift[1] = 0.005
+        m.onMeasured(ln(5.0), 0.005)
+        m.plan(1_372 * ms, ts, at, 2, plan, shift)
+        assertEquals("non si aspetta", 1, plan.index)
+        assertEquals("riempie lo schermo", plan.shownLog, plan.frameLog, 1e-9)
+        // Una lente nuova più stretta dell'8%: si mostra alla sua misura, se c'è chi copre il bordo
+        m.onFrameResult(42 * 33 * ms, 5f, "b", 42 * 33 * ms)
+        ts[0] = ts[1]; at[0] = at[1]; shift[0] = shift[1]; ts[1] = 42 * 33 * ms; at[1] = ts[1]; shift[1] = 0.085
+        m.onMeasured(ln(5.0), 0.085)
+        m.plan(1_405 * ms, ts, at, 2, plan, shift)
+        assertEquals("senza copertura si aspetta", 0, plan.index)
+        m.covers = true
+        m.plan(1_410 * ms, ts, at, 2, plan, shift)
+        assertEquals(1, plan.index)
+        assertTrue("più stretta dello schermo", plan.frameLog > plan.shownLog + 0.05)
+        m.covers = false
+        m.rushing = true
+        m.plan(1_413 * ms, ts, at, 2, plan, shift)
+        assertEquals("di corsa si accetta il gradino", 1, plan.index)
+        assertEquals(plan.shownLog, plan.frameLog, 1e-9)
+    }
+
+    @Test
+    fun `se la fotocamera torna da un campo piu largo lo zoom sullo schermo non scivola`() {
+        val m = ZoomSyncModel()
+        val ms = 1_000_000L
+        m.onDesiredZoom(30f, 0L)
+        m.onCameraCommand(30f, 0L)
+        val plan = ZoomSyncModel.Plan()
+        var k = 0
+        fun run(until: Int, zoom: Float) {
+            while (k * 33 < until) {
+                k++
+                m.onFrameResult(k * 33 * ms, zoom, "a", k * 33 * ms)
+                m.plan(k * 33 * ms, longArrayOf(k * 33 * ms), longArrayOf(k * 33 * ms), 1, plan, doubleArrayOf(0.0))
+                assertEquals("a ${k * 33} ms", 30.0, exp(plan.shownZoom), 0.05)
+            }
+        }
+        run(2_000, 30f)
+        m.onCameraCommand(7.6f, 2_000 * ms)
+        run(4_000, 7.6f)
+        // Chiesto di nuovo 30x, ma per un po' arrivano ancora immagini larghe
+        m.onCameraCommand(30f, 4_000 * ms)
+        run(4_300, 7.6f)
+        run(5_000, 30f)
+    }
+
     // ------------------------------------------------------------------ curva
 
     @Test
