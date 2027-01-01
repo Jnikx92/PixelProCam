@@ -202,6 +202,9 @@ class ZoomViewfinderTest {
         /** Le macchie (il blu) dell'ultima immagine. */
         @Volatile var pattern = ByteArray(0)
             private set
+        /** L'ultima immagine intera, da guardare quando una prova non riesce. */
+        @Volatile var picture = IntArray(0)
+            private set
         private val thread = HandlerThread("schermo finto").also { it.start(); threads.add(it) }
         val reader: ImageReader = ImageReader.newInstance(
             W, H, PixelFormat.RGBA_8888, 2, HardwareBuffer.USAGE_CPU_READ_OFTEN or HardwareBuffer.USAGE_GPU_COLOR_OUTPUT
@@ -228,11 +231,17 @@ class ZoomViewfinderTest {
         private fun blueOf(image: Image): ByteArray {
             val plane = image.planes[0]
             val out = ByteArray(W * H)
-            for (y in 0 until H step STEP) {
+            val all = IntArray(W * H)
+            for (y in 0 until H) {
                 plane.buffer.position(y * plane.rowStride)
                 plane.buffer.get(line, 0, W * 4)
-                for (x in 0 until W step STEP) out[y * W + x] = line[x * 4 + 2]
+                if (y % STEP == 0) for (x in 0 until W step STEP) out[y * W + x] = line[x * 4 + 2]
+                for (x in 0 until W) {
+                    all[y * W + x] = (255 shl 24) or ((line[x * 4].toInt() and 255) shl 16) or ((line[x * 4 + 1].toInt() and 255) shl 8) or
+                        (line[x * 4 + 2].toInt() and 255)
+                }
             }
+            picture = all
             return out
         }
 
@@ -387,6 +396,20 @@ class ZoomViewfinderTest {
         return best
     }
 
+    /** Mette da parte un'immagine tra i risultati delle prove. */
+    private fun keep(name: String, argb: IntArray) {
+        if (argb.size != W * H) return
+        try {
+            val context = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+            val dir = java.io.File(context.getExternalFilesDir(null), "prove").apply { mkdirs() }
+            val small = android.graphics.Bitmap.createBitmap(argb, W, H, android.graphics.Bitmap.Config.ARGB_8888)
+            java.io.FileOutputStream(java.io.File(dir, "$name.png")).use {
+                android.graphics.Bitmap.createScaledBitmap(small, W * 4, H * 4, false).compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     private fun stops(a: Double, b: Double) = ln(b / a) / ln(2.0)
 
     /** Controlla le immagini da [since] in poi: niente salti di zoom, niente scatti di lato, niente bordi. */
@@ -503,6 +526,16 @@ class ZoomViewfinderTest {
                     onGl(view) { view.describe() }
                 )
             )
+            if (m[3] < 0.85) {
+                keep("miniatura_${where.replace(' ', '_')}_vista", frame.picture)
+                keep("miniatura_${where.replace(' ', '_')}_attesa", IntArray(W * H) { i ->
+                    val wx = ((i % W + 0.5) / W - 0.5) / m[0] + m[1]
+                    val wy = ((i / W + 0.5) / H - 0.5) / m[0] + m[2]
+                    val a = spots[((wy + 1.1) / 2.2 * TABLE).toInt() * TABLE + ((wx + 1.1) / 2.2 * TABLE).toInt()].toInt() and 255
+                    (255 shl 24) or (a * 0x010101)
+                })
+                keep("miniatura_${where.replace(' ', '_')}_macchie", IntArray(W * H) { i -> (255 shl 24) or ((frame.picture[i] and 255) * 0x010101) })
+            }
             assertTrue("$where: nella miniatura non c'è la vista ampia (somiglianza ${m[3]})", m[3] > 0.7)
             assertEquals("$where: zoom della miniatura", 8.0 * TRUTH[2], m[0], 0.5)
             // Il riquadro è largo un ottavo del campo a 1x: qui 0.02 è il 16% del riquadro
