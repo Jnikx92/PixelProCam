@@ -78,8 +78,9 @@ class ScreenPace(private val window: Window, private val beat: PaceView) {
 
     private class Log {
         var trips = 0
+        /** Tempo tra un'immagine e la successiva: finito lo zoom se ne vedono meno, quindi conta il valore di mezzo. */
+        val gap = FloatArray(KEEP)
         var gaps = 0
-        var gapMs = 0.0
         val total = FloatArray(KEEP)
         val card = FloatArray(KEEP)
         var count = 0
@@ -112,6 +113,9 @@ class ScreenPace(private val window: Window, private val beat: PaceView) {
         try { window.removeOnFrameMetricsAvailableListener(listener) } catch (_: Exception) { }
         t.quitSafely()
     }
+
+    /** Ritorna il modo in uso, da scrivere accanto allo zoom negli appunti. */
+    val now: String get() = way.label
 
     fun zoomStarts() {
         if (zooming) return
@@ -149,7 +153,7 @@ class ScreenPace(private val window: Window, private val beat: PaceView) {
         synchronized(logs) {
             val l = logs[way.ordinal]
             val gap = (at - lastVsync) / 1e6
-            if (lastVsync != 0L && gap in 2.0..60.0) { l.gaps++; l.gapMs += gap }
+            if (lastVsync != 0L && gap in 2.0..60.0) l.gap[l.gaps++ % KEEP] = gap.toFloat()
             lastVsync = at
             val i = l.count % KEEP
             l.total[i] = total / 1e6f
@@ -166,9 +170,10 @@ class ScreenPace(private val window: Window, private val beat: PaceView) {
             val n = minOf(l.count, KEEP)
             val total = l.total.copyOf(n).apply { sort() }
             val card = l.card.copyOf(n).apply { sort() }
+            val gap = l.gap.copyOf(minOf(l.gaps, KEEP)).apply { sort() }
             String.format(
                 Locale.US, "%s: %.0f immagini al secondo in %d zoom; prepararne una %.1f ms di solito, %.1f nel peggior 5%%; scheda grafica %.1f e %.1f; in ritardo %.0f%%",
-                w.label, l.gaps * 1000.0 / l.gapMs, l.trips, total[n / 2], total[(n * 95) / 100], card[n / 2], card[(n * 95) / 100], 100.0 * l.late / l.count
+                w.label, 1000.0 / gap[gap.size / 2], l.trips, total[n / 2], total[(n * 95) / 100], card[n / 2], card[(n * 95) / 100], 100.0 * l.late / l.count
             )
         }
     }

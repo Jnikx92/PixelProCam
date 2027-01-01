@@ -4285,7 +4285,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     /** Durante uno zoom lo schermo lavora alla frequenza massima (120 Hz sui Pixel Pro); da fermo torna a risparmiare. */
     private fun useFastScreenForZoom(zooming: Boolean = true) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) return
-        if (zooming) screenPace?.zoomStarts()
+        if (zooming) screenPace?.let { it.zoomStarts(); zoomFollower?.diary?.pace = it.now }
         binding.pace.beat()
         mainHandler.removeCallbacks(normalScreenRunnable)
         mainHandler.postDelayed(normalScreenRunnable, 900L)
