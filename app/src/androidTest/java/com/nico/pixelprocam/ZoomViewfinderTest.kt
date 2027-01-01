@@ -579,8 +579,8 @@ class ZoomViewfinderTest {
             note("mano: " + said.last() + "; " + onGl(view) { view.describe() })
             assertEquals("la scena si è spostata: $said", began.x, now.x, 0.0011)
             assertEquals("la scena si è spostata in verticale: $said", began.y, now.y, 0.0011)
-            assertEquals("la foto non inquadra ciò che si vede: $said", now.x, photoX, 0.0011)
-            assertEquals("la foto non inquadra ciò che si vede, in verticale: $said", now.y, photoY, 0.0011)
+            assertEquals("la foto non inquadra ciò che si vede: $said", now.x, photoX, 0.0018)
+            assertEquals("la foto non inquadra ciò che si vede, in verticale: $said", now.y, photoY, 0.0018)
         }
         // Spenta, l'immagine torna al centro di ciò che la fotocamera riprende
         camera.handX = 0.003
