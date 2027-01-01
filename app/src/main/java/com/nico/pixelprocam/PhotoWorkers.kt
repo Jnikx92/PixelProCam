@@ -11,7 +11,12 @@ object PhotoWorkers {
 
     private val pool: ExecutorService by lazy {
         Executors.newFixedThreadPool(threads) { task ->
-            Thread(task, "gcampro-foto").apply { isDaemon = true }
+            Thread({
+                // Un gradino sotto il mirino: mentre si fondono gli scatti di prima la fotocamera non deve rallentare. Non di più, o il
+                // telefono li sposterebbe sui core piccoli e la foto sarebbe pronta molto dopo
+                try { android.os.Process.setThreadPriority(5) } catch (_: Throwable) { }
+                task.run()
+            }, "gcampro-foto").apply { isDaemon = true }
         }
     }
 

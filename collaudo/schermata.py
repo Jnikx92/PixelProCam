@@ -824,8 +824,8 @@ def t_front(p):
     fits(p, "Altro davanti")
     p.sh("input keyevent BACK")
     time.sleep(1.2)
-    if by_desc(p, "Flash: On") and not by_desc(p, "Flash: Torcia"):
-        tap_desc(p, "Flash: On")
+    if by_desc(p, "Luce selfie: On"):
+        tap_desc(p, "Luce selfie: On")
         close_panel(p, 1.5)
         before = p.media()
         n = p.wait_id("btnShutter")
@@ -843,7 +843,7 @@ def t_front(p):
         if light < 215 or not got or after > 200:
             raise Fail(f"flash con lo schermo: luce {light:.0f}, foto {len(got)}, dopo {after:.0f}")
         out.append(f"flash a schermo {light:.0f}, poi {after:.0f}")
-        setting(p, "Flash: Off")
+        setting(p, "Luce selfie: Off")
     else:
         close_panel(p)
         out.append("flash: questa fotocamera ha la sua lampada")

@@ -6203,8 +6203,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             if (flashMode == FlashMode.TORCH && !flashIsScreen()) on.add("Torcia" to { setFlashModeSetting(FlashMode.OFF) })
             if (activeVideoHdr.isNotEmpty()) on.add(activeVideoHdr to { setHevcVideoEnabled(false) })
         } else {
-            if (flashMode != FlashMode.OFF && currentPhotoMode != PhotoMode.NIGHT && !(flashMode == FlashMode.TORCH && flashIsScreen())) {
-                val name = when (flashMode) { FlashMode.AUTO -> "Flash auto"; FlashMode.TORCH -> "Torcia"; else -> "Flash" }
+            if (flashMode != FlashMode.OFF && (currentPhotoMode != PhotoMode.NIGHT || (flashIsScreen() && flashMode == FlashMode.ON)) &&
+                !(flashMode == FlashMode.TORCH && flashIsScreen())
+            ) {
+                val what = if (flashIsScreen()) "Luce selfie" else "Flash"
+                val name = when (flashMode) { FlashMode.AUTO -> "$what auto"; FlashMode.TORCH -> "Torcia"; else -> what }
                 on.add(name to { setFlashModeSetting(FlashMode.OFF) })
             }
             if (timerSeconds > 0) on.add("Timer $timerSeconds s" to { setTimerSetting(0) })
@@ -7068,9 +7071,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         fun flash() {
             val lamp = hasFlash && !flashIsScreen()
             if (!lamp && !flashIsScreen()) return
-            val all = listOf(FlashMode.OFF, FlashMode.AUTO, FlashMode.ON, FlashMode.TORCH).filter { lamp || it != FlashMode.TORCH }
-            val names = listOf("Off", "Auto", "On", "Torcia").take(all.size)
-            rows.add(SettingRow("Flash", names, max(0, all.indexOf(flashMode))) { tapped(); setFlashModeSetting(all[it]) })
+            // Di notte, davanti, "Auto" vorrebbe dire sempre
+            val all = listOf(FlashMode.OFF, FlashMode.AUTO, FlashMode.ON, FlashMode.TORCH)
+                .filter { (lamp || it != FlashMode.TORCH) && (currentPhotoMode != PhotoMode.NIGHT || it == FlashMode.OFF || it == FlashMode.ON) }
+            val names = all.map { mapOf(FlashMode.OFF to "Off", FlashMode.AUTO to "Auto", FlashMode.ON to "On", FlashMode.TORCH to "Torcia").getValue(it) }
+            rows.add(SettingRow(if (lamp) "Flash" else "Luce selfie", names, max(0, all.indexOf(flashMode))) { tapped(); setFlashModeSetting(all[it]) })
         }
         fun timer() = rows.add(SettingRow("Timer", listOf("Off", "3", "5", "10"), TIMERS.indexOf(timerSeconds)) { tapped(); setTimerSetting(TIMERS[it]) })
         fun macro() {
@@ -7100,7 +7105,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 rows.add(SettingRow("Sfocato", listOf("Auto", "Poco", "Medio", "Molto"), levels.indexOf(portraitBlurLevel)) { tapped(); setPortraitBlurLevel(levels[it]) })
                 flash(); timer(); ratio()
             }
-            PhotoMode.NIGHT -> { timer(); macro(); ratio() }
+            PhotoMode.NIGHT -> { if (flashIsScreen()) flash(); timer(); macro(); ratio() }
             else -> {
                 flash(); timer(); macro(); ratio()
                 if (highResAvailable()) {
@@ -10332,7 +10337,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var ignoreFrontLamp = false
 
     private fun screenFlashWanted(): Boolean = !isVideoMode && flashIsScreen() && flashAllowed() &&
-        currentPhotoMode != PhotoMode.NIGHT && (flashMode == FlashMode.ON || (flashMode == FlashMode.AUTO && isVeryDark()))
+        (flashMode == FlashMode.ON || (flashMode == FlashMode.AUTO && currentPhotoMode != PhotoMode.NIGHT && isVeryDark()))
 
     private fun lightScreen() {
         screenLit = true

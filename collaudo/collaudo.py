@@ -215,9 +215,9 @@ class Phone:
                 last = str(e)
             time.sleep(0.5)
         if self.fast:
-            print("  lettura veloce non riuscita, passo a uiautomator:", last[:300], flush=True)
+            # Solo per questa volta: con uiautomator ogni lettura dura secondi, e tutte le prove dopo diventerebbero il doppio più lente
+            print("  lettura veloce non riuscita, questa volta uso uiautomator:", last[:300], flush=True)
             self.fast.close()
-            self.fast = None
         for _ in range(tries):
             last = self.sh("uiautomator dump /sdcard/ui.xml 2>&1; cat /sdcard/ui.xml", 60)
             i = last.find("<?xml")
