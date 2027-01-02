@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.Bundle
 import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 
 /** Aperta da un'altra app che vuole una foto o un video: sta sopra a quell'app, e quando ha finito si chiude. */
@@ -19,6 +20,9 @@ class LockedActivity : MainActivity() {
 
     /** Da qui si è andati a guardare la foto, o a condividerla: tornando indietro si deve ritrovare la fotocamera. */
     private var visiting = false
+    /** È rimasta ferma dietro a un'altra almeno una volta, e da quando è di nuovo davanti. */
+    private var stopped = false
+    private var resumedMs = 0L
 
     /**
      * Spento lo schermo sopra il blocco non deve restare niente. Riaccendendolo subito Android può non aver ancora fermato la schermata,
@@ -28,7 +32,8 @@ class LockedActivity : MainActivity() {
         override fun onReceive(context: Context, intent: Intent) {
             // Ad app ferma l'avviso arriva solo quando la si riapre, a schermo già acceso: ascoltandolo si chiuderebbe la fotocamera appena aperta
             val lit = (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isInteractive == true
-            if (!lit && !isShooting) finish()
+            val stale = lit && stopped && SystemClock.elapsedRealtime() - resumedMs < 5_000L
+            if (!stale && !isShooting) finish()
         }
     }
 
@@ -53,11 +58,13 @@ class LockedActivity : MainActivity() {
 
     override fun onResume() {
         visiting = false
+        resumedMs = SystemClock.elapsedRealtime()
         super.onResume()
     }
 
     override fun onStop() {
         super.onStop()
+        stopped = true
         if (!visiting && !isChangingConfigurations) finish()
     }
 }
