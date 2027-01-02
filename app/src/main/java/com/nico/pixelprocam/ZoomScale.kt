@@ -197,6 +197,8 @@ class BarMorph {
     fun seenOf(name: Name, look: Look): Float {
         val x = look.one + name.slot * look.step
         val inside = ((min(x - look.left, look.right - x) - name.half - 4f) / 10f).coerceIn(0f, 1f)
-        return name.here.value.coerceIn(0f, 1f) * inside * ZoomScale.numberSeen(x, look.pill, name.half)
+        // Dove un numero lascia il posto a un altro (0,5 e 0,7) il primo se ne va, poi arriva il secondo: insieme non si leggerebbero
+        val here = ((name.here.value - 0.45f) / 0.55f).coerceIn(0f, 1f)
+        return here * inside * ZoomScale.numberSeen(x, look.pill, name.half)
     }
 }

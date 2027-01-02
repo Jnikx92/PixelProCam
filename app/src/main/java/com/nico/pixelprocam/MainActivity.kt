@@ -6255,9 +6255,12 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
     private val dens: Float get() = resources.displayMetrics.density
     private var stage: StageGeometry? = null
     private val stageNow = FloatArray(4)
-    /** Bordo alto e bordo basso: due molle, perché l'immagine salga prima di scendere. */
-    private val stageTall = Spring(0f, 620f, 40f)
-    private val stageLow = Spring(0f, 460f, 42f)
+    /**
+     * Bordo alto e bordo basso: due molle, perché l'immagine salga prima di scendere. Arrivano insieme alla barra dello zoom e alle scritte
+     * (vedi [Spring.PASS_K]), senza rimbalzo: cambiando modalità si muove tutto come un pezzo solo.
+     */
+    private val stageTall = Spring(0f, 400f, 39f)
+    private val stageLow = Spring(0f, 330f, 36f)
     private val stageMotion = Motion { dt ->
         val a = stageTall.step(dt)
         val b = stageLow.step(dt)

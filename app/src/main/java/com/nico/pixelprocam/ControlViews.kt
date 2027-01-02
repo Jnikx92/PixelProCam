@@ -445,7 +445,11 @@ class ConnectedGroup @JvmOverloads constructor(context: Context, attrs: Attribut
         rest()
     }
 
-    private fun seenOf(i: Int): Float = spots[i].here.value.coerceIn(0f, 1f)
+    /** Quanto c'è tutta la fila, da 0 a 1: stringendosi si stringono anche i suoi tasti. Serve alle targhette. */
+    var shown = 1f
+        set(value) { val v = value.coerceIn(0f, 1f); if (field != v) { field = v; arrange(); invalidate() } }
+
+    private fun seenOf(i: Int): Float = spots[i].here.value.coerceIn(0f, 1f) * shown
 
     private fun widthOf(i: Int): Float {
         val s = spots[i]
@@ -557,15 +561,18 @@ class ConnectedGroup @JvmOverloads constructor(context: Context, attrs: Attribut
             if (!lively) ink = fade(ink, 0.45f)
             if (seen < 1f) ink = fade(ink, seen * seen)
             val past = s.past
+            // Un tasto che si stringe o cambia può essere più corto della scritta: fuori dal bordo non si legge
+            val tight = past != null || seen < 1f
+            if (tight) { canvas.save(); canvas.clipPath(path) }
             if (past == null) write(canvas, s.item, s.rect, ink) else {
-                // Le due scritte si danno il cambio nello stesso posto: la prima se ne va un po' prima che arrivi l'altra
+                // Le due scritte si danno il cambio nello stesso posto: la prima se ne va, poi arriva l'altra. Se cambia solo l'ultima lettera
+                // (Notturna e Notturno) si sovrappongono, e la parola non si spegne mai
                 val k = s.swap.value.coerceIn(0f, 1f)
-                canvas.save()
-                canvas.clipPath(path)
-                write(canvas, past, s.rect, fade(ink, (1f - k * 1.7f).coerceIn(0f, 1f)))
-                write(canvas, s.item, s.rect, fade(ink, ((k - 0.3f) / 0.7f).coerceIn(0f, 1f)))
-                canvas.restore()
+                val alike = s.item.text?.dropLast(1) == past.text?.dropLast(1)
+                write(canvas, past, s.rect, fade(ink, (if (alike) 2f - k * 2f else 1f - k * 2.1f).coerceIn(0f, 1f)))
+                write(canvas, s.item, s.rect, fade(ink, (if (alike) k * 2f else (k - 0.4f) / 0.6f).coerceIn(0f, 1f)))
             }
+            if (tight) canvas.restore()
             if (pops) canvas.restore()
         }
     }
@@ -693,10 +700,9 @@ class BadgeRow @JvmOverloads constructor(context: Context, attrs: AttributeSet? 
         for (c in chips) {
             val k = c.here.value.coerceIn(0f, 1f)
             val v = c.view
+            // La targhetta è larga quanto c'è, in mezzo al suo posto: il bordo sinistro cade sempre dove finisce quella prima
+            v.shown = k
             v.translationX = x - v.measuredWidth * (1f - k) / 2f
-            v.alpha = k
-            v.scaleX = 0.8f + 0.2f * k
-            v.scaleY = v.scaleX
             x += (v.measuredWidth + GAP * density) * k
         }
     }
