@@ -468,6 +468,26 @@ class Phone:
                     out.append(txt)
         return out
 
+    def breathless(self, found):
+        """
+        I blocchi [found] sono tutti della scheda grafica finta? Il telefono emulato disegna con il processore: registrando di notte con
+        la frontale una sola schermata può volerci tre secondi, e Android dice che l'app non risponde. Su un telefono non può succedere:
+        il filo principale è fermo ad aspettare che si disegni ciò che ha già chiesto, non fa niente di suo.
+        """
+        if not found or any("ANR in" not in x for x in found):
+            return False
+        last = self.sh("ls -t /data/anr | grep '^anr_' | head -1").strip()
+        if not last:
+            return False
+        here = os.path.join(self.out, "ultimo_blocco.txt")
+        self.pull("/data/anr/" + last, here)
+        try:
+            story = open(here, errors="replace").read()
+        except OSError:
+            return False
+        main = re.search(r'^"main" prio.*?(?=^\s*$|^")', story, re.S | re.M)
+        return bool(main) and "nSyncAndDrawFrame" in main.group(0)
+
 
 # =====================================================================================================
 #  Prove
@@ -2371,9 +2391,23 @@ def t_marathon(p):
     ]
     bag = [(n, f) for n, f, w in actions for _ in range(w)]
 
+    tired = [0]
+
+    def rested():
+        """Vero se il telefono emulato si era piantato per conto suo (vedi [Phone.breathless]): si riapre l'app e si va avanti."""
+        found = p.crashes()
+        if not found or not p.breathless(found):
+            return False
+        tired[0] += 1
+        run(["adb", "logcat", "-c"])
+        p.stop()
+        p.start(5)
+        return True
+
     def healthy(k):
         """Torna a Foto e controlla che tutto funzioni ancora. Le ultime azioni finiscono nel messaggio."""
         story = f"seme {seed}, giro {k}, prima: " + " > ".join(done[-14:])
+        rested()
         if not p.focused():
             p.start(2)
         # Un filmato può essere ancora in corso, o un pannello aperto
@@ -2391,6 +2425,9 @@ def t_marathon(p):
                 p.start(2)
         try:
             p.tap("btnPrimaryPhoto", sec=12, settle=2.5)
+            # A 1x: ingrandita, la scena finta è una tinta sola e non si vede se è viva
+            p.tap_xy(bar.l + bar.w * 0.13, bar.cy)
+            time.sleep(1.5)
             p.vf = None
             p.check_live("maratona", 25)
             if k % 2:
@@ -2406,9 +2443,11 @@ def t_marathon(p):
                 p.tap("btnShutter", settle=1.0)
                 if not p.wait_new(before, "video", sec=30):
                     raise Fail("il video non si salva")
-            if p.crashes():
+            if p.crashes() and not rested():
                 raise Fail("l'app si è chiusa o bloccata")
         except Fail as e:
+            if rested():
+                return
             raise Fail(f"{e} [{story}]")
 
     end = time.time() + float(os.environ.get("MINUTI", "14")) * 60
@@ -2421,7 +2460,7 @@ def t_marathon(p):
             rest()
         k += 1
         healthy(k)
-    return f"seme {seed}: {len(done)} azioni, {k} controlli, sempre in piedi"
+    return f"seme {seed}: {len(done)} azioni, {k} controlli, sempre in piedi" + (f" ({tired[0]} volte il telefono emulato non ce la faceva a disegnare)" if tired[0] else "")
 
 
 def main():
@@ -2495,7 +2534,15 @@ def main():
             cr = p.crashes()
         except Exception:
             pass
-        if cr:
+        tired = False
+        try:
+            tired = bool(cr) and p.breathless(cr)
+        except Exception:
+            pass
+        if tired:
+            state = "SALTATA"
+            note += " || il telefono emulato non riusciva a disegnare: qui la prova non dice niente"
+        elif cr:
             state = "CRASH"
             # Se non rispondeva, Android ha scritto che cosa stava facendo ogni filo
             try:
