@@ -20,6 +20,9 @@ import kotlin.math.sqrt
  * quella di prima e quella di adesso si calcola come riportare i colori di adesso a quelli che si stavano mostrando ([turn]); poi,
  * piano, si va verso ciò che dice il telefono, perché la foto userà quello. Cambiando lente la ricetta cambia anche se il bianco è lo
  * stesso: lì non si corregge niente di nuovo, e si continua con la correzione che c'era.
+ *
+ * Si comincia senza toccare niente: le immagini confrontate durante gli zoom dicono se su questo telefono le ricette spiegano davvero
+ * i colori che si vedono ([judge]), e solo allora si corregge.
  */
 class SteadyWhite {
 
@@ -35,18 +38,21 @@ class SteadyWhite {
         /** Di quanto si corregge al massimo un grigio, in luce lineare. */
         private const val MOST = 2.2
         private const val MOST_MIX = 1.6
-        private const val STILL = 0.004
+        private const val STILL = 0.002
         /** Dalla luce lineare a ciò che si vede sullo schermo, e viceversa. */
         private const val GAMMA = 2.2
-        /** Un bianco più vecchio di così è di un'altra scena. */
-        private const val RECENT_NS = 3_000_000_000L
         /** Appena aperta la fotocamera il telefono sta ancora cercando il bianco: frenarlo terrebbe quello sbagliato. */
         private const val YOUNG_NS = 1_500_000_000L
         /** Spostandosi di tanto (schermi) dopo uno zoom si guarda un'altra cosa: il bianco di prima non serve più. */
         private const val ELSEWHERE = 0.8
-        /** Quanti confronti servono per dire che le ricette non spiegano i colori che si vedono, e quanto devono andare d'accordo. */
-        private const val ENOUGH = 10
-        private const val AGREES = 0.15
+        /**
+         * Quanti confronti servono per fidarsi delle ricette, e quanto devono andare d'accordo con i colori che si vedono. Finché non lo si sa
+         * non si tocca niente: una correzione sbagliata tinge tutto, ed è peggio del difetto.
+         */
+        private const val ENOUGH = 8
+        private const val AGREES = 0.45
+        /** Oltre tanti confronti i vecchi pesano meno: un telefono aggiornato può cambiare modo di fare i colori. */
+        private const val MOST_PAIRS = 200
 
         private val SAME = doubleArrayOf(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
 
@@ -114,7 +120,6 @@ class SteadyWhite {
     /** L'ultima volta che lo zoom si muoveva, e da quando si muove. */
     private var zoomNs = 0L
     private var sinceNs = 0L
-    private var starting = false
     private var bornNs = 0L
     private var way = 0.0
     /** Come si mostravano, l'ultima volta, i colori di ogni lente: serve alle immagini messe da parte. */
@@ -123,16 +128,8 @@ class SteadyWhite {
     /** C'è una correzione da applicare. */
     val active: Boolean get() = turn.let { t -> t.indices.any { abs(t[it] - SAME[it]) > 1e-9 } }
 
-    /** Il bianco di una sessione appena finita, per cominciare la prossima con gli stessi colori. */
-    class Memory internal constructor(internal val recipe: DoubleArray, internal val lens: String, internal val turn: DoubleArray, internal val atNs: Long)
-
-    fun memory(): Memory? {
-        val r = now ?: return null
-        return Memory(r, lens ?: return null, turn.copyOf(), lastNs)
-    }
-
-    /** Si riparte da zero, o dai colori che si vedevano un attimo fa in un'altra modalità. */
-    fun restart(from: Memory? = null, nowNs: Long = 0L) {
+    /** Nuova sessione della fotocamera: dei colori di prima non si sa più niente. Ciò che si è imparato sulle ricette resta. */
+    fun restart() {
         turn = SAME.copyOf()
         now = null
         lens = null
@@ -140,17 +137,8 @@ class SteadyWhite {
         zoomNs = 0L
         sinceNs = 0L
         shown.clear()
-        starting = false
         bornNs = 0L
         way = 0.0
-        if (from == null || nowNs - from.atNs !in 0..RECENT_NS) return
-        turn = from.turn.copyOf()
-        now = from.recipe
-        lens = from.lens
-        zoomNs = nowNs
-        lastNs = nowNs
-        bornNs = nowNs - YOUNG_NS
-        starting = true
     }
 
     /**
@@ -211,12 +199,7 @@ class SteadyWhite {
                 note(step)
                 turn = tame(times(turn, step))
             }
-        } else if (before != null && lens != this.lens) {
-            // Un'altra lente in una sessione nuova: di quella di prima non si sa niente
-            if (starting) turn = SAME.copyOf()
-            crossings++
-        }
-        starting = false
+        } else if (before != null && lens != this.lens) crossings++
         now = recipe
         this.lens = lens
     }
@@ -250,8 +233,21 @@ class SteadyWhite {
     /** Quanto vanno d'accordo la tinta prevista e quella vista: 1 = sempre, 0 = non c'entrano. */
     private val agreement: Double get() = if (sumPP <= 0.0 || sumSS <= 0.0) 0.0 else sumPS / sqrt(sumPP * sumSS)
 
-    /** Falso se i colori che si vedono non seguono le ricette dichiarate: allora non si tocca niente. */
-    val trusted: Boolean get() = pairs < ENOUGH || agreement > AGREES
+    /** I colori che si vedono seguono davvero le ricette dichiarate: solo allora si corregge. */
+    val trusted: Boolean get() = pairs >= ENOUGH && agreement > AGREES
+
+    val hasLearned: Boolean get() = pairs > 0
+
+    /** Ciò che si è imparato sulle ricette, da ricordare tra un'apertura e l'altra. Null = ancora niente. */
+    fun learned(): DoubleArray? = if (pairs == 0) null else doubleArrayOf(pairs.toDouble(), sumPP, sumSS, sumPS)
+
+    fun remember(values: DoubleArray) {
+        if (values.size != 4 || values.any { !it.isFinite() } || values[0] !in 1.0..(MOST_PAIRS + 1.0) || values[1] < 0.0 || values[2] < 0.0) return
+        pairs = values[0].toInt()
+        sumPP = values[1]
+        sumSS = values[2]
+        sumPS = values[3]
+    }
 
     /**
      * Due immagini della stessa scena e della stessa lente: [rgb] = colore medio nella prima (0-255), [red] e [blue] = di quanto è cambiata la
@@ -261,6 +257,12 @@ class SteadyWhite {
         if (from.contentEquals(to)) return
         val p = foresee(from, to, rgb) ?: return
         if (max(max(abs(p[0]), abs(p[1])), max(abs(red), abs(blue))) < 0.02) return
+        if (pairs >= MOST_PAIRS) {
+            pairs /= 2
+            sumPP /= 2.0
+            sumSS /= 2.0
+            sumPS /= 2.0
+        }
         pairs++
         sumPP += p[0] * p[0] + p[1] * p[1]
         sumSS += red * red + blue * blue

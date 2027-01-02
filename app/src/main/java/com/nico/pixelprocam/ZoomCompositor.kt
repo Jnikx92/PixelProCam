@@ -550,8 +550,6 @@ class ZoomCompositor(
     private val around = ZoomMiniature.Back()
     /** Il bianco del mirino. Nei video no: il filmato avrebbe altri colori. */
     val white = SteadyWhite()
-    /** Con che colori cominciare la prossima sessione: quelli della modalità di prima. Vale solo se sono di un attimo fa. */
-    @Volatile var startsFrom: SteadyWhite.Memory? = null
     /** Da quando lo sfondo si vede; 0 = non si vede. */
     private var backedNs = 0L
     val memory = LensMemory()
@@ -765,7 +763,7 @@ class ZoomCompositor(
         for (s in slots) s.filled = false
         look.slot = null
         mini.forget()
-        white.restart(startsFrom, System.nanoTime())
+        white.restart()
         nudgeX = 0.0
         nudgeY = 0.0
         declared.clear()
@@ -1006,6 +1004,7 @@ class ZoomCompositor(
             motionTrust, motionGain, allowed = !films && !holding && !guesses && plan.known && !glance.active
         )
         val told = slot.lens?.takeIf { toldLens(it) }
+        if (!white.hasLearned) memory.white?.let { white.remember(it) }
         if (films) white.watch(whiteOf(slot), told, nowNs)
         else white.show(whiteOf(slot), told, nowNs, zooming = !model.isSteady(nowNs), pace = pace)
         compose(screen, slot, plan.shownLog, plan.frameLog, bridge.visibleX + hold.x - pan.x, bridge.visibleY + hold.y - pan.y)
@@ -2050,7 +2049,10 @@ class ZoomCompositor(
             val b = whiteOf(c.fresh)
             if (a != null && b != null) {
                 // Stessa lente: se la tinta è cambiata è stato il bianco automatico, e a quello ci pensa già SteadyWhite
-                if (trust > 0.3) white.judge(a, b, from, step[0] - step[1], step[2] - step[1])
+                if (trust > 0.3) {
+                    white.judge(a, b, from, step[0] - step[1], step[2] - step[1])
+                    memory.white = white.learned()
+                }
                 if (white.trusted) trust = 0.0
             }
         }

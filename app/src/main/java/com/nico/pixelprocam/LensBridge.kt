@@ -345,6 +345,8 @@ class LensMemory {
     private val scales = HashMap<String, Move>()
     /** Passando da una lente all'altra: di quanto cambia la scala vera rispetto a quella dichiarata (ln). Dipende quasi solo dalle lenti. */
     private val steps = HashMap<String, Move>()
+    /** Quanto i colori che si vedono seguono ciò che il telefono dichiara: vedi [SteadyWhite.learned]. */
+    @Volatile var white: DoubleArray? = null
     /** Quanto tarda in più del solito ogni lente ad accendersi (ns): vedi [ZoomSyncModel.lensWakes]. */
     @Volatile var wakesNs = DoubleArray(0)
     /** Quanto vanno d'accordo sensore di movimento e immagini (-1..1), e di quanto si sposta l'immagine per ogni spostamento sentito. */
@@ -438,6 +440,7 @@ class LensMemory {
             steps.map { "d;${it.key};%.5f".format(java.util.Locale.US, it.value.x) } +
             wakesNs.withIndex().filter { !it.value.isNaN() }.map { "w;${it.index};${it.value.toLong()}" } +
             (motion?.let { listOf("g;%.3f;%.3f".format(java.util.Locale.US, it[0], it[1])) } ?: emptyList()) +
+            (white?.let { listOf("b;" + it.joinToString(";") { v -> "%.5f".format(java.util.Locale.US, v) }) } ?: emptyList()) +
             tints.map { (k, t) -> "t;$k;${t.rgb.joinToString(";") { "%.4f".format(java.util.Locale.US, it) }};${min(t.seen, 20)}" } + (if (latencyNs > 0L) listOf("l;$latencyNs") else emptyList())).joinToString("|")
 
     @Synchronized
@@ -458,6 +461,7 @@ class LensMemory {
                     val trust = f[1].toDoubleOrNull()?.takeIf { it in -1.0..1.0 } ?: continue
                     motion = doubleArrayOf(trust, f[2].toDoubleOrNull()?.takeIf { it in 0.0..1.4 } ?: continue)
                 }
+                f.size == 5 && f[0] == "b" -> white = DoubleArray(4) { f[1 + it].toDoubleOrNull() ?: Double.NaN }.takeIf { w -> w.all { it.isFinite() } }
                 f.size == 3 && f[0] == "w" -> {
                     val k = f[1].toIntOrNull()?.takeIf { it in 0..7 } ?: continue
                     val late = f[2].toDoubleOrNull() ?: continue

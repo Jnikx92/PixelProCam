@@ -10967,6 +10967,10 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
             "Ritmo degli zoom" to (screenPace?.lines()?.takeIf { it.isNotEmpty() }?.joinToString("") { "\n    $it" } ?: "-"),
             "Lenti imparate" to (follower?.lensMemory?.save()?.ifEmpty { null } ?: "-"),
             "Luce e colori tra le lenti" to (follower?.lensMemory?.describeTints()?.ifEmpty { null } ?: "ancora nessuna misura"),
+            "Bianco del mirino" to (follower?.whiteNote ?: "-"),
+            "Tremolio oltre 15x" to (follower?.shake?.takeIf { it.seconds > 0.5 }?.let {
+                String.format(Locale.US, "%.0f s: nella fotocamera %.2f%% dello schermo, sullo schermo %.2f%%", it.seconds, it.taken, it.shown)
+            } ?: "-"),
             "Grafica" to (follower?.graphics?.ifEmpty { null } ?: "-"),
             "Ritmo del mirino" to (follower?.pace?.let {
                 String.format(Locale.US, "%s, di solito %.1f ms per immagine, al massimo %.1f", if (it.active) "comunicato ad Android" else "non comunicato", it.usualMs, it.longestMs)

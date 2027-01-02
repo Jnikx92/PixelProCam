@@ -388,14 +388,6 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
         wake()
     }
 
-    /** I colori che si vedono adesso, da dare al mirino della prossima modalità: vedi [SteadyWhite]. */
-    val whiteMemory: SteadyWhite.Memory? get() = compositor.white.memory()
-
-    /** La prossima sessione comincia da questi colori. */
-    fun startFrom(white: SteadyWhite.Memory?) {
-        compositor.startsFrom = white
-    }
-
     /** Come si è comportato il bianco automatico, e che cosa si è corretto: per la diagnostica. */
     val whiteNote: String get() = compositor.white.describe()
 
