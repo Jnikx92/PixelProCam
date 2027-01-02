@@ -8632,6 +8632,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         val front = isFrontCamera
         val mirrored = front && mirrorSelfies
         val crop = if (front) (frontDisplayToHardwareZoom(desiredZoomRatio) / effectiveZoom).coerceAtLeast(1f) else 1f
+        val askedMs = SystemClock.elapsedRealtime()
         playSound(MediaActionSound.SHUTTER_CLICK)
 
         directCaptureRunning = true
@@ -8677,12 +8678,9 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
                 } else {
                     isCapturing = false
                     val reason = outcome.errorMessage?.take(48) ?: "HAL 50 MP non disponibile"
+                    shotLog.event("50 MP non riuscito: $reason")
                     showStatus("Fallback ${activePixelLensProfile.rearStandardLabel} ($reason)")
-                    mainHandler.postDelayed({
-                        if (!isCapturing && !isVideoMode && imageCapture != null) {
-                            captureStandardJpegPhoto()
-                        }
-                    }, 220L)
+                    retryAsJpeg(askedMs, 220L)
                 }
             }
         }
@@ -8740,6 +8738,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
 
         val look = currentLook
         val mirrored = isFrontCamera && mirrorSelfies
+        val askedMs = SystemClock.elapsedRealtime()
         playSound(MediaActionSound.SHUTTER_CLICK)
         val activeStyleMatrix = if (shouldApplyColorPipeline(forStillPhoto = true)) buildEffectiveColorMatrix(forStillPhoto = true) else null
 
@@ -8782,12 +8781,17 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
                     // Il momento non si perde: si scatta comunque in JPEG
                     shotLog.event("RAW non riuscito: ${outcome.errorMessage}")
                     showStatus("RAW non riuscito • scatto in JPEG")
-                    mainHandler.postDelayed({
-                        if (!isCapturing && !isVideoMode && imageCapture != null && hasWindowFocus()) captureStandardJpegPhoto()
-                    }, 260L)
+                    retryAsJpeg(askedMs, 260L)
                 }
             }
         }
+    }
+
+    /** Lo scatto a [askedMs] non è riuscito: si rifà in JPEG, ma solo se nel frattempo non si è usciti. Rientrando non scatta da sola. */
+    private fun retryAsJpeg(askedMs: Long, delayMs: Long) {
+        mainHandler.postDelayed({
+            if (!isCapturing && !isVideoMode && imageCapture != null && leftAtMs < askedMs && hasWindowFocus()) captureStandardJpegPhoto()
+        }, delayMs)
     }
 
     private fun shutterNotReady() {

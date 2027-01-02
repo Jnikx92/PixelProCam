@@ -169,6 +169,24 @@ class RawCaptureHelper(private val context: Context) {
         probeHighResJpegRSpec(cameraId, preferWide16x9)?.size
 
     /**
+     * Le attese di uno scatto. Se la fotocamera se ne va a metà (presa da un'altra app, o con un errore) finiscono tutte insieme:
+     * prima si restava fino a 18 secondi ad aspettare una foto che non poteva più arrivare, e intanto l'otturatore era muto.
+     */
+    private class Waits {
+        private val open = ArrayList<CountDownLatch>()
+        private var over = false
+
+        @Synchronized
+        fun one(): CountDownLatch = CountDownLatch(1).also { if (over) it.countDown() else open += it }
+
+        @Synchronized
+        fun end() {
+            over = true
+            open.forEach { it.countDown() }
+        }
+    }
+
+    /**
      * Scatta un JPEG reale a piena risoluzione nativa (50 MP / 48 MP / 42 MP) usando Camera2 API 31+
      * SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION e pipeline ISP HIGH_QUALITY completa.
      * Su Android 14+ (API 34+), se preferUltraHdr è attivo e il sensore espone ImageFormat.JPEG_R
@@ -180,7 +198,7 @@ class RawCaptureHelper(private val context: Context) {
      * gruppo risponde "in uso" finché quel secondo non è passato.
      */
     @SuppressLint("MissingPermission")
-    private fun openCameraPatiently(camManager: CameraManager, cameraId: String): Pair<CameraDevice?, String?> {
+    private fun openCameraPatiently(camManager: CameraManager, cameraId: String, waits: Waits): Pair<CameraDevice?, String?> {
         var lastError: String? = null
         for (attempt in 0 until 13) {
             if (attempt > 0) {
@@ -203,12 +221,14 @@ class RawCaptureHelper(private val context: Context) {
 
                     override fun onDisconnected(camera: CameraDevice) {
                         camera.close()
+                        if (device.get() != null) waits.end()
                         message.set("Sensore disconnesso")
                         latch.countDown()
                     }
 
                     override fun onError(camera: CameraDevice, error: Int) {
                         camera.close()
+                        if (device.get() != null) waits.end()
                         code.set(error)
                         message.set("Errore apertura sensore ($error)")
                         latch.countDown()
@@ -282,9 +302,10 @@ class RawCaptureHelper(private val context: Context) {
         var jpegImage: Image? = null
         var usedUltraHdr = false
         var pendingUri: Uri? = null
+        val waits = Waits()
 
         try {
-            val (openedDevice, lastOpenError) = openCameraPatiently(camManager, config.cameraId)
+            val (openedDevice, lastOpenError) = openCameraPatiently(camManager, config.cameraId, waits)
             cameraDevice = openedDevice
             val safeCameraDevice = cameraDevice
                 ?: return CaptureOutcome(false, errorMessage = lastOpenError ?: "Impossibile aprire sensore 50 MP")
@@ -294,7 +315,7 @@ class RawCaptureHelper(private val context: Context) {
                 reader.acquireLatestImage()?.close()
             }, handler)
 
-            val jpegLatch = CountDownLatch(1)
+            val jpegLatch = waits.one()
             val jpegImgRef = AtomicReference<Image?>(null)
 
             val minFocusDist = targetChars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
@@ -436,7 +457,7 @@ class RawCaptureHelper(private val context: Context) {
                     }
                 }, handler)
 
-                val sLatch = CountDownLatch(1)
+                val sLatch = waits.one()
                 val sRef = AtomicReference<CameraCaptureSession?>(null)
                 val jpegOutConfig = OutputConfiguration(reader.surface).apply {
                     if (config.physicalCameraId != null) {
@@ -563,7 +584,7 @@ class RawCaptureHelper(private val context: Context) {
                 applyCommonRequestControls(this, targetChars, stillConfig)
             }
 
-            val resultLatch = CountDownLatch(1)
+            val resultLatch = waits.one()
             val capturedIsoRef = AtomicReference(0)
             val failed = AtomicBoolean(false)
             session.capture(stillReq.build(), object : CameraCaptureSession.CaptureCallback() {
@@ -721,10 +742,11 @@ class RawCaptureHelper(private val context: Context) {
         var rawImage: Image? = null
         var jpegImage: Image? = null
         var pendingUri: Uri? = null
+        val waits = Waits()
 
         try {
             // 1. Apri il sensore Camera2
-            val (openedDevice, openError) = openCameraPatiently(camManager, config.cameraId)
+            val (openedDevice, openError) = openCameraPatiently(camManager, config.cameraId, waits)
             cameraDevice = openedDevice
                 ?: return CaptureOutcome(false, errorMessage = openError ?: "Impossibile aprire sensore RAW")
 
@@ -737,8 +759,8 @@ class RawCaptureHelper(private val context: Context) {
                 reader.acquireLatestImage()?.close()
             }, handler)
 
-            val rawLatch = CountDownLatch(1)
-            val jpegLatch = CountDownLatch(1)
+            val rawLatch = waits.one()
+            val jpegLatch = waits.one()
             val rawImgRef = AtomicReference<Image?>(null)
             val jpegImgRef = AtomicReference<Image?>(null)
 
@@ -763,7 +785,7 @@ class RawCaptureHelper(private val context: Context) {
             }, handler)
 
             // 3. Crea sessione Camera2
-            val sessionLatch = CountDownLatch(1)
+            val sessionLatch = waits.one()
             val sessionRef = AtomicReference<CameraCaptureSession?>(null)
             val outputConfigs = listOf(
                 OutputConfiguration(yuvReader.surface),
@@ -810,7 +832,7 @@ class RawCaptureHelper(private val context: Context) {
                 applyCommonRequestControls(this, chars, config)
             }
 
-            val resultLatch = CountDownLatch(1)
+            val resultLatch = waits.one()
             val resultRef = AtomicReference<TotalCaptureResult?>(null)
             val failed = AtomicBoolean(false)
 

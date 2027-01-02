@@ -1532,6 +1532,49 @@ def t_raw(p):
     return "; ".join(out)
 
 
+@test("Uscita a metà di uno scatto RAW, anche con un'altra app che prende la fotocamera", "raw")
+def t_raw_away(p):
+    """Al rientro la fotocamera deve essere pronta in fretta, e non deve partire nessuna foto da sola."""
+    p.fresh(clear=True)
+    setting(p, "btnSettingsRawOn")
+    if "RAW" not in p.camera_state():
+        raise Skip("questa fotocamera non offre il RAW")
+    out = p.sh("cmd package query-activities --brief -a android.media.action.STILL_IMAGE_CAMERA")
+    other = [x.strip() for x in out.splitlines() if "/" in x and p.pkg not in x and "nico" not in x]
+    slow = []
+    for k in range(6):
+        thief = other and k % 2
+        before = p.media()
+        p.tap("btnShutter", settle=(0.05, 0.25, 0.6)[k % 3])
+        if thief:
+            p.sh(f"am start -n {other[0]}")
+            time.sleep(4)
+            p.sh(f"am force-stop {other[0].split('/')[0]}")
+        else:
+            p.sh("input keyevent HOME")
+            time.sleep(0.5)
+        p.start(1)
+        back = time.time()
+        p.vf = None
+        p.check_live(f"rientro {k + 1}", 20)
+        slow.append(time.time() - back)
+        # Ciò che si stava salvando arriva entro pochi secondi; poi più niente, finché non si tocca lo scatto
+        time.sleep(6)
+        calm = p.media()
+        time.sleep(5)
+        late = set(p.media()) - set(calm)
+        if late:
+            raise Fail(f"giro {k + 1}: una foto è partita da sola dopo il rientro")
+        before = p.media()
+        p.tap("btnShutter", settle=0.1)
+        if not p.wait_new(before, sec=40):
+            raise Fail(f"giro {k + 1}: dopo il rientro lo scatto non risponde")
+        if p.crashes():
+            raise Fail("l'app si è chiusa o bloccata")
+    setting(p, "btnSettingsRawOff")
+    return "mirino vivo al rientro in " + ", ".join(f"{x:.1f}" for x in slow) + " s"
+
+
 @test("50 MP: risposta corretta anche senza sensore adatto", "raw")
 def t_50(p):
     p.fresh(clear=True)
