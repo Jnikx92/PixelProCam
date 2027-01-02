@@ -2594,8 +2594,18 @@ def t_shade(p):
     p.sh("cmd statusbar expand-notifications")
     time.sleep(4)
     p.snap("tendina")
-    p.sh("cmd statusbar collapse")
-    time.sleep(2)
+
+    def put_away():
+        """Su un telefono emulato lento la tendina si apre e si chiude con secondi di ritardo: finché è lì i tocchi sono suoi."""
+        end = time.time() + 40
+        while time.time() < end:
+            p.sh("cmd statusbar collapse")
+            time.sleep(2.5)
+            if p.focused():
+                time.sleep(1.5)
+                if p.focused():
+                    return
+    put_away()
     n = p.wait_id("btnShutter", 20)
     if "Ferma" not in (n.desc or ""):
         raise Fail("aprendo la tendina la registrazione si è fermata da sola")
@@ -2610,7 +2620,7 @@ def t_shade(p):
     p.tap("btnShutter", settle=0.05)
     p.sh("cmd statusbar expand-settings")
     time.sleep(2)
-    p.sh("cmd statusbar collapse")
+    put_away()
     if not p.wait_new(before, sec=35):
         raise Fail("la foto scattata aprendo la tendina è andata persa")
     time.sleep(1)
