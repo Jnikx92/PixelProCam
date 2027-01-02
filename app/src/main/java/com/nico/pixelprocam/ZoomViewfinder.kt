@@ -12,6 +12,8 @@ import android.opengl.GLES20
 import android.opengl.Matrix
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Trace
+import android.util.Size
 import android.view.Choreographer
 import android.view.Surface
 import java.util.Locale
@@ -122,6 +124,11 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
 
     /** La scheda grafica e il suo programma di controllo, per la diagnostica. */
     @Volatile var graphics = ""
+        private set
+    /** Rimpicciolisce la superficie del mirino, se è più grande dello schermo: riceve la misura chiesta, rende quella data (null = va bene). */
+    @Volatile var shrink: ((Int, Int) -> Size?)? = null
+    /** A che misura si disegna il mirino: per la diagnostica. */
+    @Volatile var drawnSize = "-"
         private set
     /** Fotogrammi realmente disegnati: se dopo il bind resta fermo, MainActivity torna al mirino classico. */
     @Volatile var framesRendered: Long = 0L
@@ -259,10 +266,10 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
         if (isReleased || !isLoopRunning || input == null || outputs.isEmpty()) return@Runnable
         val began = System.nanoTime()
         // Nei video i fotogrammi si agganciano appena arrivano, per dare al filmato una cadenza esatta
-        if (painter == null) latch(input)
-        drawScreens(vsyncNs, force = false)
+        if (painter == null) marked("prende") { latch(input) }
+        marked("mirino") { drawScreens(vsyncNs, force = false) }
         releaseFilm()
-        compare()
+        marked("confronta") { compare() }
         pace?.report(System.nanoTime() - began, periodNs)
         if (model.isIdle(System.nanoTime()) && !compositor.animating) {
             isLoopRunning = false
@@ -460,9 +467,14 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
     ): Output? {
         if (isReleased || !ensureGl() || !surface.isValid) return null
         val config = eglConfig ?: return null
+        // Nei video la fotocamera riprende in 4K, ma lo schermo ne mostra un quarto: disegnare tutti quei punti costava 30 ms per immagine
+        val fit = if (recording) null else try { shrink?.invoke(width, height) } catch (_: Throwable) { null }
         val eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, config, surface, intArrayOf(EGL14.EGL_NONE), 0)
         if (eglSurface == null || eglSurface == EGL14.EGL_NO_SURFACE) return null
-        val output = Output(surface, eglSurface, width.coerceAtLeast(1), height.coerceAtLeast(1), recording, false, transform)
+        val w = (fit?.width ?: width).coerceAtLeast(1)
+        val h = (fit?.height ?: height).coerceAtLeast(1)
+        if (!recording) drawnSize = "${w}x$h"
+        val output = Output(surface, eglSurface, w, h, recording, false, transform)
         outputs.add(output)
         if (painter == null && !isLoopRunning) tick(System.nanoTime(), force = true)
         return output
@@ -777,8 +789,9 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
     private fun drawScreens(nowNs: Long, force: Boolean) {
         try {
             makeDummyCurrent()
-            val changed = compositor.prepare(nowNs)
+            val changed = marked("decide") { compositor.prepare(nowNs) }
             if (!changed && !force) return
+            Trace.setCounter("zoom", (exp(compositor.shownLog) * 1000).toLong())
             note(nowNs)
             val source = compositor.frameMatrix() ?: return
             for (output in outputs) {
@@ -826,8 +839,10 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
         Matrix.scaleM(fitMatrix, 0, sx, sy, 1f)
         Matrix.multiplyMM(miniatureMatrix, 0, drawMatrix, 0, fitMatrix, 0)
         GLES20.glViewport(0, 0, w, h)
-        if (painter == null) compositor.drawMiniature(miniatureMatrix, w, h) else painter.paintMiniature(compositor, miniatureMatrix, w, h)
-        EGL14.eglSwapBuffers(eglDisplay, output.eglSurface)
+        marked("riquadro") {
+            if (painter == null) compositor.drawMiniature(miniatureMatrix, w, h) else painter.paintMiniature(compositor, miniatureMatrix, w, h)
+            EGL14.eglSwapBuffers(eglDisplay, output.eglSurface)
+        }
     }
 
     private inline fun paint(output: Output, source: FloatArray, ts: Long, content: (FloatArray) -> Unit) {
@@ -840,10 +855,20 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
             output.configured = true
         }
         GLES20.glViewport(0, 0, output.width, output.height)
-        content(drawMatrix)
+        marked("disegna") { content(drawMatrix) }
         // Solo il filmato ha bisogno dell'ora dello scatto; una volta data resterebbe anche per i disegni successivi
         if (output.recording) EGLExt.eglPresentationTimeANDROID(eglDisplay, output.eglSurface, ts)
-        if (EGL14.eglSwapBuffers(eglDisplay, output.eglSurface)) framesRendered++
+        if (marked("consegna") { EGL14.eglSwapBuffers(eglDisplay, output.eglSurface) }) framesRendered++
+    }
+
+    /** Un segno nella traccia del telefono, per vedere dove va il tempo. Senza nessuno che la registra non costa niente. */
+    private inline fun <T> marked(name: String, work: () -> T): T {
+        Trace.beginSection(name)
+        try {
+            return work()
+        } finally {
+            Trace.endSection()
+        }
     }
 
     private fun note(nowNs: Long) {

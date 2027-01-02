@@ -80,11 +80,11 @@ class ModeMatchTest {
         var more = true
         while (more) {
             val moves = p.step(1f / hz, frame, 1f)
-            if (p.joined) veil.lift()
+            if (p.joined) veil.lift(p.fade)
             more = veil.step(1f / hz) || moves
             // Un punto a x = 0,3 nella vecchia sta nella nuova a 0,3 * k + spostamento
             val inNew = 0.3f * k + fit.x
-            out.add(floatArrayOf(p.oldX + p.oldScale * 0.3f, p.newX + p.newScale * inNew, veil.old, p.newScale, p.newX, veil.dark))
+            out.add(floatArrayOf(p.oldX + p.oldScale * 0.3f, p.newX + p.newScale * inNew, veil.old, p.newScale, p.newX, veil.dim))
             assertTrue("troppo lungo", out.size < hz)
         }
         return out
@@ -114,8 +114,8 @@ class ModeMatchTest {
         }
     }
 
-    /** La luce che si vede in un punto bianco della vecchia e della nuova: copertura, nero in mezzo, immagine dal vivo. */
-    private fun ModeMatch.Veil.shown(base: Float, live: Float = 1f): Float = old * base + (1f - old) * (1f - dark) * live
+    /** La luce che si vede in un punto bianco della vecchia e della nuova: copertura, immagine dal vivo, velo scuro davanti a tutte e due. */
+    private fun ModeMatch.Veil.shown(base: Float, live: Float = 1f): Float = (1f - dim) * (old * base + (1f - old) * live)
 
     /** Cambiando modalità la luce cala e risale senza mai uno scalino, e aspettando a lungo non si ferma di colpo. */
     @Test
@@ -143,7 +143,7 @@ class ModeMatchTest {
                 assertTrue("troppo lungo", steps < hz)
             }
             assertEquals(0f, veil.old, 1e-4f)
-            assertEquals(0f, veil.dark, 1e-4f)
+            assertEquals(0f, veil.dim, 1e-4f)
         }
     }
 

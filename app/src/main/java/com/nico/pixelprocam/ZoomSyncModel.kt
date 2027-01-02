@@ -634,8 +634,10 @@ class ZoomSyncModel {
         }
         if (newest < 0 || wantCount == 0) return@synchronized neutral(out, last, ts)
         if (startedNs == 0L) startedNs = nowNs
-        // Si va più in là di ogni fotogramma: da lì in poi, se c'è, comincia lo sfondo
-        backed = backLog - driftLog < wall - SNAP && (ramp?.to ?: desiredLogAt(nowNs - RESAMPLE_DELAY_NS)) < wall - SNAP
+        // Si va più in là di ogni fotogramma: da lì in poi, se c'è, comincia lo sfondo. E resta finché ci si è dentro, anche se intanto si
+        // torna indietro: toccando in fretta 10 e 0,5 spariva di colpo, e per un attimo si vedeva l'immagine a 5x (Pixel di Nico, 2/1/2027)
+        val widest = (ramp?.to ?: desiredLogAt(nowNs - RESAMPLE_DELAY_NS)).let { if (shown.isNaN()) it else min(it, shown) }
+        backed = backLog - driftLog < wall - SNAP && widest < wall - SNAP
         if (backed) wall = backLog - driftLog
 
         val before = shown

@@ -170,6 +170,8 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
          */
         const val REOPEN_AGAIN_MS = 600L
         const val REOPEN_WAIT_MS = 260L
+        /** Lato corto del mirino disegnato: vedi [fitViewfinder]. */
+        const val VIEWFINDER_SIDE = 1080
         /**
          * Agganciare la Notturna del telefono ferma la schermata per uno o due decimi (95-218 ms sul Pixel 11 Pro XL), e CameraX lo può fare
          * solo lì. Prima si lascia finire tutto ciò che si muove, poi si aggancia: l'immagine si sta ancora scurendo, ma così piano che una
@@ -668,9 +670,9 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
     private var burstFusionEnabled: Boolean = true
     private var activeBurst: BurstCapture? = null
     private val shotLog = ShotLog()
-    /** Solo nell'app di prova: tutto ciò che succede, una riga per fatto, e il file dove si mette da parte. */
+    /** Solo nell'app di prova: tutto ciò che succede, una riga per fatto, e il file dove si mette da parte (con il cavo si legge dal PC). */
     private val appDiary: AppDiary? by lazy { if (isTrial) AppDiary { SimpleDateFormat("dd/MM HH:mm:ss.SSS", Locale.US).format(Date()) } else null }
-    private val diaryFile by lazy { DiaryFile(java.io.File(applicationContext.filesDir, "registro.txt")) }
+    private val diaryFile by lazy { DiaryFile(java.io.File(applicationContext.getExternalFilesDir(null) ?: applicationContext.filesDir, "registro.txt")) }
     /** Solo nelle versioni di prova: come cambia la luce mentre si registra. */
     private val filmLight: FilmLight? by lazy { if (isTrial) FilmLight() else null }
     @Volatile private var lastAfState: Int = CaptureResult.CONTROL_AF_STATE_INACTIVE
@@ -1525,8 +1527,6 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         endPassage()
         binding.ivTransitionSnapshot.animate().cancel()
         clearTransitionSnapshot()
-        binding.transitionBackdrop.animate().cancel()
-        binding.transitionBackdrop.visibility = View.GONE
         stopSmoothZoomLoop()
         clearZoomSeamOverlayImmediate()
         mainHandler.removeCallbacks(teleAutoRefocusRunnable)
@@ -1854,7 +1854,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun initCameraX() {
         cameraStartRequested = true
         if (zoomSyncEnabled && zoomSyncProcessor == null) {
-            zoomSyncProcessor = ZoomSyncPreviewProcessor().also { it.viewfinder.log = viewfinderLog; it.viewfinder.pace = workPace(); it.viewfinder.warmUp() }
+            zoomSyncProcessor = ZoomSyncPreviewProcessor().also { it.viewfinder.log = viewfinderLog; it.viewfinder.shrink = ::fitViewfinder; it.viewfinder.pace = workPace(); it.viewfinder.warmUp() }
         }
         val providerFuture = ProcessCameraProvider.getInstance(this)
         providerFuture.addListener({
@@ -2607,11 +2607,8 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
             endPassage()
         }
         crispHeld = false
-        // Il nero sta dietro: lasciandolo trasparire l'immagine si scurisce
-        val backdrop = binding.transitionBackdrop
-        backdrop.animate().cancel()
-        backdrop.alpha = 1f
-        backdrop.visibility = View.VISIBLE
+        binding.transitionVeil.alpha = veil.dim
+        binding.transitionVeil.visibility = View.VISIBLE
         snap.visibility = View.VISIBLE
 
         waitingForReveal = true
@@ -2657,8 +2654,8 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
                 canvas.restore()
             }
             put(live, layer.scaleX * magnified, layer.translationX, layer.translationY, 1f, shownColorFilter())
-            canvas.drawColor(Color.argb((255f * veil.dark).roundToInt().coerceIn(0, 255), 0, 0, 0))
             put(past, snap.scaleX, snap.translationX, snap.translationY, veil.old, snap.colorFilter)
+            canvas.drawColor(Color.argb((255f * veil.dim).roundToInt().coerceIn(0, 255), 0, 0, 0))
             live.recycle()
             snap.colorFilter = null
             snap.setImageBitmap(mixed)
@@ -2764,7 +2761,8 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         val next = if (isWide16x9ViewfinderActive()) 9f / 16f else 3f / 4f
         val zooms = (coverZoom / desiredZoomRatio).takeIf { it.isFinite() && it > 0f } ?: return@Runnable
         val k = modeMatch.foresee(coverMode + ">" + modeKey(desiredZoomRatio), coverAspect, next, zooms)
-        if (k in 1.01f..1.6f) near.target = k
+        // Anche da 1x a 2x: l'immagine si avvicina insieme alla pillola dello zoom, invece di saltare quando arriva la nuova
+        if (k > 1.01f) near.target = min(k, 2.4f)
     }
     private var passage: ModeMatch.Passage? = null
     private val passageMotion = Motion { dt -> stepPassage(dt) }
@@ -2833,7 +2831,6 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
             flipped = false
             binding.zoomBar.passing = false
             snap.animate().cancel()
-            binding.transitionBackdrop.animate().cancel()
             passage = ModeMatch.Passage(
                 fit, coverAspect, aspect, zooms, snap.scaleX, snap.translationX / frame.width, snap.translationY / frame.height
             )
@@ -2879,7 +2876,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         if (p != null) {
             moving = p.step(dt, w, h)
             // Si scioglie solo quando è arrivata addosso alla nuova
-            if (p.joined) veil.lift()
+            if (p.joined) veil.lift(p.fade)
             val live = binding.liveLayer
             live.scaleX = p.newScale; live.scaleY = p.newScale
             live.translationX = p.newX * w; live.translationY = p.newY * h
@@ -2890,7 +2887,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         }
         val shows = veil.step(dt)
         snap.alpha = veil.old
-        binding.transitionBackdrop.alpha = veil.dark
+        binding.transitionVeil.alpha = veil.dim
         if (shows || moving) return true
         endPassage()
         clearTransitionSnapshot()
@@ -2901,7 +2898,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun endPassage() {
         passage = null
         passageMotion.stop()
-        binding.transitionBackdrop.visibility = View.GONE
+        binding.transitionVeil.visibility = View.GONE
         val live = binding.liveLayer
         if (live.scaleX != 1f || live.translationX != 0f || live.translationY != 0f) {
             live.scaleX = 1f; live.scaleY = 1f
@@ -2921,7 +2918,6 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         noteReveal(null)
         val snap = binding.ivTransitionSnapshot
         snap.animate().cancel()
-        binding.transitionBackdrop.animate().cancel()
         if (snap.visibility != View.VISIBLE || !Motion.wanted) {
             endPassage()
             clearTransitionSnapshot()
@@ -3780,6 +3776,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         val processor = zoomSyncProcessor ?: ZoomSyncPreviewProcessor().also {
             it.viewfinder.log = viewfinderLog
             it.viewfinder.pace = workPace()
+            it.viewfinder.shrink = ::fitViewfinder
             zoomSyncProcessor = it
         }
         if (processor.viewfinder.prepare(timeoutMs = 900L)) return true
@@ -5145,6 +5142,21 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
             }
         }
         return null
+    }
+
+    /**
+     * Il mirino si disegna grande quanto lo schermo, non quanto l'immagine della fotocamera: nei video sono 4K, quattro volte i punti che si
+     * vedono, e durante uno zoom arrivavano 27 immagini al secondo (misurato sul Pixel di Nico il 2/1/2027). Null = va bene com'è.
+     * Chiamato dal thread di disegno, prima della prima immagine.
+     */
+    private fun fitViewfinder(width: Int, height: Int): Size? {
+        val side = minOf(width, height)
+        if (side <= VIEWFINDER_SIDE * 5 / 4) return null
+        val texture = findPreviewTextureView(binding.previewView)?.surfaceTexture ?: return null
+        val k = VIEWFINDER_SIDE.toFloat() / side
+        val fit = Size((width * k / 2f).roundToInt() * 2, (height * k / 2f).roundToInt() * 2)
+        texture.setDefaultBufferSize(fit.width, fit.height)
+        return fit
     }
 
     private fun startMinimapLiveFeed() {
@@ -10609,6 +10621,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun videoGraphics(): AppleGradeSurfaceProcessor = videoProcessor ?: AppleGradeSurfaceProcessor().also {
         it.viewfinder.log = viewfinderLog
         it.viewfinder.pace = workPace()
+        it.viewfinder.shrink = ::fitViewfinder
         videoProcessor = it
     }
 
@@ -11253,7 +11266,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
             "Risoluzione foto" to (imageCapture?.resolutionInfo?.resolution?.let { "${it.width}x${it.height}" } ?: "-"),
             "Ultra HDR richiesto/attivo" to "$ultraHdrEnabled / $activePhotoUsingUltraHdr",
             "Immagini al secondo chieste" to ((if (isVideoMode) activeVideoLockedFpsRange else activePhotoPreviewFpsRange)?.toString() ?: "decide il telefono"),
-            "Immagini dalla fotocamera" to (zoomFollower?.frameSize ?: "-"),
+            "Immagini dalla fotocamera" to "${zoomFollower?.frameSize ?: "-"}, mirino disegnato a ${zoomFollower?.drawnSize ?: "-"}",
             "Filmato" to filmAsked(),
             "Lenti chieste in anticipo di" to (zoomFollower?.wakes ?: "-"),
             "Zoom" to String.format(Locale.US, "%.2f (hw %.2f-%.2f)", desiredZoomRatio, minZoomRatio, maxHardwareZoomRatio),
