@@ -19,8 +19,8 @@ class CaptureActivity : MainActivity()
  * Aperta a schermo bloccato: una schermata a parte, perché quella normale resti dietro il blocco. Sta per conto suo, fuori dai recenti,
  * e uscendo si chiude: altrimenti aprendo poi l'app dall'icona ce ne sarebbero due, una sopra l'altra.
  *
- * Finché è davanti non si fida dell'avviso "schermo spento": Android può consegnarlo con mezzo minuto di ritardo (visto il 2/1/2027), e
- * ascoltandolo si chiudeva la fotocamera appena aperta con il tasto di accensione. Guarda invece lo schermo nel momento in cui si ferma.
+ * Spento lo schermo se ne va. L'avviso "schermo spento" però Android può consegnarlo con mezzo minuto di ritardo (visto il 2/1/2027), e
+ * credendogli si chiudeva la fotocamera appena aperta con il tasto di accensione: vale solo se in quel momento lo schermo è spento davvero.
  */
 class LockedActivity : MainActivity() {
 
@@ -28,6 +28,8 @@ class LockedActivity : MainActivity() {
         /** Appena aperta, mentre lo schermo si accende, Android può fermarla e farla ripartire: non è uno spegnimento. */
         const val SETTLED_MS = 1_500L
         const val LOOK_MS = 300L
+        /** Entro quanto arriva, al massimo, il secondo di due colpi al tasto di accensione. */
+        const val TWICE_MS = 900L
         /** Uno scatto di notte può volerci qualche secondo: la foto si aspetta, ma non per sempre. */
         const val MOST_LOOKS = 30
     }
@@ -42,17 +44,23 @@ class LockedActivity : MainActivity() {
     private val isFront: Boolean get() = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
     private val isLit: Boolean get() = (getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isInteractive != false
 
-    /**
-     * Serve solo quando è rimasta dietro alla galleria: spento lo schermo se ne va anche lei. Ad app ferma l'avviso arriva quando la si
-     * riapre, un attimo prima che torni davanti: perciò si guarda dopo un po' se davanti c'è lei.
-     */
+    /** Quando la si è chiesta l'ultima volta: aperta, o richiamata con due colpi al tasto di accensione. */
+    private var askedMs = 0L
+
     private val screenOff = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (!isFront) main.postDelayed({ leaveLock() }, 4_000L)
+            val now = SystemClock.elapsedRealtime()
+            when {
+                // Si aspetta un attimo: se era il primo di due colpi, la si sta richiedendo
+                !isLit -> main.postDelayed({ if (askedMs < now) leaveLock(MOST_LOOKS, evenInFront = true) }, TWICE_MS)
+                // Avviso vecchio. Ad app ferma arriva quando la si riapre, un attimo prima che torni davanti: si guarda dopo un po' se c'è lei
+                !isFront -> main.postDelayed({ leaveLock() }, 4_000L)
+            }
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        askedMs = SystemClock.elapsedRealtime()
         super.onCreate(savedInstanceState)
         ContextCompat.registerReceiver(this, screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED)
     }
@@ -84,6 +92,7 @@ class LockedActivity : MainActivity() {
     /** Due colpi al tasto di accensione con la fotocamera già aperta: il primo spegne, il secondo la richiede. Resta. */
     override fun onNewIntent(intent: Intent) {
         slept = false
+        askedMs = SystemClock.elapsedRealtime()
         super.onNewIntent(intent)
     }
 
@@ -98,10 +107,10 @@ class LockedActivity : MainActivity() {
     }
 
     /** Si chiude, ma prima lascia finire lo scatto in corso: chiudendo subito la foto andrebbe persa. */
-    override fun leaveLock() = leaveLock(MOST_LOOKS)
+    override fun leaveLock() = leaveLock(MOST_LOOKS, evenInFront = false)
 
-    private fun leaveLock(looks: Int) {
-        if (isFinishing || isFront) return
-        if (isShooting && looks > 0) main.postDelayed({ leaveLock(looks - 1) }, LOOK_MS) else finish()
+    private fun leaveLock(looks: Int, evenInFront: Boolean) {
+        if (isFinishing || (isFront && !evenInFront)) return
+        if (isShooting && looks > 0) main.postDelayed({ leaveLock(looks - 1, evenInFront) }, LOOK_MS) else finish()
     }
 }

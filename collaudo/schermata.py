@@ -1378,9 +1378,10 @@ def t_lock(p):
         if "showing=true" not in policy():
             raise Fail("toccando la galleria il telefono si è sbloccato da solo")
         p.sh("input keyevent BACK")
-        time.sleep(1.5)
+        time.sleep(2.5)
+        # Il telefono emulato avvisa le app che lo schermo è spento anche molto dopo: gli si dà tempo, un telefono vero lo fa subito
         p.sh("input keyevent SLEEP")
-        time.sleep(3)
+        time.sleep(14)
         p.sh("input keyevent WAKEUP")
         time.sleep(2)
         pic(p, "blocco_dopo")
@@ -1394,6 +1395,7 @@ def t_lock(p):
         p.sh("input keyevent SLEEP")
         if not p.wait_new(before, sec=25):
             raise Fail("scatto dal blocco e subito schermo spento: la foto è andata persa")
+        time.sleep(12)
         p.sh("input keyevent WAKEUP")
         time.sleep(3)
         if p.pkg in on_top():
