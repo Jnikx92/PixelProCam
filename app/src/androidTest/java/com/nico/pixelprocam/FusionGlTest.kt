@@ -58,12 +58,16 @@ class FusionGlTest {
         }
         val target = bitmap(shots[0])
         val started = System.nanoTime()
-        val second = FusionGl.run(w, h, 2) { f ->
+        fun graphics() = FusionGl.run(w, h, 2) { f ->
             f.setReference(target)
             val reports = shots.drop(1).map { f.addFrame(bitmap(it)) }
             f.finish(target, tone, cleanup, sharpen)
             reports
         }
+        var second = graphics()
+        // Ogni tanto il telefono emulato confonde un foglio nuovo con uno cancellato e rifiuta la rilettura (GL2Encoder, 0x502). L'app in
+        // quel caso fa la foto con il processore; qui si riprova, perché si vogliono confrontare le due strade
+        for (again in 1..3) if (second == null && "rileggo" in FusionGl.trouble) { target.setPixels(shots[0], 0, w, 0, 0, w, h); second = graphics() }
         assertNotNull("$name: ${FusionGl.trouble}", second)
         val gpu = IntArray(w * h).also { target.getPixels(it, 0, w, 0, 0, w, h) }
         val off = far(cpu, gpu)
