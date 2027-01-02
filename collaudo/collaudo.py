@@ -2725,6 +2725,8 @@ def t_marathon(p):
     fixed = places()
     box = p.find("viewfinderCard", nodes)
     bar = fixed["zoomBar"]
+    # I numeri come stanno dietro: davanti sono due, in mezzo, e toccando gli altri si finisce sull'immagine
+    stops = sorted(n.cx for n in nodes if re.match(r"Zoom \d", n.desc or ""))
     names_y = (box.b + fixed["btnShutter"].t) // 2
     wide = p.size()[0] if hasattr(p, "size") else box.r + box.l
     done = []
@@ -2740,11 +2742,11 @@ def t_marathon(p):
         p.tap_xy(wide * rnd.choice((0.33, 0.52, 0.70)), names_y)
 
     def number():
-        p.tap_xy(bar.l + bar.w * rnd.choice((0.13, 0.37, 0.62, 0.86)), bar.cy)
+        p.tap_xy(rnd.choice(stops + [(stops[0] + stops[-1]) / 2]), bar.cy)
 
     def drag():
-        a, b = rnd.sample((0.1, 0.35, 0.6, 0.9), 2)
-        p.swipe(bar.l + bar.w * a, bar.cy, bar.l + bar.w * b, bar.cy, rnd.choice((120, 300, 700)))
+        a, b = rnd.sample(stops, 2)
+        p.swipe(a, bar.cy, b, bar.cy, rnd.choice((120, 300, 700)))
 
     def away():
         p.sh("input keyevent " + rnd.choice(("HOME", "HOME", "BACK", "APP_SWITCH")))
@@ -2811,8 +2813,7 @@ def t_marathon(p):
         try:
             p.tap("btnPrimaryPhoto", sec=12, settle=2.5)
             # A 1x: ingrandita, la scena finta è una tinta sola e non si vede se è viva
-            p.tap_xy(bar.l + bar.w * 0.13, bar.cy)
-            time.sleep(1.5)
+            p.tap("btnLens1x", sec=12, settle=1.5)
             p.vf = None
             p.check_live("maratona", 25)
             if k % 2:

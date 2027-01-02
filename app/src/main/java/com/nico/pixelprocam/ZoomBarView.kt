@@ -66,6 +66,8 @@ class ZoomBarView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         set(value) {
             if (field == value) return
             field = value
+            // Cambiando modalità o fotocamera con il dito già sulla barra: quel numero può non esserci più, e l'app si chiudeva
+            pressed = -1
             rebuild()
         }
 
@@ -237,8 +239,10 @@ class ZoomBarView @JvmOverloads constructor(context: Context, attrs: AttributeSe
             MotionEvent.ACTION_UP -> {
                 listener?.onFinger(false)
                 if (moved) listener?.onDragEnd()
-                else if (pressed >= 0) listener?.onStop(scale.stops[pressed])
-                else listener?.onLetGo()
+                else {
+                    val stop = scale.stops.getOrNull(pressed)
+                    if (stop != null) listener?.onStop(stop) else listener?.onLetGo()
+                }
                 moved = false
                 pressed = -1
                 return true
