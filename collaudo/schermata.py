@@ -749,16 +749,12 @@ def t_styles(p):
         time.sleep(1.8)
         applied(p, "Vaniglia")
     # Di lato col dito: si torna al carosello e si continua a scorrere
-    # Un gesto solo, lento: mandando giù, mosso e su uno per volta passava mezzo secondo a dito fermo, che è un'altra cosa (blocca il fuoco)
-    finger = threading.Thread(target=lambda: p.swipe((l + r) // 2 + int(80 * d), y, (l + r) // 2 - int(90 * d), y, 6000))
-    finger.start()
-    time.sleep(3.5)
+    # Un gesto svelto: se il telefono emulato disegna due immagini al secondo, uno lento sembra un dito fermo, che blocca il fuoco
+    p.swipe((l + r) // 2 + int(80 * d), y, (l + r) // 2 - int(90 * d), y, 260)
+    time.sleep(2.5)
     pic(p, "vetro_a_meta")
-    back = bool(p.find("styleTitles"))
-    finger.join()
-    if not back and not p.find("styleTitles"):
+    if not p.find("styleTitles"):
         raise Fail("riprendendo a scorrere il carosello non torna")
-    time.sleep(1.5)
     pic(p, "stile_dopo_il_dito")
     now = [n.desc for n in p.dump() if n.desc.startswith("Stile ") and n.selected]
     if now and now != ["Stile Editorial"]:
@@ -1390,6 +1386,18 @@ def t_lock(p):
         pic(p, "blocco_dopo")
         if p.pkg in on_top():
             raise Fail("spento e riacceso lo schermo, l'app resta aperta sopra il blocco")
+        # Scatto e subito tasto di accensione: la foto non si perde, e riacceso lo schermo c'è il blocco
+        p.sh(f"am start -W -a android.media.action.STILL_IMAGE_CAMERA_SECURE -p {p.pkg}")
+        time.sleep(10)
+        before = p.media()
+        p.tap("btnShutter", sec=15, settle=0.15)
+        p.sh("input keyevent SLEEP")
+        if not p.wait_new(before, sec=25):
+            raise Fail("scatto dal blocco e subito schermo spento: la foto è andata persa")
+        p.sh("input keyevent WAKEUP")
+        time.sleep(3)
+        if p.pkg in on_top():
+            raise Fail("dopo lo scatto e lo spegnimento l'app resta aperta sopra il blocco")
         return fmt(i)
     finally:
         p.sh("locksettings clear --old 1234; input keyevent WAKEUP; wm dismiss-keyguard")

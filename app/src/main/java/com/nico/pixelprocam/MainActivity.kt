@@ -1388,8 +1388,11 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
             runPhotoJob { CloseNotes.keep(applicationContext, story) }
         }
         // A schermo spento sopra il blocco non deve restare niente
-        if (onLockScreen) finish()
+        if (onLockScreen) leaveLock()
     }
+
+    /** Aperta sopra il blocco, e non si vede più. */
+    protected open fun leaveLock() = finish()
 
     override fun onResume() {
         super.onResume()
