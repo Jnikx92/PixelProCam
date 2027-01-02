@@ -2316,6 +2316,391 @@ def t_monkey(p):
     return "; ".join(out)
 
 
+# ---------------------------------------------------------------- ciò che succede a un telefono nella vita di tutti i giorni
+
+def standing(p, where):
+    """Dopo un imprevisto: l'app è viva, il mirino anche, e una foto si fa."""
+    if p.crashes():
+        raise Fail(f"{where}: l'app si è chiusa o bloccata")
+    if not p.focused():
+        p.start(2)
+    p.vf = None
+    p.check_live(where, 25)
+
+
+def notice_now(p):
+    n = p.find("tvNotice")
+    return (n.text or "").strip() if n else ""
+
+
+@test("Memoria del telefono piena: avvisa, resta in piedi e poi riprende", "vita")
+def t_full(p):
+    p.fresh(clear=True)
+    p.check_live("avvio", 20)
+    hole = "/data/local/tmp/pieno"
+
+    def free():
+        return int(p.sh("df -k /data | tail -1").split()[3]) / 1024
+
+    told = []
+    try:
+        p.sh(f"fallocate -l {max(1, int(free()) - 1)}M {hole}", 120)
+        p.sh(f"dd if=/dev/zero of={hole}2 bs=65536 2>/dev/null", 120)
+        left = free()
+        saved = 0
+        for _ in range(4):
+            before = p.media()
+            p.tap("btnShutter", sec=15, settle=0.6)
+            got = []
+            end = time.time() + 9
+            while time.time() < end and not got:
+                word = notice_now(p)
+                if word and word not in told:
+                    told.append(word)
+                got = [k for k in p.media() if k not in before]
+                time.sleep(0.5)
+            saved += len(got)
+            if p.crashes():
+                raise Fail("foto con la memoria piena: l'app si è chiusa o bloccata")
+        p.snap("memoria_piena_foto")
+        p.tap("btnPrimaryVideo", sec=15, settle=3)
+        p.tap("btnShutter", sec=15, settle=1)
+        end = time.time() + 14
+        while time.time() < end:
+            word = notice_now(p)
+            if word and word not in told:
+                told.append(word)
+            time.sleep(0.6)
+        p.snap("memoria_piena_video")
+        n = p.wait_id("btnShutter", 15)
+        if "Ferma" in (n.desc or ""):
+            p.tap_xy(n.cx, n.cy)
+            time.sleep(3)
+        if p.crashes():
+            raise Fail("video con la memoria piena: l'app si è chiusa o bloccata")
+    finally:
+        p.sh(f"rm -f {hole} {hole}2")
+    time.sleep(4)
+    standing(p, "liberata la memoria")
+    record(p, 3)
+    to_photo(p)
+    good_photo(p, p.shoot(sec=40)[0])
+    if left > 30:
+        raise Skip(f"la memoria non si riempie: restano {left:.0f} MB")
+    if not told:
+        raise Fail("con la memoria piena nessun avviso sullo schermo")
+    return f"{saved} foto salvate su 4 con {left:.1f} MB liberi; avvisi: " + " / ".join(told)
+
+
+@test("Telefonata in arrivo mentre si registra", "vita")
+def t_call(p):
+    p.fresh(clear=True)
+    to_video(p)
+    before = p.media("video")
+    p.tap("btnShutter", settle=1.0)
+    if not wait_recorded(p, 3, time.time() + 45):
+        raise Fail("la registrazione non va avanti")
+    said = run(["adb", "emu", "gsm", "call", "3331234567"], 20)
+    if "OK" not in said:
+        raise Skip("il telefono emulato non riceve telefonate: " + said.strip()[:80])
+    time.sleep(5)
+    p.snap("telefonata")
+    still = p.find("btnShutter")
+    going = bool(still) and "Ferma" in (still.desc or "")
+    p.sh("input keyevent CALL")
+    time.sleep(5)
+    p.snap("telefonata_risposta")
+    run(["adb", "emu", "gsm", "cancel", "3331234567"], 20)
+    time.sleep(3)
+    if not p.focused():
+        p.start(2)
+    n = p.wait_id("btnShutter", 20)
+    if "Ferma" in (n.desc or ""):
+        p.tap_xy(n.cx, n.cy)
+    got = p.wait_new(before, "video", sec=40)
+    if not got:
+        raise Fail("il video interrotto dalla telefonata è andato perso")
+    _, v = read_video(p, got[0])
+    standing(p, "dopo la telefonata")
+    record(p, 3)
+    return ("registrava anche mentre squillava" if going else "squillando si è fermata") + ": " + vfmt(v)
+
+
+@test("Fotocamera e microfono spenti dalle impostazioni rapide, poi riaccesi", "vita")
+def t_privacy(p):
+    p.fresh(clear=True)
+    p.check_live("avvio", 20)
+    try:
+        said = p.sh("cmd sensor_privacy enable 0 camera")
+        time.sleep(4)
+        p.snap("fotocamera_spenta")
+        p.stop()
+        p.start(6)
+        p.snap("aperta_da_spenta")
+        words = notice_now(p)
+        if p.crashes():
+            raise Fail("con la fotocamera spenta l'app si è chiusa o bloccata")
+    finally:
+        p.sh("cmd sensor_privacy disable 0 camera")
+    time.sleep(3)
+    if not p.focused():
+        # La domanda del telefono ("sbloccare la fotocamera?")
+        p.sh("input keyevent BACK")
+        time.sleep(1)
+    standing(p, "fotocamera riaccesa")
+    good_photo(p, p.shoot(sec=40)[0])
+    to_video(p)
+    try:
+        p.sh("cmd sensor_privacy enable 0 microphone")
+        time.sleep(1)
+        p.tap("btnShutter", settle=6)
+        p.snap("microfono_spento")
+    finally:
+        p.sh("cmd sensor_privacy disable 0 microphone")
+    time.sleep(1)
+    if not p.focused():
+        p.sh("input keyevent BACK")
+        time.sleep(1)
+    if not p.focused():
+        p.start(2)
+    n = p.wait_id("btnShutter", 20)
+    if "Ferma" in (n.desc or ""):
+        p.tap_xy(n.cx, n.cy)
+        time.sleep(4)
+    standing(p, "microfono riacceso")
+    record(p, 3)
+    return f"avviso con la fotocamera spenta: {words or 'nessuno, ci pensa il telefono'}" + (f" ({said.strip()[:60]})" if said.strip() else "")
+
+
+@test("Microfono negato: il video si registra lo stesso", "vita")
+def t_no_mic(p):
+    p.fresh(clear=True)
+    p.stop()
+    p.sh(f"pm revoke {p.pkg} android.permission.RECORD_AUDIO")
+    try:
+        p.start(4)
+        to_video(p)
+        before = p.media("video")
+        p.tap("btnShutter", settle=2.5)
+        p.snap("domanda_microfono")
+        for _ in range(4):
+            deny = next((n for n in p.dump() if "permission_deny" in n.id), None)
+            if deny:
+                p.tap_xy(deny.cx, deny.cy)
+                time.sleep(2)
+                break
+            time.sleep(1)
+        else:
+            raise Fail("nessuna domanda sul microfono")
+        n = p.wait_id("btnShutter", 20)
+        alone = "Ferma" in (n.desc or "")
+        if not alone:
+            p.tap_xy(n.cx, n.cy)
+            time.sleep(1)
+        if not wait_recorded(p, 3, time.time() + 45):
+            raise Fail("senza microfono la registrazione non va avanti")
+        p.tap("btnShutter")
+        got = p.wait_new(before, "video", sec=40)
+        if not got:
+            raise Fail("senza microfono il video non si salva")
+        _, v = read_video(p, got[0])
+        if v["audio"]:
+            raise Fail("il microfono è negato ma il video ha l'audio")
+    finally:
+        p.grant()
+    p.start(3)
+    standing(p, "microfono concesso")
+    return ("parte da sola dopo il no" if alone else "dopo il no serve un altro tocco") + ": " + vfmt(v)
+
+
+@test("Animazioni del telefono spente e risparmio energetico", "vita")
+def t_still(p):
+    scales = ("window_animation_scale", "transition_animation_scale", "animator_duration_scale")
+    for k in scales:
+        p.sh(f"settings put global {k} 0")
+    p.sh("cmd battery unplug; cmd power set-mode 1")
+    try:
+        p.fresh(clear=True)
+        p.check_live("avvio", 20)
+        for rid in ("btnModePortrait", "btnModeNight", "btnModePhotoStd"):
+            p.tap(rid, sec=12, settle=3)
+            p.vf = None
+            p.check_live(SPOKEN[rid], 20)
+        open_settings(p)
+        p.snap("impostazioni_senza_animazioni")
+        close_settings(p)
+        if p.find("settingsList"):
+            raise Fail("le impostazioni non si chiudono")
+        p.tap("btnStylesToggle", settle=2.5)
+        p.snap("stili_senza_animazioni")
+        p.sh("input keyevent BACK")
+        time.sleep(1.5)
+        p.tap("btnSwitchCamera", sec=12, settle=3)
+        p.vf = None
+        p.check_live("davanti", 20)
+        p.tap("btnSwitchCamera", sec=12, settle=3)
+        p.vf = None
+        p.check_live("dietro", 20)
+        good_photo(p, p.shoot(sec=40)[0])
+        to_video(p)
+        record(p, 3)
+        to_photo(p)
+        p.snap("alla_fine")
+    finally:
+        for k in scales:
+            p.sh(f"settings delete global {k}")
+        p.sh("cmd power set-mode 0; cmd battery reset")
+    return "modalità, impostazioni, stili, frontale, foto e video a posto"
+
+
+@test("Tendina delle notifiche aperta mentre si registra e mentre si scatta", "vita")
+def t_shade(p):
+    p.fresh(clear=True)
+    to_video(p)
+    before = p.media("video")
+    p.tap("btnShutter", settle=1.0)
+    if not wait_recorded(p, 2, time.time() + 45):
+        raise Fail("la registrazione non va avanti")
+    p.sh("cmd statusbar expand-notifications")
+    time.sleep(4)
+    p.snap("tendina")
+    p.sh("cmd statusbar collapse")
+    time.sleep(2)
+    n = p.wait_id("btnShutter", 20)
+    if "Ferma" not in (n.desc or ""):
+        raise Fail("aprendo la tendina la registrazione si è fermata da sola")
+    wait_recorded(p, 5, time.time() + 45)
+    p.tap("btnShutter")
+    got = p.wait_new(before, "video", sec=40)
+    if not got:
+        raise Fail("il video non si salva")
+    _, v = read_video(p, got[0])
+    to_photo(p)
+    before = p.media()
+    p.tap("btnShutter", settle=0.05)
+    p.sh("cmd statusbar expand-settings")
+    time.sleep(2)
+    p.sh("cmd statusbar collapse")
+    if not p.wait_new(before, sec=35):
+        raise Fail("la foto scattata aprendo la tendina è andata persa")
+    time.sleep(1)
+    standing(p, "dopo la tendina")
+    return vfmt(v)
+
+
+@test("Ultima foto cancellata dalla galleria, poi un tocco sulla miniatura", "vita")
+def t_deleted(p):
+    p.fresh(clear=True)
+    row = p.shoot()[0]
+    time.sleep(3)
+    p.sh(f"content delete --uri content://media/external/images/media/{row['_id']}")
+    time.sleep(3)
+    p.snap("miniatura_dopo")
+    p.tap("btnGallery", settle=4)
+    p.snap("galleria_dopo")
+    where = "galleria" if not p.focused() else "avviso: " + notice_now(p)
+    if p.crashes():
+        raise Fail("toccando la miniatura l'app si è chiusa o bloccata")
+    if not p.focused():
+        p.sh("input keyevent HOME")
+        time.sleep(1)
+        p.start(2)
+    standing(p, "dopo la galleria")
+    good_photo(p, p.shoot()[0])
+    return "si apre " + where
+
+
+@test("Poca memoria di lavoro: Android chiede di liberarne, in ogni momento", "vita")
+def t_trim(p):
+    p.fresh(clear=True)
+    p.check_live("avvio", 20)
+    for level in ("RUNNING_MODERATE", "RUNNING_LOW", "RUNNING_CRITICAL"):
+        p.sh(f"am send-trim-memory {p.pkg} {level}")
+        time.sleep(1)
+    good_photo(p, p.shoot()[0])
+    before = p.media()
+    p.tap("btnShutter", settle=0.1)
+    p.sh(f"am send-trim-memory {p.pkg} RUNNING_CRITICAL")
+    if not p.wait_new(before, sec=35):
+        raise Fail("la foto è andata persa")
+    p.sh("input keyevent HOME")
+    time.sleep(2)
+    for level in ("HIDDEN", "BACKGROUND", "MODERATE", "COMPLETE"):
+        p.sh(f"am send-trim-memory {p.pkg} {level}")
+        time.sleep(0.5)
+    p.start(2)
+    standing(p, "dopo il rientro")
+    good_photo(p, p.shoot()[0])
+    return "a posto"
+
+
+@test("Schermo diviso con un'altra app, poi di nuovo intero", "vita")
+def t_split(p):
+    p.fresh(clear=True)
+    p.check_live("avvio", 20)
+    whole = p.wait_id("rootLayout").h
+    p.sh("am start -a android.settings.SETTINGS")
+    time.sleep(3)
+    p.start(3)
+    m = re.search(r"taskId=(\d+): " + re.escape(p.pkg), p.sh("am stack list"))
+    if not m:
+        raise Skip("numero della schermata non trovato")
+    shell = "dumpsys activity service SystemUIService WMShell splitscreen"
+    said = p.sh(f"{shell} moveToSideStage {m.group(1)} 1")
+    time.sleep(6)
+    p.snap("schermo_diviso")
+    n = p.find("rootLayout")
+    split = bool(n) and n.h < whole * 0.85
+    if p.crashes():
+        raise Fail("dividendo lo schermo l'app si è chiusa o bloccata")
+    note = ""
+    if split:
+        shutter = p.find("btnShutter")
+        note = f"alta {n.h} di {whole}, scatto " + (f"a {shutter.t}-{shutter.b}" if shutter else "non in vista")
+        if shutter:
+            before = p.media()
+            p.tap_xy(shutter.cx, shutter.cy)
+            note += ", foto " + ("salvata" if p.wait_new(before, sec=30) else "NON salvata")
+    p.sh(f"{shell} removeFromSideStage {m.group(1)}")
+    time.sleep(3)
+    p.sh("input keyevent HOME")
+    time.sleep(1.5)
+    p.start(4)
+    p.snap("di_nuovo_intero")
+    standing(p, "di nuovo a schermo intero")
+    good_photo(p, p.shoot()[0])
+    if not split:
+        raise Skip("il telefono non divide lo schermo con questa app: " + " ".join(said.split())[:120])
+    return note
+
+
+@test("Lingua da destra a sinistra e testi grandi", "vita")
+def t_rtl(p):
+    p.fresh(clear=True)
+    try:
+        p.sh(f"cmd locale set-app-locales {p.pkg} --locales ar-EG")
+        p.sh("settings put system font_scale 1.5")
+        time.sleep(5)
+        p.start(3)
+        p.snap("arabo_foto")
+        standing(p, "in arabo")
+        open_settings(p)
+        p.snap("arabo_impostazioni")
+        close_settings(p)
+        p.tap("btnStylesToggle", settle=2.5)
+        p.snap("arabo_stili")
+        p.sh("input keyevent BACK")
+        time.sleep(1.5)
+        good_photo(p, p.shoot()[0])
+    finally:
+        p.sh(f"cmd locale set-app-locales {p.pkg} --locales ''")
+        p.sh("settings put system font_scale 1.0")
+    time.sleep(4)
+    p.start(3)
+    standing(p, "di nuovo in italiano")
+    return "a posto"
+
+
 @test("Maratona: azioni di tutti i giorni in ordine sparso, di corsa", "maratona")
 def t_marathon(p):
     """
