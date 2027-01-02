@@ -1,6 +1,7 @@
 package com.nico.pixelprocam
 
 import kotlin.math.abs
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 import org.junit.Assert.assertEquals
@@ -37,7 +38,7 @@ class ScreenTest {
             // Anche a metà di un cambio di formato, rimbalzo compreso
             g.viewfinder(-0.06f + rnd.nextFloat() * 1.12f, -0.06f + rnd.nextFloat() * 1.12f, now)
             assertTrue("$name: ${now.joinToString()}", now.all { it.isFinite() } && now[2] - now[0] > 10f && now[3] - now[1] > 10f)
-            sheet.at(rnd.nextFloat() * 1.1f, 60f + rnd.nextFloat() * 700f, now)
+            sheet.at(rnd.nextFloat() * 1.1f, 60f + rnd.nextFloat() * 700f, now, BarShape(w, 5, 5f, true).let { floatArrayOf(it.left(0f), g.barTop, it.right(0f), g.barTop + g.bar) })
             assertTrue("$name: vetro", sheet.right > sheet.left && sheet.bottom > sheet.top && sheet.corner >= 0f)
         }
     }
@@ -179,6 +180,8 @@ class ScreenTest {
         val shape = SheetShape()
         for (s in screens) {
             val g = stage(s)
+            val cap = BarShape(s[0], 5, 5f, true)
+            val bar = floatArrayOf(cap.left(0f), g.barTop, cap.right(0f), g.barTop + g.bar)
             for (format in listOf(0f, 0.37f, 0.8f, 1f)) for (rows in 1..6) {
                 g.viewfinder(format, format, frame)
                 val name = "schermo ${s[0].toInt()}x${s[1].toInt()}, formato $format, $rows righe"
@@ -187,26 +190,32 @@ class ScreenTest {
                 val rise = min(all, SheetShape.listTall(rows.toFloat(), row))
                 assertEquals("$name: le righe non ci stanno tutte", SheetShape.listTall(rows.toFloat(), row), rise, 0.01f)
 
-                shape.at(1f, rise, frame)
+                shape.at(1f, rise, frame, bar)
                 assertEquals("$name: lato sinistro", frame[0], shape.left, 0.01f)
                 assertEquals("$name: lato destro", frame[2], shape.right, 0.01f)
                 assertEquals("$name: fondo", frame[3], shape.bottom, 0.01f)
                 assertEquals("$name: angoli", SheetShape.CORNER, shape.corner, 0.01f)
                 // La pagina Altro prende tutta l'immagine, precisa
-                shape.at(1f, all, frame)
+                shape.at(1f, all, frame, bar)
                 assertEquals("$name: Altro, bordo alto", frame[1], shape.top, 0.01f)
 
-                shape.at(0f, rise, frame)
-                assertEquals("$name: nasce in mezzo", g.middle, (shape.left + shape.right) / 2f, 0.01f)
-                assertTrue("$name: chiuso si vede ancora", shape.bottom - shape.top <= 1.01f)
+                // Chiuso è la barra dello zoom, precisa
+                shape.at(0f, rise, frame, bar)
+                assertEquals("$name: nasce dalla barra, a sinistra", bar[0], shape.left, 0.01f)
+                assertEquals("$name: nasce dalla barra, in alto", bar[1], shape.top, 0.01f)
+                assertEquals("$name: nasce dalla barra, a destra", bar[2], shape.right, 0.01f)
+                assertEquals("$name: nasce dalla barra, in basso", bar[3], shape.bottom, 0.01f)
+                assertEquals("$name: angoli della barra", g.bar / 2f, shape.corner, 0.01f)
+                val climbs = frame[3] - rise <= bar[1]
                 var before = floatArrayOf(Float.NaN, 0f, 0f, 0f)
                 for (k in 0..220) {
-                    shape.at(k / 200f, rise, frame)
+                    shape.at(k / 200f, rise, frame, bar)
                     val now = floatArrayOf(shape.left, shape.top, shape.right, shape.bottom)
-                    assertTrue("$name: esce dall'immagine a ${k / 200f}", now[0] >= frame[0] - 0.01f && now[2] <= frame[2] + 0.01f && now[1] >= frame[1] - 0.01f && now[3] == frame[3])
+                    assertTrue("$name: esce dall'immagine a ${k / 200f}", now[0] >= frame[0] - 0.01f && now[2] <= frame[2] + 0.01f && now[1] >= frame[1] - 0.01f && now[3] <= frame[3] + 0.01f)
                     assertTrue("$name: angoli troppo grandi a ${k / 200f}", shape.corner <= min(now[2] - now[0], now[3] - now[1]) / 2f + 0.01f)
+                    assertTrue("$name: si schiaccia a ${k / 200f}", now[3] - now[1] > 40f)
                     if (!before[0].isNaN()) for (i in 0..3) assertTrue("$name: scatto di ${now[i] - before[i]} a ${k / 200f}", abs(now[i] - before[i]) < 6f)
-                    if (!before[0].isNaN()) assertTrue("$name: il bordo alto torna indietro", now[1] <= before[1] + 0.001f)
+                    if (!before[0].isNaN() && climbs) assertTrue("$name: il bordo alto torna indietro", now[1] <= before[1] + 0.001f)
                     before = now
                 }
             }
@@ -278,24 +287,6 @@ class ScreenTest {
         assertTrue("aria nei video (${SheetShape.pageAir(tall, 8, 1)})", SheetShape.pageAir(tall, 8, 1) in 8f..24f)
         assertEquals("righe in 4:3", 52.4f, SheetShape.pageRow(pixel.photo[3] - pixel.photo[1], 8, 1), 1f)
         assertEquals("in 4:3 niente aria in più", 0f, SheetShape.pageAir(pixel.photo[3] - pixel.photo[1], 8, 1), 0.01f)
-    }
-
-    /** Con una riga sola, come nei video dove non c'è altro da scegliere, il vetro è più basso della barra dello zoom. */
-    @Test
-    fun `la barra dello zoom non spunta da sopra le impostazioni`() {
-        for (s in screens) {
-            val g = stage(s)
-            for (tallFrame in listOf(false, true)) for (rows in 1..6) {
-                val row = ((g.lowFrame - SheetShape.listTall(0f, 0f)) / rows).coerceIn(34f, SheetShape.ROW)
-                val tall = SheetShape.listTall(rows.toFloat(), row)
-                val edge = (if (tallFrame) g.wide else g.photo)[3] - tall
-                if (edge > g.barTop) assertTrue("schermo ${s[0].toInt()}x${s[1].toInt()}, $rows righe: spunta di ${edge - g.barTop}", g.barPeeks(tallFrame, tall))
-            }
-        }
-        val pixel = stage(screens[1])
-        assertTrue("una riga in 16:9", pixel.barPeeks(true, SheetShape.listTall(1f, SheetShape.ROW)))
-        assertFalse("tre righe in 16:9: la barra è già coperta", pixel.barPeeks(true, SheetShape.listTall(3f, SheetShape.ROW)))
-        assertFalse("tre righe in 4:3: la barra è già coperta", pixel.barPeeks(false, SheetShape.listTall(3f, SheetShape.ROW)))
     }
 
     @Test
@@ -459,5 +450,100 @@ class ScreenTest {
         for (day in listOf("2027-01-07", "2027-03-01", "2027-12-25", "2030-01-02")) assertFalse(day, SeasonIcon.festive(java.time.LocalDate.parse(day)))
         assertEquals(60_000L, SeasonIcon.waitFrom(java.time.LocalDateTime.parse("2027-01-06T23:59:00")))
         assertEquals(0L, SeasonIcon.waitFrom(java.time.LocalDateTime.parse("2027-02-10T12:00:00")))
+    }
+
+    // ---- la barra che ne diventa un'altra
+
+    private class Bar(var scale: ZoomScale, var hand: Boolean, var zoom: Float, val wide: Float) {
+        val morph = BarMorph()
+        private val look = BarMorph.Look()
+        private fun anchor() = scale.stops.indexOfFirst { abs(it - 1f) < 0.01f }
+        private fun words() = scale.stops.map { ZoomScale.label(it).dropLast(1) }
+        init { morph.rename(words(), FloatArray(scale.stops.size) { 9f }, anchor(), false) }
+
+        fun goal() = BarMorph.Look().also {
+            val shape = BarShape(wide, scale.stops.size, scale.length, hand)
+            val at = scale.positionOf(zoom.coerceIn(scale.first, scale.last))
+            it.step = shape.step
+            it.one = shape.zero(at) + anchor() * shape.step
+            it.left = shape.left(at); it.right = shape.right(at)
+            it.pill = shape.zero(at) + at * shape.step
+            it.zoom = ln(zoom)
+        }
+
+        fun turn(next: ZoomScale, hand: Boolean, zoom: Float) {
+            val was = goal()
+            scale = next; this.hand = hand; this.zoom = zoom
+            morph.rename(words(), FloatArray(next.stops.size) { 9f }, anchor(), true)
+            morph.turn(was, goal())
+        }
+
+        /** Bordi, pillola, zoom e, per ogni scritta, dove sta, quanto si legge e quanto c'è. */
+        fun seen(): Pair<FloatArray, Map<String, FloatArray>> {
+            morph.seen(goal(), look)
+            return floatArrayOf(look.left, look.right, look.pill, look.zoom) to
+                morph.names.associate { "${it.word}/${it.slot}" to floatArrayOf(look.one + it.slot * look.step, morph.seenOf(it, look), it.here.value) }
+        }
+    }
+
+    private val photoScale = ZoomScale(floatArrayOf(0.5f, 1f, 2f, 5f, 10f), 120f)
+    private val nightScale = ZoomScale(floatArrayOf(0.5f, 1f, 2f, 5f, 10f), 30f)
+    private val portraitScale = ZoomScale(floatArrayOf(1f, 2f, 5f), 15f)
+    private val videoScale = ZoomScale(floatArrayOf(0.5f, 1f, 2f, 5f), 20f)
+    private val selfieScale = ZoomScale(floatArrayOf(0.7f, 1f), 2.9f)
+
+    /** Cambiando modalità o fotocamera, anche a metà di un altro cambio, niente sulla barra fa un salto. */
+    @Test
+    fun `la barra dello zoom diventa un'altra senza salti`() {
+        val hz = 120
+        val turns = listOf(
+            Triple(nightScale, true, 1f), Triple(portraitScale, false, 2f), Triple(photoScale, true, 2f), Triple(videoScale, false, 0.5f),
+            Triple(selfieScale, false, 1f), Triple(photoScale, true, 1f), Triple(portraitScale, false, 2f), Triple(videoScale, false, 5f)
+        )
+        for (s in screens) for (frames in intArrayOf(3, 11, 25, 90)) {
+            val bar = Bar(photoScale, true, 1f, s[0])
+            val name = "schermo ${s[0].toInt()}, un cambio ogni $frames immagini"
+            var before = bar.seen()
+            for ((scale, hand, zoom) in turns) {
+                bar.turn(scale, hand, zoom)
+                val turned = bar.seen()
+                for (i in 0..3) assertEquals("$name: al cambio si sposta", before.first[i], turned.first[i], 0.02f)
+                repeat(frames) {
+                    bar.morph.step(1f / hz)
+                    val now = bar.seen()
+                    for (i in 0..2) assertTrue("$name: salto di ${now.first[i] - before.first[i]} dp", abs(now.first[i] - before.first[i]) < 7f)
+                    for ((word, at) in now.second) {
+                        val was = before.second[word] ?: floatArrayOf(at[0], 0f, 0f)
+                        assertTrue("$name: $word salta di ${at[0] - was[0]} dp", at[1] < 0.02f || was[1] < 0.02f || abs(at[0] - was[0]) < 7f)
+                        assertTrue("$name: $word compare di colpo (${was[2]} -> ${at[2]})", abs(at[2] - was[2]) < 0.12f)
+                        // Mai una scritta fuori dal vetro
+                        if (at[1] > 0.02f) assertTrue("$name: $word fuori dal vetro", at[0] - 9f >= now.first[0] && at[0] + 9f <= now.first[1])
+                    }
+                    before = now
+                }
+            }
+            // Aspettando, è precisa come se fosse nata così
+            repeat(hz) { bar.morph.step(1f / hz) }
+            assertTrue("$name: non si ferma", bar.morph.still)
+            val rest = bar.seen()
+            val goal = bar.goal()
+            assertEquals(goal.left, rest.first[0], 0f); assertEquals(goal.right, rest.first[1], 0f); assertEquals(goal.pill, rest.first[2], 0f)
+            assertEquals("$name: numeri rimasti", setOf("0,5/-1", "1/0", "2/1", "5/2"), rest.second.keys)
+        }
+    }
+
+    /** I numeri che le due barre hanno in comune sono sempre gli stessi, e si legge tutto come prima quando è ferma. */
+    @Test
+    fun `i numeri in comune scivolano, non si rifanno`() {
+        val bar = Bar(photoScale, true, 2f, 443f)
+        val two = bar.morph.names.first { it.word == "2" }
+        bar.turn(portraitScale, false, 2f)
+        assertTrue("il 2 è un altro", bar.morph.names.first { it.word == "2" } === two)
+        assertEquals("il 2 si vede sempre", 1f, two.here.value, 0f)
+        repeat(120) { bar.morph.step(1f / 120) }
+        assertEquals(listOf("1", "2", "5"), bar.morph.names.map { it.word })
+        // Da ferma l'1 e il 5 si leggono per intero, e il 2 sta sotto la pillola
+        val seen = bar.seen().second
+        assertEquals(1f, seen["1/0"]!![1], 0f); assertEquals(1f, seen["5/2"]!![1], 0f); assertEquals(0f, seen["2/1"]!![1], 0f)
     }
 }

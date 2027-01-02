@@ -71,15 +71,20 @@ class ModeMatchTest {
 
     /** Dove finisce sullo schermo un punto della scena, nella vecchia e nella nuova, a ogni passo. */
     private fun play(fit: ModeMatch.Fit, old: Float, new: Float, k: Float, hz: Int): List<FloatArray> {
-        val p = ModeMatch.Passage(fit, old, new, 1f, 1f, 0f, 0f, 0.6f)
+        val p = ModeMatch.Passage(fit, old, new, 1f, 1f, 0f, 0f)
+        val veil = ModeMatch.Veil()
+        veil.cover()
+        repeat(hz / 4) { veil.step(1f / hz) }
         val out = ArrayList<FloatArray>()
         val frame = if (new == photo) 360f / 480f else 360f / 640f
         var more = true
         while (more) {
-            more = p.step(1f / hz, frame, 1f)
+            val moves = p.step(1f / hz, frame, 1f)
+            if (p.joined) veil.lift()
+            more = veil.step(1f / hz) || moves
             // Un punto a x = 0,3 nella vecchia sta nella nuova a 0,3 * k + spostamento
             val inNew = 0.3f * k + fit.x
-            out.add(floatArrayOf(p.oldX + p.oldScale * 0.3f, p.newX + p.newScale * inNew, p.oldSeen, p.newScale, p.newX, p.dark))
+            out.add(floatArrayOf(p.oldX + p.oldScale * 0.3f, p.newX + p.newScale * inNew, veil.old, p.newScale, p.newX, veil.dark))
             assertTrue("troppo lungo", out.size < hz)
         }
         return out
@@ -106,6 +111,60 @@ class ModeMatchTest {
                 assertEquals(1f, f[3], 1e-4f)
                 if (f[2] < 0.36f && f[2] > 0.02f) assertTrue("doppia di ${f[0] - f[1]}", abs(f[0] - f[1]) < 0.007f)
             }
+        }
+    }
+
+    /** La luce che si vede in un punto bianco della vecchia e della nuova: copertura, nero in mezzo, immagine dal vivo. */
+    private fun ModeMatch.Veil.shown(base: Float, live: Float = 1f): Float = old * base + (1f - old) * (1f - dark) * live
+
+    /** Cambiando modalità la luce cala e risale senza mai uno scalino, e aspettando a lungo non si ferma di colpo. */
+    @Test
+    fun `la luce del passaggio non fa scalini`() {
+        for (hz in intArrayOf(60, 120)) for (wait in floatArrayOf(0.02f, 0.1f, 0.3f, 0.6f, 1.5f)) {
+            val veil = ModeMatch.Veil()
+            veil.cover()
+            var before = 1f
+            val all = ArrayList<Float>()
+            repeat((wait * hz).toInt()) {
+                assertTrue(veil.step(1f / hz))
+                val now = veil.shown(1f)
+                assertTrue("aspettando la luce risale", now <= before + 1e-5f)
+                all.add(now); before = now
+            }
+            assertTrue("si scurisce troppo: $before", before >= ModeMatch.DIM - 1e-4f)
+            veil.lift()
+            var steps = 0
+            while (veil.step(1f / hz)) {
+                val now = veil.shown(1f)
+                assertTrue("sciogliendosi la luce cala di ${before - now}", now >= before - 0.004f)
+                assertTrue("scalino di ${now - before} a $hz", abs(now - before) < 3.4f / hz)
+                veil.lift()
+                all.add(now); before = now; steps++
+                assertTrue("troppo lungo", steps < hz)
+            }
+            assertEquals(0f, veil.old, 1e-4f)
+            assertEquals(0f, veil.dark, 1e-4f)
+        }
+    }
+
+    /** Cambiando ancora a metà si copre con ciò che si vede: la luce continua da lì, e dopo tanti cambi di fila non è diventato buio. */
+    @Test
+    fun `cambiando tante volte di fila la luce continua da dove e'`() {
+        val hz = 120
+        val veil = ModeMatch.Veil()
+        veil.cover()
+        var before = 1f
+        var base = 1f
+        for (turn in 0 until 12) {
+            repeat(10 + turn * 4) { veil.step(1f / hz); val now = veil.shown(base); assertTrue("scalino ${now - before} al cambio $turn", abs(now - before) < 0.03f); before = now }
+            veil.lift()
+            repeat(6 + (turn * 7) % 19) { veil.step(1f / hz); val now = veil.shown(base); assertTrue("scalino ${now - before} al cambio $turn", abs(now - before) < 0.03f); before = now }
+            // Ciò che si vede diventa la nuova copertura
+            base = veil.shown(base)
+            assertEquals("la luce dichiarata non è quella che si vede", base, veil.light, 0.02f)
+            veil.cover(veil.light)
+            assertEquals(1f, veil.old, 1e-6f)
+            assertTrue("troppo buio: $base", base > ModeMatch.DIM - 0.03f)
         }
     }
 }

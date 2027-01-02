@@ -14,6 +14,8 @@ import android.view.ViewGroup
 import android.widget.Button
 import androidx.core.graphics.ColorUtils
 import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -47,10 +49,18 @@ class ZoomBarView @JvmOverloads constructor(context: Context, attrs: AttributeSe
     private val pill = RectF()
     private val glass = GlassPlate(this)
     private val spots = ArrayList<View>()
-    private var words = emptyList<String>()
-    private var halves = FloatArray(0)
     private val held = Spring(0f, 420f, 24f)
-    private val motion = Motion { dt -> val m = held.step(dt); invalidate(); m }
+    /** La barra che diventa un'altra, e come dev'essere e come si vede in questo momento. */
+    private val morph = BarMorph()
+    private val goal = BarMorph.Look()
+    private val before = BarMorph.Look()
+    private val look = BarMorph.Look()
+    private val motion = Motion { dt ->
+        val a = held.step(dt)
+        val b = morph.step(dt)
+        invalidate()
+        a || b
+    }
     private val slop = max(5f * density, ViewConfiguration.get(context).scaledTouchSlop * 0.7f)
 
     var listener: Listener? = null
@@ -65,21 +75,67 @@ class ZoomBarView @JvmOverloads constructor(context: Context, attrs: AttributeSe
     var scale = ZoomScale(floatArrayOf(1f, 2f), 2f)
         set(value) {
             if (field == value) return
-            field = value
-            // Cambiando modalità o fotocamera con il dito già sulla barra: quel numero può non esserci più, e l'app si chiudeva
-            pressed = -1
-            rebuild()
+            change {
+                field = value
+                // Cambiando modalità o fotocamera con il dito già sulla barra: quel numero può non esserci più, e l'app si chiudeva
+                pressed = -1
+                rebuild()
+            }
         }
 
     /** In questa modalità accanto alla barra, da 15x in su, può comparire la mano: il suo posto resta libero. */
     var hand = false
         set(value) {
             if (field == value) return
-            field = value
-            rebuild()
+            change {
+                field = value
+                rebuild()
+            }
         }
 
+    /**
+     * Vero da quando si cambia modalità o fotocamera a quando si vede la nuova: anche lo zoom, che in quella può essere un altro, ci arriva
+     * scivolando. Negli altri momenti la barra mostra lo zoom di adesso, senza addolcirlo.
+     */
+    var passing = false
+
     private var shape = BarShape(0f, 1, 0f, false)
+
+    /** Cambia la barra con [what] senza stacchi: ciò che si vede resta dov'è, e da lì va al posto nuovo. */
+    private inline fun change(what: () -> Unit) {
+        val slides = slidesNow()
+        if (slides) aim(before)
+        what()
+        if (!slides) return
+        aim(goal)
+        morph.turn(before, goal)
+        motion.start()
+    }
+
+    private fun slidesNow() = width > 0 && isLaidOut && isShown && Motion.wanted
+
+    /** Il numero 1 è quello da cui si contano gli altri: dietro e davanti c'è sempre. */
+    private val anchor: Int get() = max(0, scale.stops.indexOfFirst { abs(it - 1f) < 0.01f })
+
+    /** Dove deve stare ogni cosa, con lo zoom e i numeri di adesso. */
+    private fun aim(into: BarMorph.Look) {
+        val now = position
+        val zero = shape.zero(now)
+        into.step = shape.step
+        into.one = zero + anchor * shape.step
+        into.left = shape.left(now)
+        into.right = shape.right(now)
+        into.pill = zero + now * shape.step
+        into.zoom = ln(max(zoom, 0.01f))
+    }
+
+    /** Il bordo sinistro e quello destro del vetro come si vedono adesso, in dp, al posto 0 e al posto 2 di [out]. */
+    fun sides(out: FloatArray) {
+        aim(goal)
+        morph.seen(goal, look)
+        out[0] = look.left
+        out[2] = look.right
+    }
 
     /** Il centro della mano, in dp, su uno schermo largo [wide] dp. */
     fun handX(wide: Float): Float = shapeOn(wide).handX
@@ -95,7 +151,7 @@ class ZoomBarView @JvmOverloads constructor(context: Context, attrs: AttributeSe
     var zoom = 1f
         set(value) {
             if (field == value) return
-            field = value
+            if (passing && !dragging) change { field = value } else field = value
             text = ZoomScale.label(value)
             slide()
             invalidate()
@@ -115,6 +171,8 @@ class ZoomBarView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         set(value) {
             if (field == value) return
             field = value
+            // Il dito comanda subito, anche se si sta ancora passando a un'altra modalità
+            if (value) passing = false
             held.target = if (value) 1f else 0f
             if (isAttachedToWindow && Motion.wanted) motion.start() else { held.jump(held.target); invalidate() }
         }
@@ -127,8 +185,8 @@ class ZoomBarView @JvmOverloads constructor(context: Context, attrs: AttributeSe
     private fun rebuild() {
         removeAllViews()
         spots.clear()
-        words = scale.stops.map { ZoomScale.label(it).dropLast(1) }
-        halves = FloatArray(words.size) { number.measureText(words[it]) / 2f / density }
+        val words = scale.stops.map { ZoomScale.label(it).dropLast(1) }
+        morph.rename(words, FloatArray(words.size) { number.measureText(words[it]) / 2f / density }, anchor, slidesNow())
         for (z in scale.stops) {
             // Il disegno lo fa la barra; questi servono a chi usa TalkBack
             val spot = object : View(context) {
@@ -146,7 +204,11 @@ class ZoomBarView @JvmOverloads constructor(context: Context, attrs: AttributeSe
     }
 
     /** Dove si vede adesso il punto [at] della scala. */
-    private fun xOf(at: Float) = (shape.zero(position) + at * shape.step) * density
+    private fun xOf(at: Float): Float {
+        aim(goal)
+        morph.seen(goal, look)
+        return (look.one + (at - anchor) * look.step) * density
+    }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.getSize(heightMeasureSpec))
@@ -168,16 +230,18 @@ class ZoomBarView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         super.onDetachedFromWindow()
         motion.stop()
         held.jump(held.target)
+        morph.settle()
     }
 
     override fun onDraw(canvas: Canvas) {
         if (width == 0) return
         val y = height / 2f
-        val now = position
-        val step = shape.step * density
-        val zero = shape.zero(now) * density
-        val x = zero + now * step
-        cap.set(shape.left(now) * density, y - half, shape.right(now) * density, y + half)
+        aim(goal)
+        morph.seen(goal, look)
+        val step = look.step * density
+        val zero = (look.one - anchor * look.step) * density
+        val x = look.pill * density
+        cap.set(look.left * density, y - half, look.right * density, y + half)
         glass.draw(canvas, cap, half, density, colors.panel)
         val hold = held.value.coerceIn(0f, 1f)
 
@@ -191,13 +255,11 @@ class ZoomBarView @JvmOverloads constructor(context: Context, attrs: AttributeSe
                 canvas.drawCircle(at, y, 1.5f * density, paint)
             }
         }
-        for (i in words.indices) {
-            val at = zero + i * step
-            val word = words[i]
-            val seen = ZoomScale.numberSeen(at / density, x / density, halves[i])
+        for (name in morph.names) {
+            val seen = morph.seenOf(name, look)
             if (seen > 0f) {
                 number.alpha = (255 * seen).toInt()
-                write(canvas, word, at, y, number)
+                write(canvas, name.word, (look.one + name.slot * look.step) * density, y, number)
             }
         }
 
@@ -220,7 +282,7 @@ class ZoomBarView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         canvas.drawRoundRect(pill, r, r, rim)
         big.color = ColorUtils.blendARGB(colors.onAccent, 0xFFFFFFFF.toInt(), hold)
         big.textSize = 16f * density * (1f + 0.12f * hold)
-        write(canvas, text, x, y, big)
+        write(canvas, if (look.zoom == goal.zoom) text else ZoomScale.label(exp(look.zoom)), x, y, big)
     }
 
     private var shadedAt = Float.NaN
@@ -247,8 +309,9 @@ class ZoomBarView @JvmOverloads constructor(context: Context, attrs: AttributeSe
     private var gone = 0f
 
     private fun stopAt(x: Float): Int {
-        val step = shape.step * density
-        val i = ((x - xOf(0f)) / step).roundToInt()
+        val first = xOf(0f)
+        val step = look.step * density
+        val i = ((x - first) / step).roundToInt()
         return if (i in scale.stops.indices && abs(x - xOf(i.toFloat())) <= step * 0.52f) i else -1
     }
 

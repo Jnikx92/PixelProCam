@@ -389,7 +389,8 @@ object GlassShaders {
         half4 main(float2 xy) {
             float3 b = box((xy - cap.xy) / dens, cap.zw / dens, corner / dens);
             float a = 1.0 - smoothstep(-0.5, 0.8, b.x);
-            float shade = 0.2 * exp(-max(b.x, 0.0) / 6.0) * (1.0 - a);
+            float away = max(b.x, 0.0);
+            float shade = 0.2 * exp(-away / 6.0) * (1.0 - smoothstep(6.0, 11.5, away)) * (1.0 - a);
             float k = 1.0 - clamp(-b.x / 13.0, 0.0, 1.0);
             k = k * k * k;
             float3 c = float3(content.eval(xy - b.yz * k * 26.0 * dens).rgb);

@@ -14,7 +14,6 @@ import android.os.Build
 import android.view.Choreographer
 import androidx.core.graphics.ColorUtils
 import androidx.core.graphics.PathParser
-import kotlin.math.abs
 
 /** I colori del tema del telefono (Material You). Prima di Android 12 il telefono non li offre: si usano quelli di riserva. */
 class PhoneColors(context: Context) {
@@ -171,43 +170,6 @@ object Glyphs {
     val mirror by lazy { Glyph(null, "M12 3v18M8.5 7.5L3.5 18h5zM15.5 7.5l5 10.5h-5z", 1.9f) }
     val sound by lazy { Glyph(null, "M4 9.5v5h3.5l5 4v-13l-5 4zM16 9.5a3.5 3.5 0 0 1 0 5M18.500 6.500a7.500 7.500 0 0 1 0 11", 1.9f) }
     val place by lazy { Glyph(null, "M12 21c4.5 -4.3 7 -7.7 7 -10.8A7 7 0 0 0 5 10.2C5 13.3 7.5 16.700 12 21z" + dot(12f, 10.200f, 2.500f), 1.9f) }
-}
-
-/** Un valore attaccato a una molla: quello che dà ai movimenti di Material 3 Expressive il loro piccolo rimbalzo. */
-class Spring(var value: Float, private var stiffness: Float, private var damping: Float, private val close: Float = 0.0015f) {
-    var target = value
-    var speed = 0f
-
-    val still: Boolean get() = value == target && speed == 0f
-
-    fun jump(to: Float) { target = to; value = to; speed = 0f }
-
-    /** Verso [to] con un'altra molla: chi si apre rimbalza un filo, chi si chiude no. */
-    fun aim(to: Float, stiffness: Float, damping: Float) {
-        this.stiffness = stiffness
-        this.damping = damping
-        target = to
-    }
-
-    /** Un passo di [dt] secondi. Vero se si è mosso. */
-    fun step(dt: Float): Boolean {
-        if (still) return false
-        // Passi corti: con uno solo, lungo, una molla rigida scapperebbe
-        var left = dt
-        while (left > 0f) {
-            val t = minOf(left, 0.008f)
-            speed += ((target - value) * stiffness - speed * damping) * t
-            value += speed * t
-            left -= t
-        }
-        if (abs(target - value) < close && abs(speed) < close * 14f) { value = target; speed = 0f }
-        return true
-    }
-
-    companion object {
-        /** Cambio di forma e di posto dei tasti. */
-        fun quick(value: Float = 0f) = Spring(value, 420f, 24f)
-    }
 }
 
 /** Chiama [step] a ogni fotogramma dello schermo finché risponde vero. */

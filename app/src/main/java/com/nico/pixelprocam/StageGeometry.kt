@@ -94,9 +94,6 @@ class StageGeometry(
         return slotY + (inside - slotY) * low.coerceIn(0f, 1f)
     }
 
-    /** Vero se la barra dello zoom spunta da sopra un vetro alto [tall] appoggiato al fondo dell'immagine. */
-    fun barPeeks(tallFrame: Boolean, tall: Float): Boolean = (if (tallFrame) wide else photo)[3] - tall > barTop - 4f
-
     /**
      * Il mirino a metà di un cambiamento. [tall] va da 0 (4:3) a 1 (16:9) per il bordo alto, [low] lo stesso per quello
      * basso. Passano un po' 0 e 1: è il rimbalzo della molla.
@@ -135,7 +132,7 @@ class StageGeometry(
 /**
  * La forma del vetro delle impostazioni, in dp. Vive dentro la cornice dell'immagine: stessi lati, stesso fondo, stessi
  * angoli, in 4:3, in 16:9 e mentre si passa dall'una all'altra; così non passa mai né sopra né sotto ai tasti. Un numero
- * solo, "aperto", dice a che punto è: da 0 nasce stretto in mezzo al bordo basso e sale.
+ * solo, "aperto", dice a che punto è: a 0 è la barra dello zoom, che da lì si allarga fino ai lati e sale; chiudendosi torna lei.
  */
 class SheetShape {
     var left = 0f
@@ -149,17 +146,25 @@ class SheetShape {
     var corner = 0f
         private set
 
-    /** [frame] sono i bordi dell'immagine in questo momento; [rise] quanto è alto il vetro quando è aperto del tutto. */
-    fun at(open: Float, rise: Float, frame: FloatArray) {
+    /**
+     * [frame] sono i bordi dell'immagine in questo momento, [bar] quelli della barra dello zoom (sinistro, alto, destro, basso); [rise]
+     * quanto è alto il vetro quando è aperto del tutto.
+     */
+    fun at(open: Float, rise: Float, frame: FloatArray, bar: FloatArray) {
         val o = max(0f, open)
-        val side = (frame[2] - frame[0]) * 0.38f * (1f - ease(o, 0f, 0.36f))
-        left = frame[0] + side
-        right = frame[2] - side
-        bottom = frame[3]
+        val side = ease(o, 0f, 0.5f)
+        left = bar[0] + (frame[0] - bar[0]) * side
+        right = bar[2] + (frame[2] - bar[2]) * side
         // Il rimbalzo della molla non lo fa mai uscire dalla cornice
-        top = max(frame[1], bottom - max(1f, rise * o))
-        corner = min(CORNER, min(right - left, bottom - top) / 2f)
+        top = max(frame[1], bar[1] + (frame[3] - rise - bar[1]) * o)
+        // In una finestra minuscola la barra è più alta dell'immagine: il vetro c'è comunque
+        bottom = max(top + 1f, bar[3] + (frame[3] - bar[3]) * ease(o, 0f, 0.42f))
+        val round = (bar[3] - bar[1]) / 2f
+        corner = min(round + (CORNER - round) * side, min(right - left, bottom - top) / 2f)
     }
+
+    /** Di quanto sale il bordo alto aprendosi: il dito che lo tira lo tiene sempre sotto di sé. */
+    fun travel(rise: Float, frame: FloatArray, bar: FloatArray): Float = bar[1] - (frame[3] - rise)
 
     private fun ease(value: Float, from: Float, to: Float): Float {
         val x = ((value - from) / (to - from)).coerceIn(0f, 1f)

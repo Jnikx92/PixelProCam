@@ -37,7 +37,8 @@ class RoundButton @JvmOverloads constructor(context: Context, attrs: AttributeSe
     private val label = Fonts.paint(10.5f * density, 700)
     private val shape = Spring.quick()
     private val light = Spring(0f, 700f, 52f)
-    private val spin = Spring(0f, 210f, 20f, 0.05f)
+    // Arriva senza rimbalzo, prima che la fotocamera si riapra: l'icona non si ferma mai storta
+    private val spin = Spring(0f, 380f, 39f, 0.05f)
     /** Il passaggio da un'icona all'altra. */
     private val swap = Spring(1f, 260f, 26f)
     private var past: Glyph? = null
@@ -225,19 +226,43 @@ private const val SMALL_GLYPH = 18f
  * impostazioni.
  */
 class ConnectedGroup @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null) : ViewGroup(context, attrs) {
-    class Item(val text: String?, val description: String, val glyph: Glyph? = null, /** Larghezza in dp, scelto e non. */ val wide: Float = 0f, val narrow: Float = 0f)
+    class Item(val text: String?, val description: String, val glyph: Glyph? = null, /** Larghezza in dp, scelto e non. */ val wide: Float = 0f, val narrow: Float = 0f) {
+        internal fun looksLike(other: Item) = text == other.text && glyph === other.glyph
+    }
 
-    private inner class Spot(val index: Int) : View(context) {
+    /** Un tasto della fila. Quando la fila cambia resta lo stesso: diventa quello nuovo, oppure si ritira. */
+    private inner class Spot(val index: Int, var item: Item) : View(context) {
         val press = Spring.quick()
         val pick = Spring(0f, 700f, 52f)
         val shape = Spring.quick()
+        /** Quanto è largo, in pixel, e quanto c'è: da 0, ritirato, a 1. */
+        val size = Spring(0f, Spring.PASS_K, Spring.PASS_C, 0.3f)
+        val here = Spring(1f, Spring.PASS_K, Spring.PASS_C)
+        /** La scritta di prima, e quanto si legge già quella nuova. */
+        var past: Item? = null
+        val swap = Spring(1f, 260f, 32f)
         var natural = 0f
         val rect = RectF()
+        val sheen = Sheen()
 
         init {
             isClickable = true
             isFocusable = true
             setOnClickListener { if (this@ConnectedGroup.isEnabled) onPick?.invoke(index) }
+        }
+
+        /** Da adesso vale [next]. Se si cambia ancora a metà, si riparte da come si legge in quel momento. */
+        fun become(next: Item) {
+            val now = item
+            item = next
+            if (now.looksLike(next)) return
+            val seen = swap.value.coerceIn(0f, 1f)
+            if (past == null || past!!.looksLike(next) || seen >= 0.5f) {
+                past = now
+                swap.value = 1f - seen
+                swap.speed = 0f
+            }
+            swap.target = 1f
         }
 
         override fun getAccessibilityClassName(): CharSequence = Button::class.java.name
@@ -247,11 +272,9 @@ class ConnectedGroup @JvmOverloads constructor(context: Context, attrs: Attribut
         }
     }
 
-    /** Una fila di tasti, com'è in questo momento. */
-    private inner class Row(val items: List<Item>, val spots: ArrayList<Spot>, val sheens: ArrayList<Sheen>, val chosen: Int, val wide: Int)
-
     private val density = resources.displayMetrics.density
-    private var spots = ArrayList<Spot>()
+    /** I tasti che si vedono: quelli di [items], e in fondo quelli che si stanno ritirando. */
+    private val spots = ArrayList<Spot>()
     private var items: List<Item> = emptyList()
     private val gap = 3f * density
     private val path = Path()
@@ -259,39 +282,21 @@ class ConnectedGroup @JvmOverloads constructor(context: Context, attrs: Attribut
     private val corners = FloatArray(8)
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val span = RectF()
-    private var sheens = ArrayList<Sheen>()
     private val label = Fonts.paint(15f * density, 600)
     private val glass = GlassPlate(this)
-    /** La fila di prima mentre svanisce, quanto se ne vede ancora e quanto si vede di quella nuova, da 0 a 1. */
-    private var old: Row? = null
-    private var oldSeen = 0f
-    private var seen = 1f
-    private var heldFor = 0f
-    /** L'ultimo tasto si vede (1) o si è ritirato (0). */
-    private val tail = Spring(1f, 420f, 37f)
     /** Il colpetto del tasto scelto, quando ciò che rappresenta si applica. */
     private val pop = Spring(0f, 340f, 17f)
     private val motion = Motion { dt ->
-        var moving = tail.step(dt)
-        moving = pop.step(dt) || moving
-        for (s in spots) { moving = s.press.step(dt) or s.pick.step(dt) or s.shape.step(dt) or moving }
-        if (old != null) {
-            oldSeen -= dt / LEAVE
-            if (oldSeen <= 0f) old = null
-            moving = true
-        } else if (seen < 1f) {
-            // Non può restare nascosta: se nessuno dice che il posto è libero, dopo un po' arriva lo stesso
-            if (held) heldFor += dt
-            if (!held || heldFor > PATIENCE) seen = min(1f, seen + dt / COME)
-            moving = true
+        var moving = pop.step(dt)
+        for (s in spots) {
+            moving = s.press.step(dt) or s.pick.step(dt) or s.shape.step(dt) or s.size.step(dt) or s.here.step(dt) or s.swap.step(dt) or moving
+            if (s.swap.still) s.past = null
         }
+        drop()
         arrange()
         invalidate()
         moving
     }
-
-    /** La fila nuova non arriva ancora: nel suo posto sta passando il bordo dell'immagine. */
-    var held = false
 
     var onPick: ((Int) -> Unit)? = null
     var colors = PhoneColors.first(context)
@@ -304,16 +309,16 @@ class ConnectedGroup @JvmOverloads constructor(context: Context, attrs: Attribut
     /** Angolo in basso dei due tasti di fuori, in dp: serve quando la fila sta nell'angolo tondo di un vetro. */
     var cradle = 0f
     var textSize = 15f
-        set(value) { field = value; label.textSize = value * density; measureText() }
+        set(value) { field = value; label.textSize = value * density; measureText(); rest() }
     /** Colore di fondo dei tasti spenti: quello dei tasti, o quello più chiaro dentro le righe dei pannelli. */
     var onPanel = false
     /** Dentro il vetro delle impostazioni: tasti spenti trasparenti. */
     var onGlass = false
     var turn = 0f
         set(value) { if (field != value) { field = value; invalidate() } }
-    /** Con l'immagine dietro (16:9 e video) i tasti spenti diventano di vetro. */
-    var overImage = false
-        set(value) { if (field != value) { field = value; invalidate() } }
+    /** Quanto c'è l'immagine dietro la fila: da 0, sul nero, tasti pieni, a 1, tasti di vetro. Cambia mentre l'immagine le passa sotto. */
+    var glassy = 0f
+        set(value) { val v = value.coerceIn(0f, 1f); if (field != v) { field = v; invalidate() } }
     var backdrop: Backdrop?
         get() = glass.backdrop
         set(value) { glass.backdrop = value }
@@ -327,64 +332,56 @@ class ConnectedGroup @JvmOverloads constructor(context: Context, attrs: Attribut
         clipToPadding = false
     }
 
-    /** [cross]: i tasti di prima svaniscono, e solo dopo arrivano i nuovi; se no si scambiano di colpo. */
-    fun setItems(list: List<Item>, pick: Int = chosen, cross: Boolean = false) {
-        if (list.size == items.size && list.indices.all { list[it].text == items[it].text && list[it].description == items[it].description && list[it].glyph === items[it].glyph }) {
+    /**
+     * Cambia i tasti. [turn]: quelli di prima si trasformano nei nuovi, uno per uno, e chi non serve più si ritira; se no si scambiano
+     * di colpo. Chiamarla ancora a metà non fa ricominciare niente: ognuno va verso il posto nuovo da dove si trova.
+     */
+    fun setItems(list: List<Item>, pick: Int = chosen, turn: Boolean = false) {
+        if (list.size == items.size && list.indices.all { list[it].looksLike(items[it]) && list[it].description == items[it].description }) {
             choose(pick)
             return
         }
-        if (cross && items.isNotEmpty() && isAttachedToWindow && width > 0) {
-            // Ripensandoci a metà, quella che se ne stava andando si vede già meno: si riparte da lì
-            if (old == null) { old = Row(items, spots, sheens, chosen, width); oldSeen = seen }
-            seen = 0f
-            heldFor = 0f
-            motion.start()
-        } else {
-            old = null
-            seen = 1f
-        }
+        val turns = turn && items.isNotEmpty() && isAttachedToWindow && width > 0 && Motion.wanted
         items = list
-        tail.jump(tail.target)
-        removeAllViews()
-        spots = ArrayList(); sheens = ArrayList()
+        if (!turns) {
+            removeAllViews()
+            spots.clear()
+        }
         list.forEachIndexed { i, item ->
-            val s = Spot(i)
-            s.contentDescription = item.description
-            spots.add(s); sheens.add(Sheen())
-            addView(s)
+            val s = spots.getOrNull(i)
+            if (s != null) s.become(item) else {
+                val fresh = Spot(i, item)
+                if (turns) fresh.here.jump(0f)
+                spots.add(fresh)
+                addView(fresh)
+            }
         }
         chosen = pick
         spots.forEachIndexed { i, s ->
+            val stays = i < list.size
+            s.here.target = if (stays) 1f else 0f
+            // Chi si ritira non si tocca e non si legge più, ma si vede finché non se n'è andato
+            s.visibility = if (stays) VISIBLE else INVISIBLE
+            if (stays) s.contentDescription = s.item.description
             s.isSelected = i == pick
-            s.pick.jump(if (i == pick) 1f else 0f); s.shape.jump(s.pick.value)
         }
         measureText()
-        syncTail()
+        if (turns) {
+            follow()
+        } else rest()
         requestLayout()
         invalidate()
     }
 
-    /**
-     * Mostra o ritira l'ultimo tasto. Gli altri restano gli stessi e si spostano soltanto: rifarli tutti, girando la
-     * fotocamera, farebbe comparire per un attimo acceso quello sbagliato.
-     */
-    fun showLast(shown: Boolean) {
-        val goal = if (shown) 1f else 0f
-        if (tail.target == goal) return
-        tail.target = goal
-        syncTail()
-        if (isAttachedToWindow && Motion.wanted) motion.start() else settle()
+    /** I tasti che si sono ritirati del tutto non servono più. */
+    private fun drop() {
+        while (spots.size > items.size && spots.last().here.let { it.target == 0f && it.still }) removeView(spots.removeAt(spots.lastIndex))
     }
 
     fun nudge() {
         if (!Motion.wanted || !isAttachedToWindow) return
         pop.speed = 3.4f
         motion.start()
-    }
-
-    private fun syncTail() {
-        val last = spots.lastOrNull() ?: return
-        last.visibility = if (tail.target > 0.5f) VISIBLE else INVISIBLE
     }
 
     fun choose(index: Int) {
@@ -406,30 +403,38 @@ class ConnectedGroup @JvmOverloads constructor(context: Context, attrs: Attribut
     }
 
     private fun measureText() {
-        items.forEachIndexed { i, it ->
-            val s = spots.getOrNull(i) ?: return@forEachIndexed
+        for (s in spots) {
+            val it = s.item
             val beside = if (it.glyph != null && it.text != null) SMALL_GLYPH * density else 0f
             s.natural = if (it.wide > 0f) it.narrow * density else max(least * density, label.measureText(it.text ?: "") + beside + pad * 2f * density)
+            s.size.target = s.natural
         }
     }
 
     private fun follow() {
         // La fila si sta rifacendo: i tasti avvisano uno per uno, quando gli altri non ci sono ancora
-        if (spots.size != items.size) return
+        if (spots.size < items.size) return
         spots.forEachIndexed { i, s ->
             s.press.target = if (s.isPressed) 1f else 0f
             s.pick.target = if (i == chosen) 1f else 0f
             s.shape.target = s.pick.target
         }
-        if (isAttachedToWindow && Motion.wanted) motion.start() else settle()
+        if (isAttachedToWindow && Motion.wanted) motion.start() else rest()
     }
 
-    private fun settle() {
-        old = null
-        seen = 1f
-        tail.jump(tail.target)
+    /** Tutto al suo posto, subito. */
+    private fun rest() {
         pop.jump(0f)
-        for (s in spots) { s.press.jump(s.press.target); s.pick.jump(s.pick.target); s.shape.jump(s.shape.target) }
+        spots.forEachIndexed { i, s ->
+            val on = if (i == chosen) 1f else 0f
+            s.pick.jump(on); s.shape.jump(on)
+            s.press.jump(if (s.isPressed) 1f else 0f)
+            s.size.jump(s.natural)
+            s.here.jump(if (i < items.size) 1f else 0f)
+            s.swap.jump(1f)
+            s.past = null
+        }
+        drop()
         arrange()
         invalidate()
     }
@@ -437,18 +442,16 @@ class ConnectedGroup @JvmOverloads constructor(context: Context, attrs: Attribut
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         motion.stop()
-        settle()
+        rest()
     }
+
+    private fun seenOf(i: Int): Float = spots[i].here.value.coerceIn(0f, 1f)
 
     private fun widthOf(i: Int): Float {
-        val it = items[i]
         val s = spots[i]
-        val w = if (it.wide > 0f) (it.narrow + (it.wide - it.narrow) * s.shape.value) * density else s.natural
-        return if (i == items.lastIndex) w * max(0f, tail.value) else w
+        val w = if (s.item.wide > 0f) (s.item.narrow + (s.item.wide - s.item.narrow) * s.shape.value) * density else s.size.value
+        return max(0f, w) * seenOf(i)
     }
-
-    /** Spazio dopo il tasto [i]: quello prima dell'ultimo si chiude con lui. */
-    private fun gapAfter(i: Int): Float = if (i == items.lastIndex - 1) gap * max(0f, tail.value) else gap
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         var w = 0f
@@ -471,18 +474,19 @@ class ConnectedGroup @JvmOverloads constructor(context: Context, attrs: Attribut
 
     /** Posto di ogni tasto: tutti di seguito, centrati; quello premuto prende qualche punto ai vicini. */
     private fun arrange() {
-        if (items.isEmpty() || spots.size != items.size || width == 0) return
+        if (items.isEmpty() || spots.size < items.size || width == 0) return
         var sum = 0f
-        for (i in items.indices) sum += widthOf(i) + if (i < items.lastIndex) gapAfter(i) else 0f
+        for (i in spots.indices) sum += widthOf(i) + if (i > 0) gap * seenOf(i) else 0f
         val free = (width - paddingLeft - paddingRight).toFloat()
         val squeeze = if (sum > free) free / sum else 1f
         var x = paddingLeft + (free - sum * squeeze) / 2f
         val y = paddingTop.toFloat()
         val h = tall * density
-        for (i in items.indices) {
+        for (i in spots.indices) {
+            if (i > 0) x += gap * seenOf(i) * squeeze
             val w = widthOf(i) * squeeze
             spots[i].rect.set(x, y, x + w, y + h)
-            x += w + gapAfter(i) * squeeze
+            x += w
         }
         val grow = 4f * density
         for (i in items.indices) {
@@ -501,16 +505,14 @@ class ConnectedGroup @JvmOverloads constructor(context: Context, attrs: Attribut
     private fun shape(i: Int, into: Path) {
         val s = spots[i]
         val r = s.rect
-        val outer = min(r.height() / 2f, r.width() / 2f)
+        val outer = min(r.height() / 2f, max(0f, r.width()) / 2f)
         val small = min(inner * density, outer)
         val free = small + (outer - small) * max(0f, s.shape.value)
         val left = if (i == 0) outer else free
-        val right = when (i) {
-            items.lastIndex -> outer
-            // Ritirato l'ultimo, il penultimo chiude lui la fila
-            items.lastIndex - 1 -> free + (outer - free) * (1f - tail.value.coerceIn(0f, 1f))
-            else -> free
-        }
+        // Ritirati quelli dopo, questo chiude lui la fila
+        var after = 0f
+        for (k in i + 1 until spots.size) after = max(after, seenOf(k))
+        val right = free + (outer - free) * (1f - after)
         corners[0] = left; corners[1] = left; corners[6] = left; corners[7] = left
         corners[2] = right; corners[3] = right; corners[4] = right; corners[5] = right
         if (cradle > 0f) {
@@ -523,88 +525,185 @@ class ConnectedGroup @JvmOverloads constructor(context: Context, attrs: Attribut
     }
 
     override fun onDraw(canvas: Canvas) {
-        if (items.isEmpty()) return
-        val leaving = old
-        if (leaving != null) {
-            val now = Row(items, spots, sheens, chosen, width)
-            use(leaving)
-            canvas.save()
-            // La riga è centrata: con un altro numero di tasti è cambiata anche la sua larghezza
-            canvas.translate((width - leaving.wide) / 2f, 0f)
-            drawFaint(canvas, oldSeen, leaving.wide)
-            canvas.restore()
-            use(now)
-            return
-        }
-        if (seen >= 1f) drawRow(canvas) else drawFaint(canvas, seen)
-    }
-
-    private fun use(row: Row) {
-        items = row.items; spots = row.spots; sheens = row.sheens; chosen = row.chosen
-    }
-
-    private fun drawFaint(canvas: Canvas, amount: Float, wide: Int = width) {
-        if (amount <= 0.004f) return
-        val out = 8f * density
-        val layer = canvas.saveLayerAlpha(-out, -out, wide + out, height + out, (255 * amount.coerceIn(0f, 1f)).toInt())
-        drawRow(canvas)
-        canvas.restoreToCount(layer)
-    }
-
-    private fun drawRow(canvas: Canvas) {
-        val faded = isEnabled
-        if (overImage) {
+        if (items.isEmpty() || spots.size < items.size) return
+        val lively = isEnabled
+        if (glassy > 0f) {
             all.rewind()
             span.setEmpty()
-            for (i in items.indices) { shape(i, all); span.union(spots[i].rect) }
+            for (i in spots.indices) if (seenOf(i) > 0f) { shape(i, all); span.union(spots[i].rect) }
             canvas.save()
             canvas.clipPath(all)
             glass.draw(canvas, span, 0f, density, colors.panel)
             canvas.restore()
         }
-        for (i in items.indices) {
+        // Dal tasto pieno al vetro: il colore si scioglie mentre l'immagine gli passa dietro
+        val rest = when { onGlass -> GLASS_KEY; onPanel -> colors.raised; else -> ColorUtils.blendARGB(colors.key, fade(colors.panel, 0.18f), glassy) }
+        for (i in spots.indices) {
             val s = spots[i]
-            val seen = if (i == items.lastIndex) ((tail.value - 0.4f) / 0.6f).coerceIn(0f, 1f) else 1f
+            val seen = ((seenOf(i) - 0.25f) / 0.75f).coerceIn(0f, 1f)
             if (seen == 0f) continue
             val lit = s.pick.value.coerceIn(0f, 1f)
             path.rewind()
             shape(i, path)
-            val rest = when { overImage -> fade(colors.panel, 0.18f); onGlass -> GLASS_KEY; onPanel -> colors.raised; else -> colors.key }
             paint.color = ColorUtils.blendARGB(rest, colors.accent, lit)
-            if (!faded) paint.color = fade(paint.color, 0.45f)
+            if (!lively) paint.color = fade(paint.color, 0.45f)
             if (seen < 1f) paint.color = fade(paint.color, seen)
             val pops = i == chosen && pop.value != 0f
             if (pops) { canvas.save(); canvas.scale(1f + pop.value, 1f + pop.value, s.rect.centerX(), s.rect.centerY()) }
             canvas.drawPath(path, paint)
-            if (seen > 0.6f) sheens[i].draw(canvas, path, s.rect, density, lit > 0.5f)
+            if (seen > 0.6f) s.sheen.draw(canvas, path, s.rect, density, lit > 0.5f)
             // Il colore della scritta cambia di colpo a metà: sfumando, per un attimo sarebbe uguale al fondo
             var ink = if (lit > 0.5f) colors.onAccent else colors.text
-            if (!faded) ink = fade(ink, 0.45f)
+            if (!lively) ink = fade(ink, 0.45f)
             if (seen < 1f) ink = fade(ink, seen * seen)
-            val item = items[i]
-            if (item.glyph != null && item.text == null) item.glyph.draw(canvas, s.rect.centerX(), s.rect.centerY(), 27f * density, ink, turn)
-            else {
-                label.color = ink
-                // Con l'icona accanto: prima lei, poi la scritta
-                val beside = if (item.glyph != null) SMALL_GLYPH * density else 0f
-                val words = label.measureText(item.text ?: "")
-                item.glyph?.draw(canvas, s.rect.centerX() - words / 2f, s.rect.centerY(), (SMALL_GLYPH - 1f) * density, ink)
-                canvas.drawText(item.text ?: "", s.rect.centerX() + beside / 2f, Fonts.baseline(label, s.rect.centerY()), label)
+            val past = s.past
+            if (past == null) write(canvas, s.item, s.rect, ink) else {
+                // Le due scritte si danno il cambio nello stesso posto: la prima se ne va un po' prima che arrivi l'altra
+                val k = s.swap.value.coerceIn(0f, 1f)
+                canvas.save()
+                canvas.clipPath(path)
+                write(canvas, past, s.rect, fade(ink, (1f - k * 1.7f).coerceIn(0f, 1f)))
+                write(canvas, s.item, s.rect, fade(ink, ((k - 0.3f) / 0.7f).coerceIn(0f, 1f)))
+                canvas.restore()
             }
             if (pops) canvas.restore()
         }
+    }
+
+    private fun write(canvas: Canvas, item: Item, at: RectF, ink: Int) {
+        if (Color.alpha(ink) == 0) return
+        if (item.glyph != null && item.text == null) {
+            item.glyph.draw(canvas, at.centerX(), at.centerY(), 27f * density, ink, turn)
+            return
+        }
+        label.color = ink
+        // Con l'icona accanto: prima lei, poi la scritta
+        val beside = if (item.glyph != null) SMALL_GLYPH * density else 0f
+        val words = label.measureText(item.text ?: "")
+        item.glyph?.draw(canvas, at.centerX() - words / 2f, at.centerY(), (SMALL_GLYPH - 1f) * density, ink)
+        canvas.drawText(item.text ?: "", at.centerX() + beside / 2f, Fonts.baseline(label, at.centerY()), label)
     }
 
     override fun setEnabled(enabled: Boolean) {
         super.setEnabled(enabled)
         invalidate()
     }
+}
+
+/** Una targhetta: che cosa è acceso, e come si spegne toccandola. */
+class Badge(val name: String, val glyph: Glyph? = null, val off: () -> Unit)
+
+/**
+ * Le targhette in alto. Quella nuova si fa posto tra le altre e quella che si spegne si stringe: le altre scivolano, non saltano.
+ */
+class BadgeRow @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null) : ViewGroup(context, attrs) {
+    private inner class Chip(val name: String) {
+        val here = Spring(0f, Spring.PASS_K, Spring.PASS_C, 0.004f)
+        var off: (() -> Unit)? = null
+        val view = ConnectedGroup(context).apply {
+            tall = TALL
+            pad = 11f
+            textSize = 13f
+            colors = this@BadgeRow.colors
+            glassy = this@BadgeRow.glassy
+            backdrop = this@BadgeRow.backdrop
+            onPick = { off?.let { onTap?.invoke(this, it) } }
+        }
+    }
+
+    private val density = resources.displayMetrics.density
+    private val chips = ArrayList<Chip>()
+    private val motion = Motion { dt ->
+        var moving = false
+        for (c in chips) moving = c.here.step(dt) or moving
+        drop()
+        place()
+        moving
+    }
+
+    /** Si è toccata una targhetta, e che cosa fa spegnerla. */
+    var onTap: ((View, () -> Unit) -> Unit)? = null
+    var backdrop: Backdrop? = null
+        set(value) { field = value; for (c in chips) c.view.backdrop = value }
+    var colors = PhoneColors.first(context)
+        set(value) { field = value; for (c in chips) c.view.colors = value }
+    /** Quanto le targhette stanno sull'immagine, invece che sul nero sopra di lei. */
+    var glassy = 0f
+        set(value) { if (field != value) { field = value; for (c in chips) c.view.glassy = value } }
+
+    init {
+        clipChildren = false
+        clipToPadding = false
+    }
+
+    fun show(next: List<Badge>) {
+        val moves = isLaidOut && isShown && Motion.wanted
+        for (c in chips) if (next.none { it.name == c.name }) {
+            c.here.target = 0f
+            c.off = null
+        }
+        val leaving = chips.withIndex().filter { it.value.here.target == 0f && it.value.off == null }
+        val row = ArrayList<Chip>()
+        for (b in next) {
+            val chip = chips.firstOrNull { it.name == b.name } ?: Chip(b.name).also {
+                it.view.setItems(listOf(ConnectedGroup.Item(b.name, "${b.name}: tocca per spegnere", b.glyph)), if (b.glyph != null) 0 else -1)
+                addView(it.view)
+            }
+            chip.off = b.off
+            chip.here.target = 1f
+            row.add(chip)
+        }
+        // Chi se ne va resta dov'era finché non è sparito
+        for ((i, c) in leaving) row.add(min(i, row.size), c)
+        chips.clear()
+        chips.addAll(row)
+        if (moves) motion.start() else settle()
+    }
+
+    private fun settle() {
+        motion.stop()
+        for (c in chips) c.here.jump(c.here.target)
+        drop()
+        place()
+    }
+
+    private fun drop() {
+        val gone = chips.filter { it.here.target == 0f && it.here.still }
+        for (c in gone) { removeView(c.view); chips.remove(c) }
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        settle()
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), (TALL * density + 0.5f).toInt())
+        val tall = MeasureSpec.makeMeasureSpec((TALL * density + 0.5f).toInt(), MeasureSpec.EXACTLY)
+        for (c in chips) c.view.measure(MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED), tall)
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        for (c in chips) c.view.layout(0, 0, c.view.measuredWidth, c.view.measuredHeight)
+        place()
+    }
+
+    private fun place() {
+        var x = 0f
+        for (c in chips) {
+            val k = c.here.value.coerceIn(0f, 1f)
+            val v = c.view
+            v.translationX = x - v.measuredWidth * (1f - k) / 2f
+            v.alpha = k
+            v.scaleX = 0.8f + 0.2f * k
+            v.scaleY = v.scaleX
+            x += (v.measuredWidth + GAP * density) * k
+        }
+    }
 
     private companion object {
-        /** Secondi per andarsene, per arrivare, e quanto si aspetta al massimo che il posto si liberi. */
-        const val LEAVE = 0.07f
-        const val COME = 0.13f
-        const val PATIENCE = 0.45f
+        const val TALL = 28f
+        const val GAP = 5f
     }
 }
 
@@ -618,7 +717,8 @@ class ShutterView @JvmOverloads constructor(context: Context, attrs: AttributeSe
     private val square = Spring(0f, 420f, 34f)
     private var pull = 0f
     private var turning = 0f
-    private var tint = Color.WHITE
+    /** Quanto è rosso il centro: da Foto a Video ci arriva sfumando, e a metà si può tornare indietro. */
+    private val heat = Spring(0f, Spring.PASS_K, Spring.PASS_C)
     private val core = Path()
     private val wave = Path()
     private val part = Path()
@@ -661,22 +761,23 @@ class ShutterView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         radius.target = when { rolling -> 15f; face == Face.HOLDING -> 31f; isPressed -> 29f; else -> 33f }
         petals.target = if (busy && !rolling && face != Face.HOLDING) 0.07f else 0f
         square.target = if (rolling) 1f else 0f
-        tint = if (face == Face.PHOTO) Color.WHITE else colors.red
+        heat.target = if (face == Face.PHOTO) 0f else 1f
         if (isAttachedToWindow && Motion.wanted) motion.start()
-        else { radius.jump(radius.target); petals.jump(petals.target); square.jump(square.target); pull = -22f * slide; invalidate() }
+        else { radius.jump(radius.target); petals.jump(petals.target); square.jump(square.target); heat.jump(heat.target); pull = -22f * slide; invalidate() }
     }
 
     private fun step(dt: Float): Boolean {
         val a = radius.step(dt)
         val b = petals.step(dt)
         val c = square.step(dt)
+        val d = heat.step(dt)
         val goal = -22f * slide
         pull += (goal - pull) * min(1f, dt * 22f)
         if (abs(goal - pull) < 0.1f) pull = goal
         val busy = petals.target > 0f
         if (busy) turning += dt * 0.9f
         invalidate()
-        return a || b || c || busy || pull != goal || progress >= 0f
+        return a || b || c || d || busy || pull != goal || progress >= 0f
     }
 
     override fun onDetachedFromWindow() {
@@ -720,7 +821,7 @@ class ShutterView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         }
         val turn = if (face == Face.RECORDING) 0f else turning
         blob(core, radius.value * density, 9, petals.value, turn, max(0f, square.value))
-        paint.color = tint
+        paint.color = ColorUtils.blendARGB(Color.WHITE, colors.red, heat.value.coerceIn(0f, 1f))
         canvas.translate(pull * density, 0f)
         canvas.drawPath(core, paint)
         canvas.restore()

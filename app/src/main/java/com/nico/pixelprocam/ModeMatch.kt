@@ -117,12 +117,12 @@ class ModeMatch {
     /**
      * Il passaggio dalla vecchia alla nuova. Se la nuova inquadra di più parte ingrandita quanto basta per combaciare con la
      * vecchia, e mentre quella svanisce si apre; se inquadra di meno è la vecchia ad avvicinarsi. Tutte e due le misure sono
-     * (ingrandimento, spostamento in parti della cornice), dal centro.
+     * (ingrandimento, spostamento in parti della cornice), dal centro. Quanto si vede ognuna lo dice [Veil].
      */
     class Passage(
         private val fit: Fit, private val oldAspect: Float, private val newAspect: Float, private val zooms: Float,
-        /** Com'è messa la vecchia quando si comincia, e quanto si vede. */
-        private val startScale: Float, private val startX: Float, private val startY: Float, private val startSeen: Float
+        /** Com'è messa la vecchia quando si comincia. */
+        private val startScale: Float, private val startX: Float, private val startY: Float
     ) {
         var newScale = 1f; private set
         var newX = 0f; private set
@@ -130,13 +130,13 @@ class ModeMatch {
         var oldScale = startScale; private set
         var oldX = startX; private set
         var oldY = startY; private set
-        var oldSeen = startSeen; private set
-        /** Quanto si vede il nero dietro la vecchia. */
-        var dark = 1f; private set
 
         private var time = 0f
         private var wait = -1f
         private var join = JOIN_S
+
+        /** La vecchia è arrivata addosso alla nuova: da qui può cominciare a sciogliersi. */
+        val joined: Boolean get() = wait >= 0f && time >= wait
 
         /** Un passo di [dt] secondi in una cornice [w] per [h]. Falso quando è finito. */
         fun step(dt: Float, w: Float, h: Float): Boolean {
@@ -164,23 +164,78 @@ class ModeMatch {
             oldScale = startScale + (goalScale - startScale) * q
             oldX = startX + (goalX - startX) * q
             oldY = startY + (goalY - startY) * q
-            val gone = ease((time - wait) / FADE_S)
-            oldSeen = startSeen * (1f - gone)
-            dark = 1f - gone
-            return gone < 1f || p < 1f
+            return q < 1f || p < 1f
+        }
+    }
+
+    /**
+     * La luce mentre una modalità lascia il posto a un'altra. L'ultima immagine si scurisce piano per tutto il tempo che la fotocamera
+     * nuova si prende, sempre meno e senza mai una fermata; poi si scioglie in quella nuova, e la luce risale dal punto in cui era. Se si
+     * cambia ancora a metà si copre con ciò che si vede in quel momento, e si continua da lì: mai uno scalino. Lo stesso passo della
+     * Fotocamera Pixel nella registrazione del 2/1/2027, dove nell'attesa l'immagine cala per tutto il tempo e poi sfuma in due decimi e mezzo.
+     */
+    class Veil {
+        /** Quanto si vede la copertura, e quanto si vede il nero che c'è tra lei e l'immagine dal vivo. */
+        var old = 0f; private set
+        var dark = 0f; private set
+
+        /** La luce che la copertura aveva già perso quando è stata presa, e quella che ha adesso rispetto ad allora. */
+        private var base = 1f
+        private var left = 1f
+        private var time = -1f
+        private var from = 1f
+
+        val lifting: Boolean get() = time >= 0f
+        /** Quanta luce c'è in tutto sullo schermo, da 0 a 1. */
+        val light: Float get() = base * left
+
+        /** Si copre con l'immagine di adesso, che ha [light] di luce: 1, o meno se un altro passaggio era a metà. */
+        fun cover(light: Float = 1f) {
+            base = light.coerceIn(0.05f, 1f)
+            left = 1f
+            time = -1f
+            old = 1f
+            dark = 1f
         }
 
-        private fun ease(t: Float): Float { val x = t.coerceIn(0f, 1f); return x * x * (3f - 2f * x) }
+        /** La nuova c'è: comincia a sciogliersi. Dirglielo due volte non la fa ricominciare. */
+        fun lift() {
+            if (lifting) return
+            time = 0f
+            from = light
+        }
+
+        /** Un passo di [dt] secondi. Falso quando resta solo l'immagine dal vivo. */
+        fun step(dt: Float): Boolean {
+            if (!lifting) {
+                val floor = min(1f, DIM / base)
+                left = floor + (left - floor) * exp(-dt / DIM_S)
+                old = left
+                return true
+            }
+            time += dt
+            val g = ease(time / LIFT_S)
+            val now = from + (1f - from) * g
+            left = now / base
+            old = (now * (1f - g) / base).coerceIn(0f, 1f)
+            dark = if (old > 0.999f) dark else (1f - now * g / (1f - old)).coerceIn(0f, 1f)
+            return g < 1f
+        }
     }
 
     companion object {
+        private fun ease(t: Float): Float { val x = t.coerceIn(0f, 1f); return x * x * (3f - 2f * x) }
+
         private const val WIDE = 120
         private const val MARGIN = 1.17f
-        /** Secondi: la nuova che si apre, la vecchia che la raggiunge, la vecchia che svanisce. */
+        /** Secondi: la nuova che si apre, la vecchia che la raggiunge. */
         private const val OPEN_S = 0.34f
         private const val JOIN_S = 0.09f
         private const val JOIN_MOST_S = 0.24f
-        private const val FADE_S = 0.13f
+        /** Quanta luce resta aspettando a lungo, in quanti secondi ci si avvicina, e quanto ci mette la vecchia a sciogliersi. */
+        const val DIM = 0.68f
+        private const val DIM_S = 0.2f
+        private const val LIFT_S = 0.28f
 
         /** Quante volte la vecchia ingrandisce più della nuova, riempiendo tutte e due una cornice [w] per [h]. */
         fun ratio(oldAspect: Float, newAspect: Float, w: Float, h: Float, zooms: Float): Float =

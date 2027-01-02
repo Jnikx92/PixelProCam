@@ -19,6 +19,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BitmapRegionDecoder
 import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.ColorFilter
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Gainmap
@@ -154,23 +156,26 @@ import kotlin.math.sqrt
 open class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private companion object {
-        /** Cambio di modalità: l'ultima immagine resta nitida e si scurisce fin qui, poi lascia il posto alla nuova. */
-        const val MODE_FADE_MS = 240L
-        const val MODE_DIM = 0.60f
-        const val MODE_SHOW_MS = 150L
+        /** Cambio di modalità: l'ultima immagine resta almeno questo tempo. Come si scurisce e come se ne va sta in [ModeMatch.Veil]. */
         const val MODE_LEAST_MS = 90L
+        /** La sua copia non è più larga di così, che è la misura delle immagini del mirino: più grande non direbbe niente di più. */
+        const val COVER_WIDE = 1080
         /** Quanto si aspetta al massimo di sapere come mettere l'immagine nuova perché combaci con quella di prima. */
         const val MATCH_MS = 60L
         /** Cambiando fotocamera, quanto si aspetta al massimo che trovi luce e colori prima di farla vedere. */
         const val FLIP_LIGHT_MS = 220L
-        /** Due cambi di fila entro questo tempo: il secondo aspetta un attimo, nel caso ne arrivi un terzo. */
-        const val REOPEN_AGAIN_MS = 600L
-        const val REOPEN_WAIT_MS = 140L
         /**
-         * Agganciare la Notturna del telefono ferma la schermata per due decimi buoni, e CameraX lo può fare solo lì: nella registrazione
-         * del 1/1 toccando il nome non si muoveva niente per 0,22 s. Prima si lascia arrivare il tasto, poi si aggancia, a schermo fermo.
+         * Due cambi di fila entro questo tempo: il secondo aspetta che barra, scritte e cornice siano arrivate. Riaprire la fotocamera ferma lo
+         * schermo per qualche fotogramma, e in mezzo al movimento si vedrebbe; e se intanto ne arriva un terzo, si riapre una volta sola.
          */
-        const val SLOW_BIND_MS = 120L
+        const val REOPEN_AGAIN_MS = 600L
+        const val REOPEN_WAIT_MS = 260L
+        /**
+         * Agganciare la Notturna del telefono ferma la schermata per uno o due decimi (95-218 ms sul Pixel 11 Pro XL), e CameraX lo può fare
+         * solo lì. Prima si lascia finire tutto ciò che si muove, poi si aggancia: l'immagine si sta ancora scurendo, ma così piano che una
+         * pausa non si vede.
+         */
+        const val SLOW_BIND_MS = 290L
         /** Fuori dall'app per più di così, tornarci è riaprirla. */
         const val REOPENED_MS = 180_000L
         /** Dopo quanto tempo senza toccare niente uno stile si toglie da solo. */
@@ -1504,6 +1509,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         waitingForReveal = false
         matching = false
         revealTurn++
+        binding.zoomBar.passing = false
         endPassage()
         binding.ivTransitionSnapshot.animate().cancel()
         clearTransitionSnapshot()
@@ -2531,13 +2537,24 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         return desired
     }
 
-    // Usa la bitmap esattamente trasformata da CameraX (usata solo per Foto<->Video e Flip 3D)
-    private fun captureFastPreviewSnapshot(): Bitmap? =
-        if (isDualStreamZoomActive && binding.dualMainTextureView.isAvailable) {
-            binding.dualMainTextureView.bitmap
-        } else {
-            binding.previewView.bitmap
+    /**
+     * L'immagine che si vede nel mirino. Si chiede alla sua superficie, alla misura che ha: quella di CameraX passa da una seconda copia grande
+     * quanto lo schermo, fatta dal processore, e teneva tutto fermo per 27-67 millesimi.
+     */
+    private fun captureFastPreviewSnapshot(): Bitmap? {
+        if (isDualStreamZoomActive && binding.dualMainTextureView.isAvailable) return binding.dualMainTextureView.bitmap
+        val view = findPreviewTextureView(binding.previewView)
+        val aspect = view?.let { shownAspect(it) } ?: 0f
+        if (view != null && view.isAvailable && aspect in 0.3f..1.2f && view.display?.rotation == Surface.ROTATION_0) {
+            val w = min(COVER_WIDE, max(binding.viewfinderContent.width, COVER_WIDE / 2))
+            try { view.getBitmap(w, (w / aspect).roundToInt())?.let { return it } } catch (_: Exception) { }
         }
+        return binding.previewView.bitmap
+    }
+
+    /** La vista ha la misura del sensore, sdraiata, e si raddrizza stirandola: conta la forma che ha sullo schermo. */
+    private fun shownAspect(view: TextureView): Float =
+        ((view.width * view.scaleX) / (view.height * view.scaleY)).takeIf { it.isFinite() } ?: 0f
 
     /** I colori che il mirino aggiunge alle immagini che riceve (lo stile scelto): la sua copertura deve averli uguali. */
     private fun shownColorFilter(): ColorMatrixColorFilter? =
@@ -2545,9 +2562,9 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         else lastAppliedRenderMatrixValues?.let { ColorMatrixColorFilter(it) }
 
     /**
-     * Copre il mirino mentre la fotocamera si riapre, con l'ultima immagine: identica a quella che si vede, resta nitida e si
-     * scurisce un po'. Uguale cambiando modalità, formato o fotocamera. A scoprirlo ci pensa [revealRunnable], quando la
-     * nuova immagine è davvero sullo schermo.
+     * Copre il mirino mentre la fotocamera si riapre, con l'ultima immagine: identica a quella che si vede, resta nitida e si scurisce piano
+     * finché non arriva la nuova. Uguale cambiando modalità, formato o fotocamera. A scoprirlo ci pensa [revealRunnable], quando la nuova
+     * immagine è davvero sullo schermo.
      */
     private fun startCameraTransition() {
         if (zoomAnimator?.isRunning == true || isSmoothZoomLoopRunning) {
@@ -2561,46 +2578,100 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         matching = false
 
         val snap = binding.ivTransitionSnapshot
-        val backdrop = binding.transitionBackdrop
-        // Già coperto in attesa della fotocamera: si resta su quella copertura. Se invece l'immagine nuova si vede già, anche a metà di un
-        // passaggio, si riparte da lei: la copertura vecchia è di due modalità fa, e tornerebbe di colpo su fondo nero
-        if (!(waitingForReveal || crispHeld) || snap.visibility != View.VISIBLE || snap.drawable == null || snap.alpha < 0.05f) {
-            // Nessuna immagine da mostrare (es. primissimo avvio): si lascia com'è
-            val began = SystemClock.elapsedRealtime()
-            val live = captureFastPreviewSnapshot() ?: run { endPassage(); return }
-            coverMs = SystemClock.elapsedRealtime() - began
+        // Già coperto in attesa della fotocamera: si resta su quella copertura, che continua a scurirsi da dov'è
+        if (!waitingForReveal || snap.visibility != View.VISIBLE || snap.drawable == null) {
             snap.animate().cancel()
-            snap.colorFilter = shownColorFilter()
-            snap.setImageBitmap(live)
-            snap.alpha = 1f
-            // Oltre lo zoom massimo il mirino classico ingrandisce la vista, e a metà di un passaggio lo fa il passaggio: la copertura parte da lì
-            val cover = binding.previewView.scaleX.coerceAtLeast(1f) * binding.liveLayer.scaleX
-            snap.scaleX = cover
-            snap.scaleY = cover
-            snap.translationX = binding.liveLayer.translationX
-            snap.translationY = binding.liveLayer.translationY
-            coverZoom = seenZoom() / binding.previewView.scaleX.coerceAtLeast(1f)
-            coverAspect = live.width.toFloat() / live.height
-            coverMode = seenMode
-            coverSmall = try { matchWorker.submit(java.util.concurrent.Callable { smallOf(live) }) } catch (_: Exception) { null }
-        } else {
-            snap.animate().cancel()
+            if (crispHeld && snap.visibility == View.VISIBLE && snap.drawable != null && snap.alpha > 0.95f) {
+                // C'è già l'immagine nitida di uno scatto: da qui si scurisce anche lei
+                snap.alpha = 1f
+                near.jump(1f)
+                veil.cover()
+            } else if (!takeCover()) {
+                // Nessuna immagine da mostrare (es. primissimo avvio): si lascia com'è
+                endPassage()
+                return
+            }
+            endPassage()
         }
         crispHeld = false
-        endPassage()
         // Il nero sta dietro: lasciandolo trasparire l'immagine si scurisce
+        val backdrop = binding.transitionBackdrop
         backdrop.animate().cancel()
         backdrop.alpha = 1f
         backdrop.visibility = View.VISIBLE
         snap.visibility = View.VISIBLE
 
         waitingForReveal = true
+        binding.zoomBar.passing = true
         transitionStartedMs = SystemClock.elapsedRealtime()
         transitionMinReadyMs = transitionStartedMs + MODE_LEAST_MS
-        snap.animate().alpha(MODE_DIM).setDuration(MODE_FADE_MS).setInterpolator(smoothZoomInterpolator).start()
+        if (Motion.wanted) passageMotion.start()
         mainHandler.post(revealRunnable)
         mainHandler.removeCallbacks(comeCloser)
         mainHandler.post(comeCloser)
+    }
+
+    /**
+     * Mette nella copertura ciò che si vede nel mirino in questo momento. Se un passaggio è a metà quello che si vede è la mescolanza di due
+     * immagini e di un po' di nero: si copre con quella, e il passaggio dopo comincia da dove l'altro è arrivato. Falso se non c'è niente.
+     */
+    private fun takeCover(): Boolean {
+        val began = SystemClock.elapsedRealtime()
+        val live = captureFastPreviewSnapshot() ?: return false
+        val snap = binding.ivTransitionSnapshot
+        val frame = binding.viewfinderContent
+        val layer = binding.liveLayer
+        val past = (snap.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+        val magnified = binding.previewView.scaleX.coerceAtLeast(1f)
+        coverZoom = seenZoom() / magnified
+        coverMode = seenMode
+        val crossing = passageMotion.running && veil.lifting && snap.visibility == View.VISIBLE && snap.alpha > 0.02f
+        if (crossing && past != null && frame.width > 0 && frame.height > 0) {
+            val w = min(COVER_WIDE, frame.width)
+            val h = (w.toFloat() * frame.height / frame.width).roundToInt().coerceAtLeast(1)
+            val mixed = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(mixed)
+            val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+            fun put(image: Bitmap, scale: Float, x: Float, y: Float, seen: Float, filter: ColorFilter?) {
+                // Come la mette la vista: riempie la cornice, centrata, e poi si ingrandisce e si sposta dal centro
+                val fill = max(w.toFloat() / image.width, h.toFloat() / image.height) * scale
+                paint.alpha = (255f * seen).roundToInt().coerceIn(0, 255)
+                paint.colorFilter = filter
+                canvas.save()
+                canvas.translate(w / 2f + x * w / frame.width, h / 2f + y * w / frame.width)
+                canvas.scale(fill, fill)
+                canvas.drawBitmap(image, -image.width / 2f, -image.height / 2f, paint)
+                canvas.restore()
+            }
+            put(live, layer.scaleX * magnified, layer.translationX, layer.translationY, 1f, shownColorFilter())
+            canvas.drawColor(Color.argb((255f * veil.dark).roundToInt().coerceIn(0, 255), 0, 0, 0))
+            put(past, snap.scaleX, snap.translationX, snap.translationY, veil.old, snap.colorFilter)
+            live.recycle()
+            snap.colorFilter = null
+            snap.setImageBitmap(mixed)
+            near.jump(1f)
+            snap.translationX = 0f
+            snap.translationY = 0f
+            coverAspect = w.toFloat() / h
+            // Due immagini insieme non si confrontano con una terza: si sfuma e basta
+            coverSmall = null
+            veil.cover(veil.light)
+        } else {
+            snap.colorFilter = shownColorFilter()
+            snap.setImageBitmap(live)
+            // Oltre lo zoom massimo il mirino classico ingrandisce la vista, e a metà di un passaggio lo fa il passaggio: la copertura parte da lì
+            near.jump(magnified * layer.scaleX)
+            snap.translationX = layer.translationX
+            snap.translationY = layer.translationY
+            coverAspect = live.width.toFloat() / live.height
+            coverSmall = try { matchWorker.submit(java.util.concurrent.Callable { smallOf(live) }) } catch (_: Exception) { null }
+            veil.cover()
+        }
+        snap.scaleX = near.value
+        snap.scaleY = near.value
+        snap.alpha = 1f
+        coverMs = SystemClock.elapsedRealtime() - began
+        return true
     }
 
     /** Si è passati dalla fotocamera dietro a quella davanti, o al contrario, e la nuova immagine non si vede ancora. */
@@ -2668,15 +2739,19 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun modeKey(zoom: Float): String = (if (isVideoMode) currentVideoSubMode.label else currentPhotoMode.label) +
         (if (isFrontCamera) " davanti" else "") + (if (zoom < 0.95f) " larga" else if (zoom < 4.8f) "" else " tele")
 
+    /** La luce della copertura, e quanto si avvicina mentre aspetta. */
+    private val veil = ModeMatch.Veil()
+    private val near = Spring(1f, Spring.PASS_K, Spring.PASS_C)
+
     /** La modalità è già quella nuova. Se inquadrerà più da vicino, la vecchia si avvicina insieme alla cornice, senza aspettare. */
     private val comeCloser = Runnable {
         val snap = binding.ivTransitionSnapshot
         if (!waitingForReveal || flipped || isFrontCamera || !Motion.wanted || snap.visibility != View.VISIBLE || passage != null) return@Runnable
-        if (snap.scaleX != 1f) return@Runnable
+        if (near.target != 1f || snap.scaleX != 1f) return@Runnable
         val next = if (isWide16x9ViewfinderActive()) 9f / 16f else 3f / 4f
         val zooms = (coverZoom / desiredZoomRatio).takeIf { it.isFinite() && it > 0f } ?: return@Runnable
         val k = modeMatch.foresee(coverMode + ">" + modeKey(desiredZoomRatio), coverAspect, next, zooms)
-        if (k in 1.01f..1.6f) snap.animate().scaleX(k).scaleY(k).setDuration(MODE_FADE_MS).setInterpolator(smoothZoomInterpolator).start()
+        if (k in 1.01f..1.6f) near.target = k
     }
     private var passage: ModeMatch.Passage? = null
     private val passageMotion = Motion { dt -> stepPassage(dt) }
@@ -2720,9 +2795,8 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
             fadeOutTransitionSnapshot()
             return
         }
-        // La vista ha la misura del sensore, sdraiata, e si raddrizza stirandola: conta la forma che ha sullo schermo
-        val aspect = (view.width * view.scaleX) / (view.height * view.scaleY)
-        val now = if (aspect.isFinite() && aspect in 0.3f..1.2f) {
+        val aspect = shownAspect(view)
+        val now = if (aspect in 0.3f..1.2f) {
             try { view.getBitmap(540, (540 / aspect).roundToInt()) } catch (_: Exception) { null }
         } else null
         if (now == null) { fadeOutTransitionSnapshot(); return }
@@ -2743,10 +2817,12 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
             noteReveal(fit)
             seenMode = modeKey(seenZoom())
             waitingForReveal = false
+            flipped = false
+            binding.zoomBar.passing = false
             snap.animate().cancel()
             binding.transitionBackdrop.animate().cancel()
             passage = ModeMatch.Passage(
-                fit, coverAspect, aspect, zooms, snap.scaleX, snap.translationX / frame.width, snap.translationY / frame.height, snap.alpha
+                fit, coverAspect, aspect, zooms, snap.scaleX, snap.translationX / frame.width, snap.translationY / frame.height
             )
             stepPassage(0f)
             passageMotion.start()
@@ -2773,31 +2849,46 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         viewfinderLog?.note("${viewfinderLog?.mode}: immagine nuova dopo ${SystemClock.elapsedRealtime() - transitionStartedMs} ms, aggancio $lastBindMs ms, copia $coverMs ms, $how")
     }
 
+    /** Un fotogramma del passaggio: la copertura che si scurisce, e quando la nuova c'è le due che si muovono insieme e si danno il cambio. */
     private fun stepPassage(dt: Float): Boolean {
-        val p = passage ?: return false
         val frame = binding.viewfinderContent
         val w = frame.width.toFloat()
         val h = frame.height.toFloat()
-        if (w <= 0f || h <= 0f || !p.step(dt, w, h)) { endPassage(); clearTransitionSnapshot(); return false }
-        val live = binding.liveLayer
-        live.scaleX = p.newScale; live.scaleY = p.newScale
-        live.translationX = p.newX * w; live.translationY = p.newY * h
         val snap = binding.ivTransitionSnapshot
-        snap.scaleX = p.oldScale; snap.scaleY = p.oldScale
-        snap.translationX = p.oldX * w; snap.translationY = p.oldY * h
-        snap.alpha = p.oldSeen
-        binding.transitionBackdrop.alpha = p.dark
-        if (p.dark <= 0f) { binding.transitionBackdrop.visibility = View.GONE; snap.visibility = View.INVISIBLE }
-        return true
+        val p = passage
+        var moving = false
+        if (w <= 0f || h <= 0f) {
+            if (waitingForReveal) return true
+            endPassage()
+            clearTransitionSnapshot()
+            return false
+        }
+        if (p != null) {
+            moving = p.step(dt, w, h)
+            // Si scioglie solo quando è arrivata addosso alla nuova
+            if (p.joined) veil.lift()
+            val live = binding.liveLayer
+            live.scaleX = p.newScale; live.scaleY = p.newScale
+            live.translationX = p.newX * w; live.translationY = p.newY * h
+            snap.scaleX = p.oldScale; snap.scaleY = p.oldScale
+            snap.translationX = p.oldX * w; snap.translationY = p.oldY * h
+        } else if (near.step(dt)) {
+            snap.scaleX = near.value; snap.scaleY = near.value
+        }
+        val shows = veil.step(dt)
+        snap.alpha = veil.old
+        binding.transitionBackdrop.alpha = veil.dark
+        if (shows || moving) return true
+        endPassage()
+        clearTransitionSnapshot()
+        return false
     }
 
     /** Fine del passaggio, anche a metà: l'immagine dal vivo torna al suo posto. */
     private fun endPassage() {
-        if (passage != null) {
-            passage = null
-            passageMotion.stop()
-            binding.transitionBackdrop.visibility = View.GONE
-        }
+        passage = null
+        passageMotion.stop()
+        binding.transitionBackdrop.visibility = View.GONE
         val live = binding.liveLayer
         if (live.scaleX != 1f || live.translationX != 0f || live.translationY != 0f) {
             live.scaleX = 1f; live.scaleY = 1f
@@ -2805,29 +2896,26 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
+    /** La nuova c'è, ma non si sa come metterla sopra alla vecchia: si danno il cambio sul posto. */
     private fun fadeOutTransitionSnapshot() {
         waitingForReveal = false
         matching = false
         revealTurn++
         flipped = false
+        binding.zoomBar.passing = false
         seenMode = modeKey(seenZoom())
         mainHandler.removeCallbacks(revealRunnable)
         noteReveal(null)
-        // Nero e ultima immagine se ne vanno insieme: la nuova prende luce senza scalini
-        val backdrop = binding.transitionBackdrop
-        backdrop.animate().cancel()
-        backdrop.animate().alpha(0f).setDuration(MODE_SHOW_MS).setInterpolator(iosPressInInterpolator)
-            .withEndAction { backdrop.visibility = View.GONE }.start()
-
         val snap = binding.ivTransitionSnapshot
-        if (snap.visibility != View.VISIBLE) return
         snap.animate().cancel()
-        snap.animate()
-            .alpha(0f)
-            .setDuration(MODE_SHOW_MS)
-            .setInterpolator(iosPressInInterpolator)
-            .withEndAction { clearTransitionSnapshot() }
-            .start()
+        binding.transitionBackdrop.animate().cancel()
+        if (snap.visibility != View.VISIBLE || !Motion.wanted) {
+            endPassage()
+            clearTransitionSnapshot()
+            return
+        }
+        veil.lift()
+        passageMotion.start()
     }
 
     private fun clearTransitionSnapshot() {
@@ -4163,6 +4251,16 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
+    /**
+     * Fin dove arriva lo zoom di ogni fotocamera, davanti e dietro. Girandola valevano ancora i limiti dell'altra finché la nuova non si era
+     * aperta: tornando dietro la barra scriveva per un attimo 0,8 al posto di 0,5.
+     */
+    private val zoomLimits = HashMap<Boolean, Pair<Float, Float>>()
+
+    private fun keepZoomLimits() {
+        if (!isBoundDirectlyToPhysicalSensor) zoomLimits[isFrontCamera] = minZoomRatio to maxHardwareZoomRatio
+    }
+
     private var zoomStates: LiveData<ZoomState>? = null
 
     private fun observeZoomState(boundCamera: Camera) {
@@ -4170,6 +4268,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
             minZoomRatio = initialState.minZoomRatio
             maxHardwareZoomRatio = initialState.maxZoomRatio
             if (!isFrontCamera && !isBoundDirectlyToPhysicalSensor) rearMinZoom = minZoomRatio
+            keepZoomLimits()
         }
         // La stessa fotocamera si riapre tante volte: l'ascolto di prima va tolto, se no ne resta uno per ogni cambio di modalità
         zoomStates?.removeObservers(this)
@@ -4183,6 +4282,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
             minZoomRatio = state.minZoomRatio
             if (!isFrontCamera && !isBoundDirectlyToPhysicalSensor) rearMinZoom = minZoomRatio
             maxHardwareZoomRatio = state.maxZoomRatio
+            keepZoomLimits()
             tuneZoomFollower()
             syncZoomBar()
             val zoomBusy = zoomAnimator?.isRunning == true || isSmoothZoomLoopRunning
@@ -5133,6 +5233,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         endPassage()
         crispHeld = true
         coverSmall = null
+        veil.cover()
         binding.ivTransitionSnapshot.apply {
             animate().cancel()
             setImageBitmap(bmp)
@@ -5910,6 +6011,9 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
             lastTelemetryMs = SystemClock.elapsedRealtime()
             if (firstTelemetryMs == 0L) firstTelemetryMs = lastTelemetryMs
+            // Se lo dice, girando la fotocamera si sa quando ha trovato luce e colori, invece di aspettare sempre il massimo
+            result.get(CaptureResult.CONTROL_AE_STATE)?.let { lastAeState = it }
+            result.get(CaptureResult.CONTROL_AWB_STATE)?.let { lastAwbState = it }
             forwardFrameZoom(result, complete = true)
         }
     }
@@ -6223,6 +6327,8 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         b.zoomBar.backdrop = b.viewfinderCard
         b.manualSlider.backdrop = b.viewfinderCard
         b.settingsSheet.backdrop = b.viewfinderCard
+        b.badges.backdrop = b.viewfinderCard
+        b.badges.onTap = { chip, off -> haptics.tick(chip); if (activeRecording == null) off() }
         for (tool in ManualTool.entries) {
             val button = RoundButton(this).apply {
                 glyph = tool.glyph
@@ -6274,7 +6380,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         b.btnShutter.colors = next
         b.countView.colors = next
         b.settingsSheet.colors = next
-        shownBadges = ""
+        b.badges.colors = next
     }
 
     /** Le misure dello schermo e delle sue barre sono arrivate. */
@@ -6417,14 +6523,6 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
-    /** False mentre il bordo basso dell'immagine passa dietro la riga delle modalità. */
-    private fun rowIsClear(): Boolean {
-        val g = stage ?: return true
-        if (stageLow.still && stageTall.still) return true
-        val edge = stageNow[3]
-        return if (stageLow.target > 0.5f) edge > g.slotY + 23f else edge < g.slotY - 23f
-    }
-
     private fun placeViewfinder() {
         val g = stage ?: return
         val b = binding
@@ -6442,12 +6540,12 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
             }
         }
         b.viewfinderCard.corner = 40f * d
-        b.modeGroup.held = !rowIsClear()
         val up = stageTall.value.coerceIn(0f, 1f)
         placeZoomBar()
         b.focusView.floor = (g.barTop - 10f - stageNow[1]) * d
         b.badges.translationX = (stageNow[0] + 12f) * d
         b.badges.translationY = g.badgeTop(up) * d
+        b.badges.glassy = (g.badgeTop(up) + g.badge - stageNow[1]) / g.badge
         b.tvRecTimer.translationY = (max(stageNow[1] + 16f, g.badgeTop(1f) - 4f)) * d
         noticeY = stageNow[1] + (stageNow[3] - stageNow[1]) * 0.42f
         holdStillY = max(stageNow[1] + 16f, g.badgeTop(1f) - 4f)
@@ -6460,11 +6558,13 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         b.styleTitles.translationY = (stageNow[1] + 56f * up) * d
         b.styleArrows.translationY = ((stageNow[1] + stageNow[3]) / 2f - 32f) * d
         b.bottomScrim.alpha = 0.7f * stageLow.value.coerceIn(0f, 1f)
-        val glassy = stageLow.value > 0.6f
-        b.modeGroup.overImage = glassy
-        b.styleGroup.overImage = glassy
-        b.appliedGroup.overImage = glassy
-        b.manualSlider.overImage = glassy
+        // Mentre il bordo dell'immagine passa dietro la riga, i tasti da pieni diventano di vetro insieme a lui, o al contrario
+        val under = ((stageNow[3] - (g.slotY - g.slotRow / 2f)) / g.slotRow).coerceIn(0f, 1f)
+        val glassy = under > 0f
+        b.modeGroup.glassy = under
+        b.styleGroup.glassy = under
+        b.appliedGroup.glassy = under
+        b.manualSlider.overImage = under > 0.5f
         // Il vetro guarda ciò che ha dietro: se l'immagine si sposta va ridisegnato
         b.zoomBar.invalidate()
         if (glassy) { b.modeGroup.invalidate(); b.styleGroup.invalidate(); b.appliedGroup.invalidate(); b.manualSlider.invalidate() }
@@ -6552,8 +6652,11 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         if (cameraProvider != null && !simpleSession) videoGraphics().viewfinder.warmUp()
     }
 
-    /** Nell'ordine in cui si leggono, dietro e davanti (richiesta del 2/1/2027); strisciando sull'immagine si passa a quella accanto. */
-    private val photoModes = listOf(PhotoMode.STANDARD, PhotoMode.PORTRAIT, PhotoMode.NIGHT)
+    /**
+     * Nell'ordine in cui si leggono, dietro e davanti (richiesta del 2/1/2027); strisciando sull'immagine si passa a quella accanto. Foto e
+     * Notturna hanno gli stessi numeri sulla barra dello zoom: messe vicine, scorrendole la barra cambia una volta sola.
+     */
+    private val photoModes = listOf(PhotoMode.STANDARD, PhotoMode.NIGHT, PhotoMode.PORTRAIT)
 
     // ---- Macro: a ogni apertura dell'app riparte da Auto
 
@@ -6567,14 +6670,13 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun syncModes() {
         val group = binding.modeGroup
-        // Tra Foto e Video cambiano i nomi e si muove il bordo dell'immagine: i vecchi svaniscono, i nuovi arrivano a bordo passato
-        val cross = Motion.wanted && shownSlot == Slot.MODES && group.alpha > 0.9f
+        // Tra Foto e Video cambiano i nomi: ogni tasto diventa quello che prende il suo posto, e chi non serve più si ritira
+        val turns = shownSlot == Slot.MODES && group.alpha > 0.5f
         if (isVideoMode) {
-            group.setItems(videoModes.map { val t = if (it == VideoSubMode.NIGHT) "Notturno" else "Video"; ConnectedGroup.Item(t, "Modalità $t") }, videoModes.indexOf(currentVideoSubMode), cross)
+            group.setItems(videoModes.map { val t = if (it == VideoSubMode.NIGHT) "Notturno" else "Video"; ConnectedGroup.Item(t, "Modalità $t") }, videoModes.indexOf(currentVideoSubMode), turns)
         } else {
-            group.setItems(photoModes.map { ConnectedGroup.Item(it.label, "Modalità ${it.label}") }, photoModes.indexOf(currentPhotoMode), cross)
+            group.setItems(photoModes.map { ConnectedGroup.Item(it.label, "Modalità ${it.label}") }, photoModes.indexOf(currentPhotoMode), turns)
         }
-        group.held = !rowIsClear()
         binding.primaryModeSwitch.choose(if (isVideoMode) 1 else 0)
     }
 
@@ -6646,45 +6748,30 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
 
     /** In alto solo ciò che è acceso; un tocco lo spegne. */
     private fun syncBadges() {
-        val on = ArrayList<Pair<String, () -> Unit>>()
+        val on = ArrayList<Badge>()
         if (isVideoMode) {
-            if (flashMode == FlashMode.TORCH && !flashIsScreen()) on.add("Torcia" to { setFlashModeSetting(FlashMode.OFF) })
-            if (activeVideoHdr.isNotEmpty()) on.add(activeVideoHdr to { setHevcVideoEnabled(false) })
+            if (flashMode == FlashMode.TORCH && !flashIsScreen()) on.add(Badge("Torcia") { setFlashModeSetting(FlashMode.OFF) })
+            if (activeVideoHdr.isNotEmpty()) on.add(Badge(activeVideoHdr) { setHevcVideoEnabled(false) })
         } else {
             if (flashMode != FlashMode.OFF && (currentPhotoMode != PhotoMode.NIGHT || (flashIsScreen() && flashMode == FlashMode.ON)) &&
                 !(flashMode == FlashMode.TORCH && flashIsScreen())
             ) {
                 val what = if (flashIsScreen()) "Luce selfie" else "Flash"
                 val name = when (flashMode) { FlashMode.AUTO -> "$what auto"; FlashMode.TORCH -> "Torcia"; else -> what }
-                on.add(name to { setFlashModeSetting(FlashMode.OFF) })
+                on.add(Badge(name) { setFlashModeSetting(FlashMode.OFF) })
             }
-            if (timerSeconds > 0) on.add("Timer $timerSeconds s" to { setTimerSetting(0) })
-            if (highResNow()) on.add(highResLabel() to { setHighRes(false) })
-            if (rawDngEnabled && currentSensorSupportsRaw && currentPhotoMode == PhotoMode.STANDARD) on.add("RAW" to { setRawDngEnabled(false) })
+            if (timerSeconds > 0) on.add(Badge("Timer $timerSeconds s") { setTimerSetting(0) })
+            if (highResNow()) on.add(Badge(highResLabel()) { setHighRes(false) })
+            if (rawDngEnabled && currentSensorSupportsRaw && currentPhotoMode == PhotoMode.STANDARD) on.add(Badge("RAW") { setRawDngEnabled(false) })
         }
-        if (hasAnyDockManualOverride() || styleShadowsOffset != 0) on.add("Manuale" to { resetManualControls(); matchVideoPath() })
+        if (hasAnyDockManualOverride() || styleShadowsOffset != 0) on.add(Badge("Manuale") { resetManualControls(); matchVideoPath() })
         // Toccandola si spegne: resta spenta finché il soggetto non si allontana. Compare da sola, quindi sta in fondo: le altre
         // targhette non si devono spostare sotto il dito
-        if (macroOn) on.add(MACRO to { macroChoice = MacroChoice.AUTO; macroWatch.dismiss(); syncMacro(); refreshScreen() })
-        val glassy = isWide16x9ViewfinderActive()
-        val key = on.joinToString("|") { it.first } + glassy
+        if (macroOn) on.add(Badge(MACRO, Glyphs.flower) { macroChoice = MacroChoice.AUTO; macroWatch.dismiss(); syncMacro(); refreshScreen() })
+        val key = on.joinToString("|") { it.name }
         if (key == shownBadges) return
         shownBadges = key
-        val row = binding.badges
-        row.removeAllViews()
-        for ((name, off) in on) {
-            val chip = ConnectedGroup(this).apply {
-                tall = 28f
-                pad = 11f
-                textSize = 13f
-                colors = this@MainActivity.colors
-                overImage = glassy
-                backdrop = binding.viewfinderCard
-                setItems(listOf(ConnectedGroup.Item(name, "$name: tocca per spegnere", if (name == MACRO) Glyphs.flower else null)), if (name == MACRO) 0 else -1)
-                onPick = { haptics.tick(this); if (activeRecording == null) off() }
-            }
-            row.addView(chip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(28)).apply { rightMargin = dp(5) })
-        }
+        binding.badges.show(on)
     }
 
     /** Mostra o nasconde con una dissolvenza breve, lunga [time] e che parte dopo [wait] millisecondi. Chiederlo di nuovo non la fa ripartire. */
@@ -6746,15 +6833,8 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
             view.importantForAccessibility = if (under) View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
         }
         cover(b.zoomBar, isSettingsPanelVisible)
-        syncBarUnder()
         cover(b.btnZoomStabilization, isSettingsPanelVisible)
         for (row in listOf(b.modeGroup, b.appliedGroup)) cover(row, isSettingsPanelVisible && isWide16x9ViewfinderActive())
-    }
-
-    /** Con una riga sola il vetro è basso, e la barra dello zoom spunterebbe da sopra il suo bordo: finché è aperto si toglie. */
-    private fun syncBarUnder() {
-        val g = stage ?: return
-        fadeTo(binding.zoomBar, !(isSettingsPanelVisible && g.barPeeks(isWide16x9ViewfinderActive(), binding.settingsSheet.restTall)))
     }
 
     /** La riga che cambia: modalità, nomi degli stili, cursore manuale o social. Una cosa alla volta. */
@@ -6812,6 +6892,12 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
             if (isManualVisible) setManualVisible(false) else setStylesPanelVisible(!isStylesPanelVisible)
         }
         b.btnCameraSettings.setOnClickListener { haptics.click(it); setSettingsPanelVisible(!isSettingsPanelVisible) }
+        b.settingsSheet.askBar = { at ->
+            b.zoomBar.sides(at)
+            at[1] = b.zoomBar.translationY / dens + 12f
+            at[3] = at[1] + (stage?.bar ?: 48f)
+        }
+        b.settingsSheet.onCover = { covers -> b.zoomBar.visibility = if (covers) View.INVISIBLE else View.VISIBLE }
         b.settingsSheet.onLeave = { haptics.tick(b.settingsSheet); setSettingsPanelVisible(false) }
         b.settingsSheet.onManual = { haptics.click(b.settingsSheet); setSettingsPanelVisible(false); setManualVisible(true) }
         b.settingsSheet.onMore = { haptics.click(b.settingsSheet); setMorePageVisible(true) }
@@ -7076,6 +7162,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         lastSentRearHwZoom = -1f
         isFrontCamera = goingToFront
         flipped = true
+        zoomLimits[goingToFront]?.let { (least, most) -> minZoomRatio = least; maxHardwareZoomRatio = most }
         step(if (goingToFront) "fotocamera davanti" else "fotocamera dietro")
         syncNightQuickMode()
         if (enterSection()) syncStage()
@@ -7601,7 +7688,6 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
             }
         }
         binding.settingsSheet.show(rows)
-        syncBarUnder()
     }
 
     private fun tapped() = haptics.tick(binding.settingsSheet)

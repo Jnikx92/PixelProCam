@@ -119,12 +119,10 @@
         android:layout_gravity="top|end"
         android:visibility="gone" />
 
-    <LinearLayout
+    <com.nico.pixelprocam.BadgeRow
         android:id="@+id/badges"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:gravity="start"
-        android:orientation="horizontal" />
+        android:layout_height="28dp" />
 
     <TextView
         android:id="@+id/tvRecTimer"

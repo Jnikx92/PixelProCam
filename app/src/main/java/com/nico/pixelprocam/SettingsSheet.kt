@@ -86,8 +86,9 @@ class SettingsSheet @JvmOverloads constructor(context: Context, attrs: Attribute
     private var stage: StageGeometry? = null
     private val shape = SheetShape()
 
-    /** I bordi dell'immagine in questo momento, in dp: sinistro, alto, destro, basso. */
+    /** I bordi dell'immagine in questo momento, in dp: sinistro, alto, destro, basso. E quelli della barra dello zoom, da cui nasce. */
     private val frame = FloatArray(4)
+    private val bar = FloatArray(4)
     private val glass = GlassPlate(this, sheet = true)
     private val box = RectF()
     private val edge = RectF()
@@ -129,6 +130,10 @@ class SettingsSheet @JvmOverloads constructor(context: Context, attrs: Attribute
     var onMore: (() -> Unit)? = null
     /** Lo si è tirato giù col dito. */
     var onLeave: (() -> Unit)? = null
+    /** Scrive dove sta adesso la barra dello zoom, in dp: sinistro, alto, destro, basso. */
+    var askBar: ((FloatArray) -> Unit)? = null
+    /** Vero quando il vetro ha preso il posto della barra dello zoom, falso quando torna a essere lei. */
+    var onCover: ((Boolean) -> Unit)? = null
     var backdrop: Backdrop?
         get() = glass.backdrop
         set(value) { glass.backdrop = value }
@@ -206,9 +211,6 @@ class SettingsSheet @JvmOverloads constructor(context: Context, attrs: Attribute
         val list = min(all, SheetShape.listTall(count.value, rowTall))
         return min(all, list + (all - list) * more.value)
     }
-
-    /** Quanto sarà alto con le righe di adesso, in dp, quando avrà finito di aprirsi. */
-    val restTall: Float get() = SheetShape.listTall(count.target, rowTall)
 
     private fun dress() {
         keys.colors = colors
@@ -297,6 +299,7 @@ class SettingsSheet @JvmOverloads constructor(context: Context, attrs: Attribute
     }
 
     private fun gone() {
+        onCover?.invoke(false)
         open.jump(0f)
         more.jump(0f)
         shine = 0f
@@ -347,7 +350,9 @@ class SettingsSheet @JvmOverloads constructor(context: Context, attrs: Attribute
     private fun place() {
         val o = open.value
         val m = more.value
-        shape.at(if (warming) 0.2f else o, rise(), frame)
+        askBar?.invoke(bar)
+        shape.at(if (warming) 0.2f else o, rise(), frame, bar)
+        if (!warming) onCover?.invoke(o >= BORN)
         val s = shape
         box.set(s.left * density, s.top * density, s.right * density, s.bottom * density)
         edge.set(frame[0] * density, frame[1] * density, frame[2] * density, frame[3] * density)
@@ -356,7 +361,8 @@ class SettingsSheet @JvmOverloads constructor(context: Context, attrs: Attribute
         val round = SheetShape.CORNER * density
         window.rewind()
         window.addRoundRect(edge, round, round, Path.Direction.CW)
-        val seen = ((o - 0.2f) * 3f).coerceIn(0f, 1f)
+        // Le voci si leggono quando il vetro è già largo quasi quanto l'immagine
+        val seen = ((o - 0.3f) * 2.6f).coerceIn(0f, 1f)
         show(inside, seen * (1f - m * 2.6f).coerceIn(0f, 1f), box.top - 14f * m * density)
         // Maniglia e scritte salgono con il vetro e si fermano sotto il foro della fotocamera; il vetro arriva in cima da solo
         under = max(0f, (stage?.hole ?: 0f) - s.top)
@@ -378,7 +384,8 @@ class SettingsSheet @JvmOverloads constructor(context: Context, attrs: Attribute
         if (stage == null) return
         val s = shape
         val o = open.value
-        val seen = if (warming) 0.008f else min(1f, o * 14f)
+        // Appena nato è ancora la barra dello zoom: i numeri svaniscono sotto il vetro che prende il suo posto
+        val seen = if (warming) 0.008f else min(1f, o / BORN)
         if (seen <= 0f) return
         canvas.save()
         // Appena nato il vetro è basso e i suoi angoli sono più stretti di quelli dell'immagine: non deve sporgere
@@ -428,10 +435,10 @@ class SettingsSheet @JvmOverloads constructor(context: Context, attrs: Attribute
             MotionEvent.ACTION_MOVE -> {
                 if (pull == null && drags(event)) take(event)
                 val p = pull ?: return true
-                pullTo(p.from - (event.y - p.y) / density / max(1f, rise()), event.eventTime)
+                pullTo(p.from - (event.y - p.y) / density / way(), event.eventTime)
             }
             // Basta tirarla giù di un dito, che sia corta o allungata
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (pull != null) letGo(1f - 84f / max(168f, rise()))
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (pull != null) letGo(1f - 84f / max(168f, way()))
         }
         return true
     }
@@ -442,6 +449,9 @@ class SettingsSheet @JvmOverloads constructor(context: Context, attrs: Attribute
         if (abs(dy) < 7f * density || abs(dy) <= abs(ev.x - downX)) return false
         return if (isFar) dy > 0f && page.atTop(downY - box.top - under * density) else true
     }
+
+    /** Quanta strada fa il dito, in dp, da aperta a chiusa. */
+    private fun way(): Float = max(110f, shape.travel(rise(), frame, bar))
 
     private fun take(ev: MotionEvent) {
         pull = Pull(open.value, ev.y)
@@ -472,6 +482,11 @@ class SettingsSheet @JvmOverloads constructor(context: Context, attrs: Attribute
             run(Motion.wanted)
         } else onLeave?.invoke()
         return stays
+    }
+
+    private companion object {
+        /** Da qui in su il vetro è quello delle impostazioni, sotto sta ancora diventando la barra dello zoom. */
+        const val BORN = 0.09f
     }
 }
 

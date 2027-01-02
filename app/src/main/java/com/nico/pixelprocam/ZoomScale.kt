@@ -118,3 +118,85 @@ class BarShape(wide: Float, stops: Int, length: Float, hand: Boolean) {
         const val CATCH = 3f
     }
 }
+
+/**
+ * La barra mentre ne diventa un'altra. Cambiando modalità o fotocamera non si cancella e non si rifà: il vetro, la pillola e i numeri in
+ * comune scivolano dal posto in cui si vedono a quello nuovo, e gli altri compaiono o svaniscono insieme al bordo del vetro. Qui c'è solo
+ * quanto manca al posto giusto, che cala fino a zero: se si cambia ancora a metà si riparte da lì, con la velocità che si ha. Misure in dp.
+ */
+class BarMorph {
+    /** Come sta la barra: dove cade il numero 1, quanto sono distanti i numeri, i bordi del vetro, il centro della pillola e lo zoom (in logaritmo). */
+    class Look {
+        var one = 0f
+        var step = 0f
+        var left = 0f
+        var right = 0f
+        var pill = 0f
+        var zoom = 0f
+    }
+
+    /** Un numero che si vede, o che sta svanendo: [slot] = a quanti passi dall'1, [half] = metà della sua larghezza. */
+    class Name(val word: String, val slot: Int, val half: Float, shown: Float) {
+        val here = Spring(shown, Spring.PASS_K, Spring.PASS_C, 0.004f)
+    }
+
+    private val lacks = Array(6) { Spring(0f, Spring.PASS_K, Spring.PASS_C, if (it == 5) 0.002f else 0.05f) }
+    private val kept = ArrayList<Name>()
+    val names: List<Name> get() = kept
+
+    val still: Boolean get() = lacks.all { it.still } && kept.all { it.here.still }
+
+    /** Ciò che si vede adesso, se il posto giusto è [goal]. */
+    fun seen(goal: Look, out: Look) {
+        out.one = goal.one + lacks[0].value
+        out.step = goal.step + lacks[1].value
+        out.left = goal.left + lacks[2].value
+        out.right = goal.right + lacks[3].value
+        out.pill = goal.pill + lacks[4].value
+        out.zoom = goal.zoom + lacks[5].value
+    }
+
+    /** Il posto giusto passa da [was] a [now]: ciò che si vede non si sposta, e da lì comincia ad andarci. */
+    fun turn(was: Look, now: Look) {
+        lacks[0].value += was.one - now.one
+        lacks[1].value += was.step - now.step
+        lacks[2].value += was.left - now.left
+        lacks[3].value += was.right - now.right
+        lacks[4].value += was.pill - now.pill
+        lacks[5].value += was.zoom - now.zoom
+    }
+
+    /** I numeri della barra nuova. [at] = la posizione dell'1 nell'elenco. */
+    fun rename(words: List<String>, halves: FloatArray, at: Int, slowly: Boolean) {
+        for (n in kept) n.here.target = 0f
+        words.forEachIndexed { i, word ->
+            val known = kept.firstOrNull { it.word == word && it.slot == i - at }
+            val name = known ?: Name(word, i - at, halves[i], if (slowly) 0f else 1f).also { kept.add(it) }
+            name.here.target = 1f
+        }
+        if (!slowly) settle()
+    }
+
+    /** Un passo di [dt] secondi. Vero se qualcosa si muove ancora. */
+    fun step(dt: Float): Boolean {
+        var moving = false
+        for (l in lacks) moving = l.step(dt) or moving
+        for (n in kept) moving = n.here.step(dt) or moving
+        kept.removeAll { it.here.target == 0f && it.here.still }
+        return moving
+    }
+
+    /** Tutto al suo posto, subito. */
+    fun settle() {
+        for (l in lacks) l.jump(0f)
+        kept.removeAll { it.here.target == 0f }
+        for (n in kept) n.here.jump(1f)
+    }
+
+    /** Quanto si legge [name] con la barra che si vede come in [look]: svanisce sotto la pillola e prima dei bordi del vetro. */
+    fun seenOf(name: Name, look: Look): Float {
+        val x = look.one + name.slot * look.step
+        val inside = ((min(x - look.left, look.right - x) - name.half - 4f) / 10f).coerceIn(0f, 1f)
+        return name.here.value.coerceIn(0f, 1f) * inside * ZoomScale.numberSeen(x, look.pill, name.half)
+    }
+}
