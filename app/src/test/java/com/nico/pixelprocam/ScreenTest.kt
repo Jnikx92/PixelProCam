@@ -21,6 +21,28 @@ class ScreenTest {
     private fun stage(s: FloatArray) = StageGeometry(s[0], s[1], s[2], s[3], s[4])
 
     @Test
+    fun `anche in una finestra minuscola l'immagine ha una larghezza e un'altezza`() {
+        val rnd = java.util.Random(7)
+        val now = FloatArray(4)
+        val sheet = SheetShape()
+        repeat(60_000) {
+            val w = 180f + rnd.nextFloat() * 1300f
+            val h = 180f + rnd.nextFloat() * 1300f
+            val g = StageGeometry(w, h, rnd.nextFloat() * 60f, rnd.nextFloat() * 48f, rnd.nextFloat() * 48f)
+            val name = "finestra $w x $h"
+            for (box in listOf(g.photo, g.wide)) {
+                assertTrue("$name: larghezza ${box[2] - box[0]}", box[2] - box[0] > 20f)
+                assertTrue("$name: altezza ${box[3] - box[1]}", box[3] - box[1] > 20f)
+            }
+            // Anche a metà di un cambio di formato, rimbalzo compreso
+            g.viewfinder(-0.06f + rnd.nextFloat() * 1.12f, -0.06f + rnd.nextFloat() * 1.12f, now)
+            assertTrue("$name: ${now.joinToString()}", now.all { it.isFinite() } && now[2] - now[0] > 10f && now[3] - now[1] > 10f)
+            sheet.at(rnd.nextFloat() * 1.1f, 60f + rnd.nextFloat() * 700f, now)
+            assertTrue("$name: vetro", sheet.right > sheet.left && sheet.bottom > sheet.top && sheet.corner >= 0f)
+        }
+    }
+
+    @Test
     fun `su ogni schermo l'immagine sta sopra i tasti e i tasti non si toccano`() {
         for (s in screens) {
             val g = stage(s)

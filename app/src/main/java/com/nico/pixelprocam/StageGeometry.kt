@@ -67,17 +67,18 @@ class StageGeometry(
         val roof = max(topInset, margin)
         var w = full
         var h = w * 4f / 3f
-        val room = bottom43 - roof
+        // In una finestra bassissima (schermo diviso 30 e 70) sopra i tasti non resta niente: l'immagine va sotto l'ora, ma c'è sempre
+        val room = max(LEAST, bottom43 - roof)
         if (h > room) { h = room; w = h * 3f / 4f }
         photo = floatArrayOf(middle - w / 2f, bottom43 - h, middle + w / 2f, bottom43)
 
-        val space = bottom169 - margin
+        val space = max(LEAST, bottom169 - margin)
         h = full * 16f / 9f
         wide = when {
             // Fino a un filo di differenza si riempie tutto: meglio due righe di pixel in meno che una striscia nera
             h in space * 0.94f..space * 1.04f -> floatArrayOf(margin, margin, margin + full, bottom169)
             h < space -> floatArrayOf(margin, bottom169 - h, margin + full, bottom169)
-            else -> { val s = space * 9f / 16f; floatArrayOf(middle - s / 2f, margin, middle + s / 2f, bottom169) }
+            else -> { val s = space * 9f / 16f; floatArrayOf(middle - s / 2f, bottom169 - space, middle + s / 2f, bottom169) }
         }
     }
 
@@ -107,7 +108,7 @@ class StageGeometry(
     fun viewfinder(tall: Float, low: Float, out: FloatArray) {
         for (i in 0..3) out[i] = photo[i] + (wide[i] - photo[i]) * (if (i == 3) low else tall)
         out[1] = max(0f, out[1])
-        out[3] = min(max(out[3], out[1] + 120f), shutterY - shutter / 2f)
+        out[3] = max(out[1] + LEAST / 2f, min(max(out[3], out[1] + 120f), shutterY - shutter / 2f))
     }
 
     /** Altezza a cui stanno le targhette: sotto l'ora e il foro della fotocamera in 16:9, appena sopra l'immagine in 4:3. */
@@ -126,6 +127,8 @@ class StageGeometry(
         /** Con gli stili aperti: quanto si alza la barra dello zoom, e quanto il vetro sta dentro l'immagine. */
         const val LIFT = 10f
         const val INSET = 12f
+        /** L'immagine non è mai più bassa di così, nemmeno in una finestra minuscola. */
+        const val LEAST = 48f
     }
 }
 

@@ -2691,6 +2691,15 @@ def t_split(p):
             before = p.media()
             p.tap_xy(shutter.cx, shutter.cy)
             note += ", foto " + ("salvata" if p.wait_new(before, sec=30) else "NON salvata")
+        # Il divisorio trascinato giù: all'app resta un terzo scarso dello schermo
+        full = n.b + (whole - n.b if whole > n.b else 0)
+        p.swipe(n.cx, n.t - 8, n.cx, n.t + full * 0.24, 700)
+        time.sleep(5)
+        p.snap("schermo_diviso_stretto")
+        small = p.find("rootLayout")
+        if p.crashes():
+            raise Fail("stringendo la finestra l'app si è chiusa o bloccata")
+        note += f"; stretta a {small.h if small else '?'}"
     p.sh(f"{shell} removeFromSideStage {m.group(1)}")
     time.sleep(3)
     p.sh("input keyevent HOME")
