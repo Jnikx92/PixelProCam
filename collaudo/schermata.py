@@ -1387,8 +1387,11 @@ def t_lock(p):
 
 @test("Dal blocco alla galleria e poi a casa: la volta dopo si riapre la fotocamera, e dall'icona una schermata sola", "blocco")
 def t_lock_twice(p):
-    p.sh("input keyevent WAKEUP; wm dismiss-keyguard")
-    time.sleep(2)
+    for _ in range(6):
+        p.sh("input keyevent WAKEUP; wm dismiss-keyguard; input keyevent HOME")
+        time.sleep(3)
+        if "NotificationShade" not in p.sh("dumpsys window | grep mCurrentFocus"):
+            break
     fresh(p)
     p.shoot()
     p.stop()
@@ -1444,7 +1447,7 @@ def t_lock_twice(p):
         while c.copies(p) != 1 and time.time() < end:
             time.sleep(1)
         if p.pkg not in front() or "LockedActivity" in front() or c.copies(p) != 1:
-            raise Fail(f"dall'icona: {c.copies(p)} schermate, davanti {front()[-90:]}")
+            raise Fail(f"dall'icona: {c.records(p)}, davanti {front()[-90:]}")
         p.vf = None
         p.check_live("aperta dall'icona", 20)
         return f"uscendo ne restano {left}; dall'icona una sola"

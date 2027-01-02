@@ -968,8 +968,14 @@ def t_filmed(p):
 
 def copies(p):
     """Quante schermate dell'app ci sono, una sopra l'altra."""
+    return len(records(p))
+
+
+def records(p):
+    """Le schermate vive dell'app. Quelle già chiuse (t-1, oppure f) Android le nomina ancora per un po' tra "l'ultima messa in pausa"."""
     out = p.sh("dumpsys activity activities")
-    return len(set(re.findall(r"ActivityRecord\{(\w+) u\d+ " + re.escape(p.pkg) + r"/", out)))
+    found = re.findall(r"ActivityRecord\{(\w+) u\d+ " + re.escape(p.pkg) + r"/(\S+) t(-?\d+)( f)?\}", out)
+    return sorted({(r, name.split(".")[-1]) for r, name, task, gone in found if task != "-1" and not gone})
 
 
 @test("Una sola schermata, da qualunque parte la si riapra", "ciclo")
