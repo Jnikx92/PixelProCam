@@ -794,7 +794,6 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
     private val smoothZoomFrameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
             if (!isSmoothZoomLoopRunning) return
-            binding.pace.beat()
             stepSmoothZoomFrame(frameTimeNanos)
             if (isSmoothZoomLoopRunning) {
                 Choreographer.getInstance().postFrameCallback(this)
@@ -1254,14 +1253,11 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
 
-    private fun getCurrentDisplayRotation(): Int {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            display?.rotation ?: Surface.ROTATION_0
-        } else {
-            @Suppress("DEPRECATION")
-            windowManager.defaultDisplay.rotation
-        }
-    }
+    @Suppress("DEPRECATION")
+    private fun currentDisplay(): android.view.Display? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display else windowManager.defaultDisplay
+
+    private fun getCurrentDisplayRotation(): Int = currentDisplay()?.rotation ?: Surface.ROTATION_0
 
     private fun isSystemAutoRotateEnabled(): Boolean {
         return try {
@@ -1338,9 +1334,10 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        // La schermata resta sempre verticale: qui cambiano solo misura della finestra e colori del telefono
+        // La schermata resta sempre verticale: qui cambiano solo misura della finestra, schermo (i pieghevoli) e colori del telefono
         dressScreen()
         refreshScreen()
+        FullPace.ask(window, currentDisplay())
         ViewCompat.requestApplyInsets(binding.rootLayout)
     }
 
@@ -1409,7 +1406,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         }
         orientationListener?.enable()
         dressScreen()
-        Motion.beat = onBeat
+        FullPace.ask(window, currentDisplay())
         screenPace?.start()
         if (cameraProvider != null && (needsRebindOnResume || viewfinderWasTaken())) {
             bindCameraUseCases(animateTransition = false)
@@ -1486,11 +1483,8 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
             isCapturing = false
             needsRebindOnResume = true
         }
-        mainHandler.removeCallbacks(normalScreenRunnable)
+        mainHandler.removeCallbacks(zoomMeasured)
         numberMotion.stop()
-        setPreviewRate(fast = false)
-        // Un'altra schermata di GcamPro può essersi già presa il suo metronomo
-        if (Motion.beat === onBeat) Motion.beat = null
         screenPace?.stop()
         mainHandler.removeCallbacks(quickVideoLongPressRunnable)
         mainHandler.removeCallbacks(hideQuickLockAfterLockRunnable)
@@ -4339,39 +4333,22 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         Choreographer.getInstance().removeFrameCallback(smoothZoomFrameCallback)
     }
 
-    private val normalScreenRunnable = object : Runnable {
+    /** Quante immagini al secondo si vedono durante gli zoom, e quanto costano: solo nella versione di prova. */
+    private val screenPace: ScreenPace? by lazy { if (isTrial) ScreenPace(window) else null }
+
+    private val zoomMeasured = object : Runnable {
         override fun run() {
             binding.previewView.display?.let { zoomFollower?.diary?.screen(it.refreshRate) }
-            if (zoomAnimator?.isRunning == true || isSmoothZoomLoopRunning) { mainHandler.postDelayed(this, 500L); return }
-            setPreviewRate(fast = false)
-            screenPace?.zoomRests()
+            if (zoomAnimator?.isRunning == true || isSmoothZoomLoopRunning) mainHandler.postDelayed(this, 500L) else screenPace?.zoomRests()
         }
     }
 
-    /** Durante uno zoom lo schermo lavora alla frequenza massima (120 Hz sui Pixel Pro); da fermo torna a risparmiare. */
-    private fun useFastScreenForZoom(zooming: Boolean = true) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) return
-        if (zooming) screenPace?.let { it.zoomStarts(); zoomFollower?.diary?.pace = it.now }
-        binding.pace.beat()
-        mainHandler.removeCallbacks(normalScreenRunnable)
-        mainHandler.postDelayed(normalScreenRunnable, 900L)
-        setPreviewRate(fast = true)
+    private fun measureZoom() {
+        val pace = screenPace ?: return
+        pace.zoomStarts()
+        mainHandler.removeCallbacks(zoomMeasured)
+        mainHandler.postDelayed(zoomMeasured, 900L)
     }
-
-    private fun setPreviewRate(fast: Boolean) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) return
-        findPreviewTextureView(binding.previewView)?.setRequestedFrameRate(
-            // Nessuna richiesta quando la fa qualcun altro: due diverse insieme si darebbero fastidio
-            if (fast && binding.pace.way == ScreenPace.Way.RATE && binding.pace.top > 0f) binding.pace.top
-            else View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT
-        )
-    }
-
-    /** Chiede allo schermo la velocità piena a ogni passo di un'animazione: vedi [PaceView]. */
-    private val onBeat: () -> Unit = { binding.pace.beat() }
-
-    /** Quante immagini al secondo si vedono durante gli zoom, e quanto costano: solo nella versione di prova. */
-    private val screenPace: ScreenPace? by lazy { if (isTrial) ScreenPace(window, binding.pace) else null }
 
     private fun setSmoothZoomTarget(targetZoom: Float, isScrubbing: Boolean, isPresetTap: Boolean = false) {
         val minAllowed = getEffectiveMinDisplayZoom()
@@ -4393,7 +4370,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
             smoothZoomCurrent = desiredZoomRatio.coerceIn(minAllowed, maxAllowed)
             lastSmoothZoomFrameNs = 0L
             isSmoothZoomLoopRunning = true
-            useFastScreenForZoom()
+            measureZoom()
             Choreographer.getInstance().postFrameCallback(smoothZoomFrameCallback)
         }
     }
@@ -4707,7 +4684,6 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         follower.zoomUnit = if (isBoundDirectlyToPhysicalSensor) directSensorOpticalFactor.coerceAtLeast(0.1f) else 1f
         follower.mayGlance = photo && follower.keepsWide && !isBoundDirectlyToPhysicalSensor
         follower.onGlance = { wide -> mainHandler.post { glanceWide(follower, wide) } }
-        follower.onPan = { mainHandler.post { useFastScreenForZoom(zooming = false) } }
         tuneMotionTrack(follower)
         val stored = if (photo) lensMemory.ifEmpty { LensMemory.measuredOn(Build.MODEL) } else lensMemoryVideo
         if (stored.isNotEmpty() && follower.lensMemory.save().isEmpty()) {
@@ -4952,7 +4928,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
             .toFloat()
             .coerceIn(minAllowed, maxAllowed)
         if (zoomSync != null) lastRearZoomDispatchMs = 0L
-        useFastScreenForZoom()
+        measureZoom()
         if (ramp != null) rampSync?.startRamp(exp(ramp.to).toFloat(), ramp.seconds, System.nanoTime())
         applyHybridZoom(
             targetZoom = kickZoom,
@@ -4968,7 +4944,6 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
             duration = durationMs
             interpolator = if (ramp != null) LinearInterpolator() else fallbackZoomInterpolator
             addUpdateListener { va ->
-                binding.pace.beat()
                 val frac = va.animatedValue as Float
                 var curZoom = if (ramp != null) {
                     displayZoomFor(exp(ramp.at(frac * ramp.seconds)).toFloat()).coerceIn(minAllowed, maxAllowed)
@@ -5905,7 +5880,19 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         val physical = result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)
         if (!complete && (focal == null || physical == null)) return
         lastConfirmedHwZoom = zoom
-        zoomFollower?.onFrameResult(ts, zoom, "${physical.orEmpty()}/${focal ?: 0f}")
+        zoomFollower?.onFrameResult(ts, zoom, "${physical.orEmpty()}/${focal ?: 0f}", whiteRecipe(result))
+    }
+
+    private val whiteTurn = FloatArray(9)
+
+    /** Con quali guadagni e con quale matrice il telefono ha ricavato i colori di questo fotogramma: vedi [SteadyWhite]. */
+    private fun whiteRecipe(result: CaptureResult): DoubleArray? {
+        val gains = result.get(CaptureResult.COLOR_CORRECTION_GAINS) ?: return null
+        // Scelto a mano: si deve vedere subito
+        if (wbModeIndex != 0) return null
+        val turn = result.get(CaptureResult.COLOR_CORRECTION_TRANSFORM)
+        if (turn != null) for (r in 0..2) for (c in 0..2) whiteTurn[r * 3 + c] = turn.getElement(c, r).toFloat()
+        return SteadyWhite.recipe(gains.red, (gains.greenEven + gains.greenOdd) / 2f, gains.blue, if (turn != null) whiteTurn else null)
     }
 
     /**

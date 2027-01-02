@@ -1,95 +1,53 @@
 package com.nico.pixelprocam
 
-import android.content.Context
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
-import android.util.AttributeSet
+import android.view.Display
 import android.view.FrameMetrics
-import android.view.View
 import android.view.Window
 import androidx.annotation.RequiresApi
 import java.util.Locale
 
 /**
- * Il metronomo delle animazioni. Da Android 15 lo schermo decide da sé quante immagini mostrare: corre a 120 solo per ciò che si
- * sposta, e tiene a 60 ciò che si ridisegna al suo posto, come lo zoom e i vetri degli stili (nel video del 1/1/2027 la schermata
- * Home andava a 120 e il nostro zoom a 60). Questo punto invisibile si ridisegna a ogni passo di un'animazione e chiede lui la
- * velocità piena; finita l'animazione non si ridisegna più, e lo schermo torna a risparmiare.
+ * Lo schermo alla sua velocità piena finché l'app è davanti. Da Android 15 decide da sé quante immagini mostrare: corre a 120 solo per
+ * ciò che si sposta, e tiene a 60 ciò che si ridisegna al suo posto, come lo zoom e i vetri degli stili. Sul Pixel 11 Pro XL si sono
+ * provati tre modi di chiedere di più (diagnostica del 2/1/2027): dire che il contenuto corre, o chiedere 120 per nome, non basta, e
+ * lo zoom resta a 60; quando è la finestra intera a rinunciare al risparmio va a 120, e nessuna immagine arriva in ritardo.
  */
-class PaceView @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null) : View(context, attrs) {
-
-    /** La velocità massima dello schermo, in immagini al secondo. Zero: ancora da chiedere. */
-    var top = 0f
-        private set
-
-    /** Il modo di chiederla: vedi [ScreenPace.Way]. */
-    var way = ScreenPace.Way.SCROLL
-        set(value) {
-            field = value
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM && value != ScreenPace.Way.RATE) requestedFrameRate = REQUESTED_FRAME_RATE_CATEGORY_DEFAULT
-        }
-
-    init {
-        setWillNotDraw(false)
-        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-    }
-
-    /** Un passo di un'animazione. */
-    fun beat() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM || !isAttachedToWindow) return
-        if (top == 0f) learn()
-        // Uno alla volta: due richieste diverse insieme Android le considera in conflitto
-        when (way) {
-            ScreenPace.Way.SCROLL -> setFrameContentVelocity(FAST)
-            ScreenPace.Way.RATE -> requestedFrameRate = top
-            ScreenPace.Way.WINDOW -> return
-        }
-        invalidate()
-    }
-
-    private fun learn() {
-        val now = display ?: return
-        val mode = now.mode
-        top = now.supportedModes.filter { it.physicalWidth == mode.physicalWidth && it.physicalHeight == mode.physicalHeight }
+object FullPace {
+    /** La velocità massima di questo schermo, alla misura che sta usando. Zero: non si sa. */
+    fun top(display: Display?): Float {
+        val now = display?.mode ?: return 0f
+        return display.supportedModes.filter { it.physicalWidth == now.physicalWidth && it.physicalHeight == now.physicalHeight }
             .maxOfOrNull { it.refreshRate } ?: now.refreshRate
     }
 
-    private companion object {
-        const val FAST = 24_000f
+    /** Si chiede una volta, a schermata aperta: cambiarlo a ogni zoom costerebbe un'impaginazione proprio quando parte. */
+    fun ask(window: Window, display: Display?) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) window.isFrameRatePowerSavingsBalanced = false
+            val top = top(display)
+            if (top > 0f && window.attributes.preferredRefreshRate != top) {
+                window.attributes = window.attributes.apply { preferredRefreshRate = top }
+            }
+        } catch (_: Exception) {
+        }
     }
 }
 
-/**
- * Misura com'è andato ogni zoom: quante immagini al secondo ha mostrato lo schermo e quanto è costato prepararle. I tre modi di
- * chiedere la velocità piena si alternano da soli ogni qualche zoom, a mirino fermo: la diagnostica dice quale di loro il
- * telefono ascolta, e resterà quello. Solo nella versione di prova.
- */
-class ScreenPace(private val window: Window, private val beat: PaceView) {
+/** Misura com'è andato ogni zoom: quante immagini al secondo ha mostrato lo schermo e quanto è costato prepararle. Solo nella versione di prova. */
+class ScreenPace(private val window: Window) {
 
-    enum class Way(val label: String) {
-        /** Come Android quando si scorre una pagina: "qui dentro il contenuto corre". */
-        SCROLL("come scorrendo"),
-        /** La velocità chiesta per nome, 120. */
-        RATE("velocità chiesta"),
-        /** La finestra intera rinuncia al risparmio. */
-        WINDOW("tutta la finestra")
-    }
-
-    private class Log {
-        var trips = 0
-        /** Tempo tra un'immagine e la successiva: finito lo zoom se ne vedono meno, quindi conta il valore di mezzo. */
-        val gap = FloatArray(KEEP)
-        var gaps = 0
-        val total = FloatArray(KEEP)
-        val card = FloatArray(KEEP)
-        var count = 0
-        var late = 0
-    }
-
-    private val logs = Array(Way.entries.size) { Log() }
-    private var way = Way.SCROLL
-    private var tripsInRow = 0
+    private var trips = 0
+    /** Tempo tra un'immagine e la successiva: finito lo zoom se ne vedono meno, quindi conta il valore di mezzo. */
+    private val gap = FloatArray(KEEP)
+    private var gaps = 0
+    private val total = FloatArray(KEEP)
+    private val card = FloatArray(KEEP)
+    private var count = 0
+    private var late = 0
+    private val lock = Any()
     @Volatile private var zooming = false
     private var lastVsync = 0L
     private var thread: HandlerThread? = null
@@ -114,72 +72,51 @@ class ScreenPace(private val window: Window, private val beat: PaceView) {
         t.quitSafely()
     }
 
-    /** Ritorna il modo in uso, da scrivere accanto allo zoom negli appunti. */
-    val now: String get() = way.label
-
     fun zoomStarts() {
         if (zooming) return
         zooming = true
-        synchronized(logs) { lastVsync = 0L; logs[way.ordinal].trips++ }
+        synchronized(lock) { lastVsync = 0L; trips++ }
     }
 
-    /** Lo zoom è finito da un po': è il momento di provare l'altro modo, se tocca a lui. */
     fun zoomRests() {
-        if (!zooming) return
         zooming = false
-        if (++tripsInRow < IN_A_ROW || Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) return
-        tripsInRow = 0
-        try { change() } catch (_: Exception) { }
-    }
-
-    @RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
-    private fun change() {
-        val next = Way.entries[(way.ordinal + 1) % Way.entries.size]
-        beat.way = next
-        if (next == Way.WINDOW || way == Way.WINDOW) {
-            window.isFrameRatePowerSavingsBalanced = next != Way.WINDOW
-            window.attributes = window.attributes.apply { preferredRefreshRate = if (next == Way.WINDOW) beat.top else 0f }
-        }
-        synchronized(logs) { way = next }
     }
 
     @RequiresApi(Build.VERSION_CODES.S)
     private fun note(m: FrameMetrics) {
         if (!zooming || m.getMetric(FrameMetrics.FIRST_DRAW_FRAME) == 1L) return
         val at = m.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP)
-        val total = m.getMetric(FrameMetrics.TOTAL_DURATION)
-        val card = m.getMetric(FrameMetrics.GPU_DURATION)
+        val whole = m.getMetric(FrameMetrics.TOTAL_DURATION)
+        val drawn = m.getMetric(FrameMetrics.GPU_DURATION)
         val limit = m.getMetric(FrameMetrics.DEADLINE)
-        synchronized(logs) {
-            val l = logs[way.ordinal]
-            val gap = (at - lastVsync) / 1e6
-            if (lastVsync != 0L && gap in 2.0..60.0) l.gap[l.gaps++ % KEEP] = gap.toFloat()
+        synchronized(lock) {
+            val step = (at - lastVsync) / 1e6
+            if (lastVsync != 0L && step in 2.0..60.0) gap[gaps++ % KEEP] = step.toFloat()
             lastVsync = at
-            val i = l.count % KEEP
-            l.total[i] = total / 1e6f
-            l.card[i] = card / 1e6f
-            l.count++
-            if (limit > 0 && total > limit) l.late++
+            val i = count % KEEP
+            total[i] = whole / 1e6f
+            card[i] = drawn / 1e6f
+            count++
+            if (limit > 0 && whole > limit) late++
         }
     }
 
-    fun lines(): List<String> = synchronized(logs) {
-        Way.entries.mapNotNull { w ->
-            val l = logs[w.ordinal]
-            if (l.gaps < 20) return@mapNotNull null
-            val n = minOf(l.count, KEEP)
-            val total = l.total.copyOf(n).apply { sort() }
-            val card = l.card.copyOf(n).apply { sort() }
-            val gap = l.gap.copyOf(minOf(l.gaps, KEEP)).apply { sort() }
+    /** Il riassunto per la diagnostica; niente se non si è ancora zoomato abbastanza. */
+    fun lines(): List<String> = synchronized(lock) {
+        if (gaps < 20) return emptyList()
+        val n = minOf(count, KEEP)
+        val whole = total.copyOf(n).apply { sort() }
+        val drawn = card.copyOf(n).apply { sort() }
+        val steps = gap.copyOf(minOf(gaps, KEEP)).apply { sort() }
+        listOf(
             String.format(
-                Locale.US, "%s: %.0f immagini al secondo in %d zoom; prepararne una %.1f ms di solito, %.1f nel peggior 5%%; scheda grafica %.1f e %.1f; in ritardo %.0f%%",
-                w.label, 1000.0 / gap[gap.size / 2], l.trips, total[n / 2], total[(n * 95) / 100], card[n / 2], card[(n * 95) / 100], 100.0 * l.late / l.count
+                Locale.US, "%.0f immagini al secondo in %d zoom; prepararne una %.1f ms di solito, %.1f nel peggior 5%%; scheda grafica %.1f e %.1f; in ritardo %.0f%%",
+                1000.0 / steps[steps.size / 2], trips, whole[n / 2], whole[(n * 95) / 100], drawn[n / 2], drawn[(n * 95) / 100], 100.0 * late / count
             )
-        }
+        )
     }
 
     private companion object {
         const val KEEP = 2400
-        const val IN_A_ROW = 3
     }
 }

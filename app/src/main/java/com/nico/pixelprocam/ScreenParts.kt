@@ -210,8 +210,8 @@ class Spring(var value: Float, private var stiffness: Float, private var damping
     }
 }
 
-/** Chiama [step] a ogni fotogramma dello schermo finché risponde vero. [quick]: falso per ciò che sta quasi sempre fermo, e non merita lo schermo a 120. */
-class Motion(private val quick: Boolean = true, private val step: (Float) -> Boolean) : Choreographer.FrameCallback {
+/** Chiama [step] a ogni fotogramma dello schermo finché risponde vero. */
+class Motion(private val step: (Float) -> Boolean) : Choreographer.FrameCallback {
     private var last = 0L
     var running = false
         private set
@@ -220,7 +220,6 @@ class Motion(private val quick: Boolean = true, private val step: (Float) -> Boo
         if (running) return
         running = true
         last = 0L
-        if (quick) beat?.invoke()
         Choreographer.getInstance().postFrameCallback(this)
     }
 
@@ -233,15 +232,11 @@ class Motion(private val quick: Boolean = true, private val step: (Float) -> Boo
         if (!running) return
         val dt = if (last == 0L) 0.008f else ((frameTimeNanos - last) / 1e9f).coerceIn(0.001f, 0.034f)
         last = frameTimeNanos
-        if (quick) beat?.invoke()
         // Un passo può anche fermare tutto: senza guardarlo, ripartendo i passi per fotogramma diventerebbero due
         if (step(dt) && running) Choreographer.getInstance().postFrameCallback(this) else running = false
     }
 
     companion object {
-        /** Avvisato a ogni passo di ogni animazione: vedi [PaceView]. */
-        var beat: (() -> Unit)? = null
-
         /** Chi ha spento le animazioni del telefono non le vuole nemmeno qui. */
         val wanted: Boolean get() = ValueAnimator.areAnimatorsEnabled()
     }

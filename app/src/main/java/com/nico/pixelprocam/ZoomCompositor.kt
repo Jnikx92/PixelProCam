@@ -209,6 +209,9 @@ class ZoomCompositor(
          * dove c'è, sopra lo sfondo; negativo = niente sfondo.
          */
         const val COMPOSITE_GLSL = LIT_GLSL + """
+            uniform mat3 uNowWhite;
+            uniform mat3 uBackWhite;
+            uniform vec2 uWhiteOn;
             uniform sampler2D uNow;
             uniform sampler2D uOld;
             uniform sampler2D uBack;
@@ -256,12 +259,22 @@ class ZoomCompositor(
                 return d.x * d.y;
             }
 
+            // Il bianco tenuto fermo, in luce lineare: vedi SteadyWhite. Ciò che è bruciato resta bianco
+            vec3 steady(vec3 c, mat3 turn) {
+                vec3 s = pow(clamp(turn * pow(c, vec3(2.2)), 0.0, 1.0), vec3(1.0 / 2.2));
+                return mix(s, c, smoothstep(0.82, 0.99, max(c.r, max(c.g, c.b))));
+            }
+
             vec3 composite(vec2 at) {
                 vec2 c = at - 0.5;
                 vec2 p = c * uNowMap.z + uNowMap.xy;
-                vec3 now = lit(uNowMap.z < 0.8 ? sharpNow(p) : texture2D(uNow, p).rgb, uNowGain);
+                vec3 now = uNowMap.z < 0.8 ? sharpNow(p) : texture2D(uNow, p).rgb;
+                if (uWhiteOn.x > 0.5) now = steady(now, uNowWhite);
+                now = lit(now, uNowGain);
                 if (uBackGain.a >= 0.0) {
-                    vec3 back = lit(texture2D(uBack, c * uBackMap.z + uBackMap.xy).rgb, uBackGain.rgb);
+                    vec3 back = texture2D(uBack, c * uBackMap.z + uBackMap.xy).rgb;
+                    if (uWhiteOn.y > 0.5) back = steady(back, uBackWhite);
+                    back = lit(back, uBackGain.rgb);
                     now = mix(back, now, soft(p, uBackMap.w) * uBackGain.a);
                 }
                 if (uBlend.x >= 0.0) {
@@ -363,6 +376,9 @@ class ZoomCompositor(
         val backGain = GLES20.glGetUniformLocation(program, "uBackGain")
         val blend = GLES20.glGetUniformLocation(program, "uBlend")
         val nowSize = GLES20.glGetUniformLocation(program, "uNowSize")
+        val nowWhite = GLES20.glGetUniformLocation(program, "uNowWhite")
+        val backWhite = GLES20.glGetUniformLocation(program, "uBackWhite")
+        val whiteOn = GLES20.glGetUniformLocation(program, "uWhiteOn")
     }
 
     private class Picture(val texture: Int, val fbo: Int)
@@ -377,6 +393,8 @@ class ZoomCompositor(
         var known = false
         var zoom = 0.0
         var lens: String? = null
+        /** La ricetta dei suoi colori, se il telefono la dice: può arrivare un attimo dopo il resto. */
+        var white: DoubleArray? = null
 
         /** True quando si sa dove va messo rispetto a quelli prima. */
         var placed = false
@@ -468,6 +486,10 @@ class ZoomCompositor(
         var back = 0
         val backMap = FloatArray(4)
         val backGain = floatArrayOf(1f, 1f, 1f, -1f)
+        /** Il bianco tenuto fermo, per l'immagine dal vivo e per lo sfondo, e se serve: vedi [SteadyWhite]. */
+        val white = FloatArray(9)
+        val backWhite = FloatArray(9)
+        val whiteOn = floatArrayOf(0f, 0f)
     }
 
     /** Una vista che va avanti per conto suo, con il suo passaggio tra lenti: lo schermo, o il filmato. */
@@ -517,6 +539,10 @@ class ZoomCompositor(
     private var sureTs = 0L
     private val look = screen.look
     private val around = ZoomMiniature.Back()
+    /** Il bianco del mirino. Nei video no: il filmato avrebbe altri colori. */
+    val white = SteadyWhite()
+    /** Con che colori cominciare la prossima sessione: quelli della modalità di prima. Vale solo se sono di un attimo fa. */
+    @Volatile var startsFrom: SteadyWhite.Memory? = null
     /** Da quando lo sfondo si vede; 0 = non si vede. */
     private var backedNs = 0L
     val memory = LensMemory()
@@ -661,8 +687,6 @@ class ZoomCompositor(
     @Volatile var holding = false
     private val hold = HoldStill()
     private val pan = SmoothPan()
-    /** Ci si sta spostando: il mirino si ridisegna a ogni aggiornamento dello schermo. */
-    val panning: Boolean get() = pan.active
     /** Con chi si confrontano i fotogrammi mentre si tiene fermo: sempre lo stesso, così gli errori non si sommano. */
     private var anchor: Slot? = null
     private var anchorTs = 0L
@@ -729,6 +753,7 @@ class ZoomCompositor(
         for (s in slots) s.filled = false
         look.slot = null
         mini.forget()
+        white.restart(startsFrom, System.nanoTime())
         nudgeX = 0.0
         nudgeY = 0.0
         declared.clear()
@@ -864,6 +889,7 @@ class ZoomCompositor(
         slot.known = false
         slot.placed = false
         slot.lens = null
+        slot.white = null
         matrix.copyInto(slot.matrix)
     }
 
@@ -961,6 +987,9 @@ class ZoomCompositor(
             nowNs, slot.ts, motion, exp(plan.shownLog), max(0.0, spare - abs(bridge.visibleX)), max(0.0, spare - abs(bridge.visibleY)),
             motionTrust, motionGain, allowed = !films && !holding && !guesses && plan.known && !glance.active
         )
+        val told = slot.lens?.takeIf { toldLens(it) }
+        if (films) white.watch(whiteOf(slot), told, nowNs)
+        else white.show(whiteOf(slot), told, nowNs, zooming = !model.isSteady(nowNs), pace = pace)
         compose(screen, slot, plan.shownLog, plan.frameLog, bridge.visibleX + hold.x - pan.x, bridge.visibleY + hold.y - pan.y)
         dressBack(slot, nowNs, backed)
         remember(slot.ts)
@@ -972,6 +1001,8 @@ class ZoomCompositor(
         for (v in look.nowGain) sum = sum * 31 + v.toRawBits()
         for (v in look.backMap) sum = sum * 31 + v.toRawBits()
         for (v in look.backGain) sum = sum * 31 + v.toRawBits()
+        for (v in look.whiteOn) sum = sum * 31 + v.toRawBits()
+        if (look.whiteOn[0] > 0f) for (v in look.white) sum = sum * 31 + v.toRawBits()
         signature = sum
         return signature != drawnSignature
     }
@@ -1003,6 +1034,7 @@ class ZoomCompositor(
         if (backedNs == 0L) backedNs = nowNs
         l.back = around.texture
         around.map.copyInto(l.backMap)
+        l.whiteOn[1] = if (!films && white.write(around.white, around.lens, l.backWhite)) 1f else 0f
         for (c in 0..2) toBack[c] = ln(around.gain[c].toDouble().coerceAtLeast(0.05)) + ln(l.ratio[c])
         balance(toBack)
         val around1 = (around.gain[0] + around.gain[1] + around.gain[2]) / 3.0
@@ -1552,7 +1584,7 @@ class ZoomCompositor(
         if (!keepsWide || !mini.wants(s.zoom)) return
         keptTs = s.ts
         finishNudge()
-        mini.offer(s.picture.texture, width, height, s.ts, s.zoom, s.zoom + s.shift, s.x, s.y, s.tone, moving) { w, h ->
+        mini.offer(s.picture.texture, width, height, s.ts, s.zoom, s.zoom + s.shift, s.x, s.y, s.tone, moving, s.lens?.takeIf { toldLens(it) }, whiteOf(s)) { w, h ->
             picture(w, h).let { intArrayOf(it.texture, it.fbo) }
         }
     }
@@ -1905,7 +1937,17 @@ class ZoomCompositor(
         // La luce si crede sempre; la tinta solo se la zona in comune è abbastanza chiara. Nel buio bastano due livelli di
         // grana per far sembrare rossa o azzurra una lente, e quella tinta finirebbe su tutta l'immagine
         val light = step.average()
-        val trust = (((from.sum() + to.sum()) / 6.0 - 14.0) / 46.0).coerceIn(0.0, 1.0)
+        var trust = (((from.sum() + to.sum()) / 6.0 - 14.0) / 46.0).coerceIn(0.0, 1.0)
+        val old = c.old
+        if (!films && old != null && old.lens == c.fresh.lens) {
+            val a = whiteOf(old)
+            val b = whiteOf(c.fresh)
+            if (a != null && b != null) {
+                // Stessa lente: se la tinta è cambiata è stato il bianco automatico, e a quello ci pensa già SteadyWhite
+                if (trust > 0.3) white.judge(a, b, from, step[0] - step[1], step[2] - step[1])
+                if (white.trusted) trust = 0.0
+            }
+        }
         return DoubleArray(3) { k -> light + ((step[k] - light) * trust).coerceIn(-0.10, 0.10) }
     }
 
@@ -2004,6 +2046,11 @@ class ZoomCompositor(
 
     /** Nome della lente: quello dichiarato, se il telefono ne dichiara più d'una, altrimenti la fascia di zoom. */
     private fun labelFor(s: Slot): String = s.lens?.takeIf { named } ?: "fascia${zoneOf(s.zoom)}"
+
+    private fun whiteOf(s: Slot): DoubleArray? = s.white ?: model.whiteOf(s.ts)?.also { s.white = it }
+
+    /** Di questa lente si sa che è sempre lei: il telefono la chiama per nome, o ce n'è una sola. */
+    private fun toldLens(lens: String): Boolean = tells(lens) || model.lensStarts.isEmpty()
 
     /** Il telefono dice quale lente riprende ogni fotogramma (numero della lente, barra, focale), non solo che la fotocamera è una. */
     private fun tells(lens: String): Boolean = !lens.startsWith("/") && !lens.startsWith("unica")
@@ -2317,6 +2364,9 @@ class ZoomCompositor(
         // La scala appena corretta ci arriva piano, ma senza uscire dal fotogramma
         val drawn = frameLog - scene.slackLog
         l.nowMap[2] = exp(if (drawn > frameLog) max(frameLog, min(drawn, shown)) - shown else drawn - shown).toFloat()
+        l.whiteOn[0] = if (!films && white.active) 1f else 0f
+        l.whiteOn[1] = 0f
+        if (l.whiteOn[0] > 0f) white.write(l.white)
         val even = lift(slot.label)
         for (c in 0..2) {
             val light = lightOf(scene, slot, even, c)
@@ -2375,6 +2425,9 @@ class ZoomCompositor(
         GLES20.glUniform1i(pass.back, 2)
         GLES20.glUniform4fv(pass.backMap, 1, l.backMap, 0)
         GLES20.glUniform4fv(pass.backGain, 1, l.backGain, 0)
+        GLES20.glUniform2fv(pass.whiteOn, 1, l.whiteOn, 0)
+        if (l.whiteOn[0] > 0f) GLES20.glUniformMatrix3fv(pass.nowWhite, 1, false, l.white, 0)
+        if (l.whiteOn[1] > 0f) GLES20.glUniformMatrix3fv(pass.backWhite, 1, false, l.backWhite, 0)
         if (camera > 0 || whole > 0) GLES20.glUniform2f(pass.nowSize, bufferW.toFloat(), bufferH.toFloat())
         else GLES20.glUniform2f(pass.nowSize, width.toFloat(), height.toFloat())
         quad(pass.position, pass.texCoord)

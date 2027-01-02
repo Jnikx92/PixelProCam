@@ -151,6 +151,9 @@ class ZoomMiniature {
         var x = 0.0
         var y = 0.0
         val tone = DoubleArray(3)
+        /** Da quale lente viene, e con che ricetta dei colori: vedi [SteadyWhite]. */
+        var lens: String? = null
+        var white: DoubleArray? = null
         val map = FloatArray(3)
         val gain = FloatArray(4)
     }
@@ -218,7 +221,7 @@ class ZoomMiniature {
      */
     fun offer(
         texture: Int, w: Int, h: Int, ts: Long, zoom: Double, log: Double, x: Double, y: Double, tone: DoubleArray, moving: Boolean,
-        picture: (Int, Int) -> IntArray
+        lens: String? = null, white: DoubleArray? = null, picture: (Int, Int) -> IntArray
     ) {
         val i = TOPS.indexOfFirst { zoom + unitLog <= it }
         if (i < 0) return
@@ -256,6 +259,8 @@ class ZoomMiniature {
         k.x = x
         k.y = y
         tone.copyInto(k.tone)
+        k.lens = lens
+        k.white = white
         for (n in 0 until i) kept[n]?.let { it.tied = ts - it.goodTs < BACK_FRESH_NS }
         // Le immagini più strette e più vecchie di questa sono superate
         for (n in i + 1 until kept.size) kept[n]?.filled = false
@@ -285,6 +290,8 @@ class ZoomMiniature {
         /** xy = centro, z = quanto se ne vede. */
         val map = FloatArray(3)
         val gain = floatArrayOf(1f, 1f, 1f)
+        var lens: String? = null
+        var white: DoubleArray? = null
     }
 
     private fun usable(k: Kept?, ts: Long, slackNs: Long): Boolean = k != null && k.filled && ts - k.goodTs < BACK_FRESH_NS + slackNs
@@ -341,6 +348,8 @@ class ZoomMiniature {
         out.map[0] = (0.5 + (centerX + k.x - x) * z).toFloat()
         out.map[1] = (0.5 + (centerY + k.y - y) * z).toFloat()
         out.map[2] = exp(k.log - shown).toFloat()
+        out.lens = k.lens
+        out.white = k.white
         gainsOf(k, tone, out.gain)
         return true
     }

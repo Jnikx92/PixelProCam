@@ -143,6 +143,7 @@ class ZoomSyncModel {
     private val frameTs = LongArray(FRAME_RING)
     private val frameLog = DoubleArray(FRAME_RING)
     private val frameLens = arrayOfNulls<String>(FRAME_RING)
+    private val frameWhite = arrayOfNulls<DoubleArray>(FRAME_RING)
     private var frameCount = 0
 
     private val wantTs = LongArray(WANT_RING)
@@ -458,10 +459,16 @@ class ZoomSyncModel {
         }
     }
 
-    /** Zoom reale e lente con cui è stato ripreso un fotogramma (thread Camera2). */
-    fun onFrameResult(sensorTimestampNs: Long, zoom: Float, lens: String? = null, nowNs: Long = 0L) {
+    /** Zoom reale e lente con cui è stato ripreso un fotogramma (thread Camera2). [white] = la ricetta dei suoi colori: vedi [SteadyWhite]. */
+    fun onFrameResult(sensorTimestampNs: Long, zoom: Float, lens: String? = null, nowNs: Long = 0L, white: DoubleArray? = null) {
         if (zoom <= 0f) return
         synchronized(lock) {
+            // Lo stesso fotogramma una seconda volta: la ricetta può arrivare dopo lo zoom
+            val same = if (white != null && frameCount > 0) exactIndex(sensorTimestampNs) else -1
+            if (same >= 0) {
+                if (frameWhite[same] == null) frameWhite[same] = white
+                return
+            }
             if (frameCount > 0) {
                 val prevTs = frameTs[(frameCount - 1) % FRAME_RING]
                 val dt = sensorTimestampNs - prevTs
@@ -472,6 +479,7 @@ class ZoomSyncModel {
             frameTs[i] = sensorTimestampNs
             frameLog[i] = ln(zoom.toDouble())
             frameLens[i] = lens
+            frameWhite[i] = white
             frameCount++
             // Su alcuni telefoni i dati arrivano dopo l'immagine
             if (latencyPending && abs(sensorTimestampNs - lastLatchedTs) <= MATCH_TOLERANCE_NS) {
@@ -489,6 +497,12 @@ class ZoomSyncModel {
     fun lensOf(ts: Long): String? = synchronized(lock) {
         val i = exactIndex(ts)
         if (i >= 0) frameLens[i] else null
+    }
+
+    /** Da quali guadagni vengono i suoi colori, o null se non si sa (ancora): vedi [SteadyWhite]. */
+    fun whiteOf(ts: Long): DoubleArray? = synchronized(lock) {
+        val i = exactIndex(ts)
+        if (i >= 0) frameWhite[i] else null
     }
 
     fun zoomLogOf(ts: Long): Double = synchronized(lock) {

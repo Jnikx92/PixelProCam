@@ -185,9 +185,6 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
     fun centreAt(ts: Long): FloatArray? = compositor.centreAt(ts)
     /** Chiamato dal thread di disegno: true = serve il campo largo, false = si torna allo zoom scelto. */
     @Volatile var onGlance: ((Boolean) -> Unit)? = null
-    /** Ci si sta spostando, e l'immagine scorre a ogni aggiornamento dello schermo: conviene che siano tanti. */
-    @Volatile var onPan: (() -> Unit)? = null
-    private var pannedNs = 0L
     val glances: Int get() = compositor.glances
     /** La miniatura è sullo schermo: vedi [openMiniature]. */
     var showsMiniature: Boolean
@@ -384,10 +381,21 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
         wake()
     }
 
-    /** Dati di un fotogramma (thread della fotocamera): se il mirino li stava aspettando, disegna subito. */
-    fun onFrameResult(sensorTs: Long, zoom: Float, lens: String?) {
+    /** I colori che si vedono adesso, da dare al mirino della prossima modalità: vedi [SteadyWhite]. */
+    val whiteMemory: SteadyWhite.Memory? get() = compositor.white.memory()
+
+    /** La prossima sessione comincia da questi colori. */
+    fun startFrom(white: SteadyWhite.Memory?) {
+        compositor.startsFrom = white
+    }
+
+    /** Come si è comportato il bianco automatico, e che cosa si è corretto: per la diagnostica. */
+    val whiteNote: String get() = compositor.white.describe()
+
+    /** Dati di un fotogramma (thread della fotocamera): se il mirino li stava aspettando, disegna subito. [white]: vedi [SteadyWhite]. */
+    fun onFrameResult(sensorTs: Long, zoom: Float, lens: String?, white: DoubleArray? = null) {
         if (guessesZoom) return
-        model.onFrameResult(sensorTs, zoom, lens, System.nanoTime())
+        model.onFrameResult(sensorTs, zoom, lens, System.nanoTime(), white)
         if (!isLoopRunning && awaitedTs != 0L && !isReleased) {
             glHandler.post { if (!isLoopRunning) tick(System.nanoTime(), force = false) }
         }
@@ -771,10 +779,6 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
         try {
             makeDummyCurrent()
             val changed = compositor.prepare(nowNs)
-            if (compositor.panning && nowNs - pannedNs !in 0L..400_000_000L) {
-                pannedNs = nowNs
-                onPan?.invoke()
-            }
             if (!changed && !force) return
             note(nowNs)
             val source = compositor.frameMatrix() ?: return

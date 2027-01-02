@@ -965,7 +965,7 @@ class StyleArrowsView @JvmOverloads constructor(context: Context, attrs: Attribu
     private var seen = 0f
     private var reach = 0f
     private var beat = 0f
-    private val motion = Motion(quick = false) { dt ->
+    private val motion = Motion { dt ->
         val moving = sides[0].step(dt) or sides[1].step(dt)
         beat = (beat + dt / BEAT) % 1f
         // Tra una spinta e l'altra non c'è niente da ridisegnare
