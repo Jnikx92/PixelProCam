@@ -1526,6 +1526,8 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         stopMinimapLiveFeed()
         exitDualStreamZoomImmediate(rebindCameraX = false)
         isTransientAwbLockActive = false
+        // Uscendo durante un filmato, o mentre si chiude, al rientro si riparte da un registratore nuovo: vedi [recordingWatch]
+        if (activeRecording != null || isClosingVideo) needsRebindOnResume = true
         stopRecording()
         orientationListener?.disable()
         sensorManager?.unregisterListener(this)
@@ -3616,7 +3618,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
                 val problem = cameraProblem(state)
                 val now = SystemClock.elapsedRealtime()
                 // Una registrazione o uno scatto in corso non si interrompono mai per riagganciare la fotocamera
-                val busy = activeRecording != null || openRecordings > 0 || isCapturing || activeCountdown != null
+                val busy = activeRecording != null || isClosingVideo || isCapturing || activeCountdown != null
                 // Se il sensore manda fotogrammi la sessione è viva: forse è solo lento il disegno, e si aspetta di più
                 val patience = if (now - lastTelemetryMs < 2_000L) 10_000L else 5_000L
                 when {
@@ -7048,7 +7050,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun switchCamera(view: View) {
         if (activeRecording != null) return
-        if (isCapturing || openRecordings > 0) {
+        if (isCapturing || activeRecording != null || isClosingVideo) {
             notice(if (isCapturing) "Un attimo, finisco lo scatto" else "Un attimo, salvo il video", 1200L)
             return
         }
@@ -7341,7 +7343,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
 
     /** Con l'HDR acceso, scegliere uno stile porta il video a quello normale; toglierlo lo riporta in HDR. */
     private fun matchVideoPath() {
-        if (!isVideoMode || !hevcVideoEnabled || !supportsHevc10Bit || activeRecording != null || openRecordings > 0) return
+        if (!isVideoMode || !hevcVideoEnabled || !supportsHevc10Bit || activeRecording != null || isClosingVideo) return
         if (paintsVideo() == activeVideoHdr.isEmpty() || (hdrRefused && !paintsVideo())) return
         if (paintsVideo()) notice("Con uno stile il video è senza HDR")
         startCameraTransition()
@@ -9726,6 +9728,27 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
 
     /** Registrazioni avviate e non ancora chiuse: CameraX ne accetta una alla volta e altrimenti genera un errore. */
     private var openRecordings = 0
+    private var stoppedAtMs = 0L
+    /** Un filmato si sta ancora chiudendo: di solito ci mette meno di un secondo. Se non dice più niente non lo si aspetta per sempre. */
+    private val isClosingVideo: Boolean get() = openRecordings > 0 && SystemClock.elapsedRealtime() - stoppedAtMs < 12_000L
+
+    /** La registrazione appena chiesta è partita davvero, e quella lasciata perdere perché non partiva. */
+    private var recordingBegan = false
+    private var dropped: Recording? = null
+    /**
+     * Uscendo a metà di un filmato il registratore di CameraX può restare appeso alla superficie di prima, e il prossimo filmato non
+     * partirebbe mai: schermo che "registra" e niente nel file (visto il 2/1/2027 su un telefono emulato). Se ne prende uno nuovo.
+     */
+    private val recordingWatch = Runnable {
+        val stuck = activeRecording ?: return@Runnable
+        if (recordingBegan || isDestroyed || !isVideoMode) return@Runnable
+        shotLog.event("registratore fermo, sessione rifatta")
+        dropped = stuck
+        activeRecording = null
+        stuck.stop()
+        bindCameraUseCases(animateTransition = false)
+        startVideoRecordingInternal(again = true)
+    }
     /** L'ultimo video l'ha fermato chi riprende: se si chiude un po' di traverso non c'è niente da segnalare. */
     private var stopAsked = false
 
@@ -9733,6 +9756,8 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun stopRecording() {
         val rec = activeRecording ?: return
         stopAsked = true
+        stoppedAtMs = SystemClock.elapsedRealtime()
+        mainHandler.removeCallbacks(recordingWatch)
         rec.stop()
         activeRecording = null
         filmLight?.stop()
@@ -9750,7 +9775,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
             return
         }
 
-        if (openRecordings > 0) {
+        if (isClosingVideo) {
             notice("Un attimo, salvo il video di prima", 1500L)
             return
         }
@@ -9808,7 +9833,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
                     quickHoldCurrentRawY = event.rawY
                     mainHandler.removeCallbacks(quickVideoLongPressRunnable)
                     val canRecord = holdToRecord && !isVideoMode && externalCaptureAction == null && !isCapturing && activeCountdown == null &&
-                        activeRecording == null && openRecordings == 0 && !isDualStreamVideoRecording && !isQuickVideoRecording
+                        activeRecording == null && !isClosingVideo && !isDualStreamVideoRecording && !isQuickVideoRecording
                     if (canRecord) mainHandler.postDelayed(quickVideoLongPressRunnable, 260L)
                     true
                 }
@@ -9927,7 +9952,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun startQuickVideoRecordingInternal() {
-        if (videoCapture == null || openRecordings > 0) {
+        if (videoCapture == null || activeRecording != null || isClosingVideo) {
             abortQuickVideo("Video rapido non disponibile in questo momento")
             return
         }
@@ -10033,7 +10058,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     @SuppressLint("MissingPermission")
-    private fun startVideoRecordingInternal(isQuickVideo: Boolean = false) {
+    private fun startVideoRecordingInternal(isQuickVideo: Boolean = false, again: Boolean = false) {
         val vCapture = videoCapture ?: return shutterNotReady()
         val prefix = if (isQuickVideo) "GCAMPRO_QUICK_" else "GCAMPRO_VID_"
         val fileName = "${prefix}${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.mp4"
@@ -10054,6 +10079,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         val onEvent = Consumer<VideoRecordEvent> { event ->
             when (event) {
                 is VideoRecordEvent.Start -> {
+                    if (activeRecording === recording) recordingBegan = true
                     filmLight?.start(
                         "${SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())} ${currentVideoSubMode.label}" +
                             (if (isFrontCamera) " davanti" else "") + if (quickLight) " (luce svelta)" else "",
@@ -10076,6 +10102,8 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
                 }
                 is VideoRecordEvent.Finalize -> {
                     openRecordings = (openRecordings - 1).coerceAtLeast(0)
+                    // Non era mai partita, e al suo posto ce n'è già un'altra: non c'è niente da dire
+                    if (recording != null && recording === dropped) { dropped = null; return@Consumer }
                     // Si è chiuso da solo (spazio finito, fotocamera presa da un'altra app): di solito ci ha già pensato stopRecording
                     if (activeRecording === recording) {
                         activeRecording = null
@@ -10139,6 +10167,9 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
             activeRecording = recording
             stopAsked = false
             openRecordings++
+            recordingBegan = false
+            mainHandler.removeCallbacks(recordingWatch)
+            if (!isQuickVideo && !again) mainHandler.postDelayed(recordingWatch, 3_000L)
             refreshScreen()
         } catch (e: Exception) {
             shotLog.event("video non avviato: ${e.javaClass.simpleName} ${e.message.orEmpty().take(80)}")
