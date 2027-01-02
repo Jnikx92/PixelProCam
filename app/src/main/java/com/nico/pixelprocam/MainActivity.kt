@@ -1611,6 +1611,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun triggerPrimaryShutter() {
         keepStyle()
+        shotAtMs = SystemClock.elapsedRealtime()
         val shutter = binding.btnShutter
         if (isQuickVideoRecording) {
             haptics.confirm(shutter)
@@ -6849,8 +6850,10 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         b.btnGallery.setOnClickListener { haptics.click(it); afterUnlock { openGallery() } }
         b.btnQuickShareToggle.setOnClickListener {
             haptics.click(it)
+            // Comparsi da soli proprio mentre li si chiedeva: il tocco li tiene aperti, non li chiude
+            val justCame = isShareDockVisible && socialCameMs != 0L && SystemClock.elapsedRealtime() - socialCameMs < SOCIAL_SETTLES_MS
             if (lastSavedUri == null) notice("Scatta una foto o un video, poi condividilo da qui")
-            else setQuickShareDockVisible(!isShareDockVisible)
+            else setQuickShareDockVisible(justCame || !isShareDockVisible)
         }
         val targets = listOf(
             b.btnShareWhatsapp to SocialTarget.WHATSAPP, b.btnShareInstagram to SocialTarget.INSTAGRAM,
@@ -7733,6 +7736,8 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
             setStylesPanelVisible(false)
             setManualVisible(false)
         }
+        // Chi dopo lo scatto è già passato a un'altra modalità ha sotto il dito i loro nomi: i social gli arriverebbero lì
+        if (next && autoHide && movedOnMs > shotAtMs) return
         if (next && autoHide) mainHandler.postDelayed(autoHideShareDockRunnable, 6000L)
         if (isShareDockVisible == next) return
         isShareDockVisible = next
@@ -7740,6 +7745,10 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         binding.btnQuickShareToggle.on = next
         syncSlot()
     }
+
+    /** Quando si è scattato l'ultima volta, e quando si è cambiato modalità o fotocamera. */
+    private var shotAtMs = 0L
+    private var movedOnMs = 0L
 
     /** Quando i social sono comparsi da soli, a foto pronta, al posto delle modalità; zero se li ha aperti chi usa l'app. */
     private var socialCameMs = 0L
@@ -10374,6 +10383,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun enterSection(): Boolean {
         val key = sectionKey()
         if (key == section) return false
+        movedOnMs = SystemClock.elapsedRealtime()
         val before = choicesNow()
         // Nei video le proporzioni sono sempre 16:9 e in foto non c'è una risoluzione del video: si lascia ciò che c'era
         if (section.isNotEmpty()) modeChoices[section] = before

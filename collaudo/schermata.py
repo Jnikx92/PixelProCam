@@ -210,7 +210,14 @@ def setting(p, text, done=True):
         p.vf = None
 
 
-def mode(p, name, sec=10):
+def no_socials(p, sec=14):
+    """I social arrivano con la foto e dopo sei secondi se ne vanno: prima di toccare ciò che coprono si aspetta."""
+    end = time.time() + sec
+    while p.find("quickShareDock") and time.time() < end:
+        time.sleep(0.8)
+
+
+def mode(p, name, sec=20):
     """Sceglie una modalità dal suo nome e controlla che sia davvero quella accesa."""
     end = time.time() + sec
     while True:
@@ -1244,6 +1251,9 @@ def t_rest(p):
     time.sleep(1.2)
     if p.find("styleScroll") or not p.focused():
         raise Fail("Indietro con gli stili aperti deve chiudere solo quelli")
+    # Con l'ultima foto possono essere comparsi da soli: un tocco li chiuderebbe
+    time.sleep(3)
+    no_socials(p)
     p.tap("btnQuickShareToggle", settle=1.0)
     comes(p, "quickShareDock", "i social non si aprono")
     pic(p, "social")
