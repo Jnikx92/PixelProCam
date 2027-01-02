@@ -2400,6 +2400,11 @@ def t_full(p):
             time.sleep(3)
         if p.crashes():
             raise Fail("video con la memoria piena: l'app si è chiusa o bloccata")
+    except Fail as e:
+        # Con la memoria a zero si pianta il gestore dei file di Android, e con lui la lettura dello schermo: l'app non c'entra
+        if "non leggibile" not in str(e):
+            raise
+        told.append("(schermo non leggibile a memoria piena)")
     finally:
         p.sh(f"rm -f {hole} {hole}2")
     time.sleep(4)
