@@ -10,6 +10,7 @@ Usa gli attrezzi di collaudo.py; le fotografie a piena misura vanno in <out>/sch
 import os
 import re
 import sys
+import threading
 import time
 
 import numpy as np
@@ -744,13 +745,15 @@ def t_styles(p):
         time.sleep(1.8)
         applied(p, "Vaniglia")
     # Di lato col dito: si torna al carosello e si continua a scorrere
-    p.sh(f"input motionevent DOWN {(l + r) // 2 + int(80 * d)} {y}; input motionevent MOVE {(l + r) // 2 + int(20 * d)} {y}; "
-         f"input motionevent MOVE {(l + r) // 2 - int(60 * d)} {y}")
-    time.sleep(0.5)
+    # Un gesto solo, lento: mandando giù, mosso e su uno per volta passava mezzo secondo a dito fermo, che è un'altra cosa (blocca il fuoco)
+    finger = threading.Thread(target=lambda: p.swipe((l + r) // 2 + int(80 * d), y, (l + r) // 2 - int(90 * d), y, 6000))
+    finger.start()
+    time.sleep(3.5)
     pic(p, "vetro_a_meta")
-    if not p.find("styleTitles"):
+    back = bool(p.find("styleTitles"))
+    finger.join()
+    if not back and not p.find("styleTitles"):
         raise Fail("riprendendo a scorrere il carosello non torna")
-    p.sh(f"input motionevent MOVE {(l + r) // 2 - int(90 * d)} {y}; input motionevent UP {(l + r) // 2 - int(90 * d)} {y}")
     time.sleep(1.5)
     pic(p, "stile_dopo_il_dito")
     now = [n.desc for n in p.dump() if n.desc.startswith("Stile ") and n.selected]

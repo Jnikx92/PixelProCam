@@ -5,9 +5,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 
 /** Aperta da un'altra app che vuole una foto o un video: sta sopra a quell'app, e quando ha finito si chiude. */
 class CaptureActivity : MainActivity()
@@ -30,12 +33,16 @@ class LockedActivity : MainActivity() {
      */
     private val screenOff = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            // Ad app ferma l'avviso arriva solo quando la si riapre, a schermo già acceso: ascoltandolo si chiuderebbe la fotocamera appena aperta
+            if (isShooting) return
+            // Ad app ferma l'avviso arriva solo quando la si riapre, a schermo già acceso, un attimo prima o un attimo dopo che la schermata
+            // torna davanti: ascoltandolo subito si chiuderebbe la fotocamera appena aperta. Si aspetta di vedere se davanti c'è lei
             val lit = (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isInteractive == true
-            val stale = lit && stopped && SystemClock.elapsedRealtime() - resumedMs < 5_000L
-            if (!stale && !isShooting) finish()
+            val late = lit && stopped && (!isFront || SystemClock.elapsedRealtime() - resumedMs < 5_000L)
+            if (late) Handler(Looper.getMainLooper()).postDelayed({ if (!isFront) finish() }, 4_000L) else finish()
         }
     }
+
+    private val isFront: Boolean get() = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
