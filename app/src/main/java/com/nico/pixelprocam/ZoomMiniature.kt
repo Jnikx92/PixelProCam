@@ -221,7 +221,7 @@ class ZoomMiniature {
      */
     fun offer(
         texture: Int, w: Int, h: Int, ts: Long, zoom: Double, log: Double, x: Double, y: Double, tone: DoubleArray, moving: Boolean,
-        lens: String? = null, white: DoubleArray? = null, picture: (Int, Int) -> IntArray
+        lens: String? = null, white: DoubleArray? = null, shown: Int = 0, picture: (Int, Int) -> IntArray
     ) {
         val i = TOPS.indexOfFirst { zoom + unitLog <= it }
         if (i < 0) return
@@ -234,6 +234,8 @@ class ZoomMiniature {
             kept[i] = k
         }
         if (k.filled) {
+            // È sullo schermo, e tra un attimo la si congela per passare al fotogramma dal vivo: riscritta adesso si vedrebbe un lampo
+            if (k.texture == shown) return
             if (!moving && ts - k.ts in 0L..REFRESH_NS) return
             // Chi si avvicina non perde la più larga, finché si sa dove sta
             if (log > k.log + SAME_WIDTH && ts - k.goodTs in 0L..BACK_FRESH_NS) return
@@ -310,6 +312,23 @@ class ZoomMiniature {
         }
         return -1
     }
+
+    /**
+     * In quale delle immagini tenute da parte si può cercare il posto di un fotogramma appena arrivato, grande [log]: la più vicina di
+     * ingrandimento, purché non sia più stretta di lui. -1 se non ce n'è.
+     */
+    fun entry(ts: Long, log: Double, slackNs: Long): Int {
+        var best = -1
+        for (i in kept.indices) {
+            val k = kept[i] ?: continue
+            if (!usable(k, ts, slackNs) || log - k.log !in -0.12..1.0) continue
+            if (best < 0 || abs(k.log - log) < abs(kept[best]!!.log - log)) best = i
+        }
+        return best
+    }
+
+    /** La luminosità (ln) dell'immagine nel posto [index]: null se non c'è più. */
+    fun toneAt(index: Int): DoubleArray? = kept.getOrNull(index)?.takeIf { it.filled }?.tone?.copyOf()
 
     /** Come [reference], per l'immagine nel posto [index]. */
     fun referenceAt(index: Int): DoubleArray? = kept.getOrNull(index)?.takeIf { it.filled }?.let {

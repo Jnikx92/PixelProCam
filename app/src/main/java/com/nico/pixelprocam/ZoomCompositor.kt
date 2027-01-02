@@ -455,6 +455,8 @@ class ZoomCompositor(
         var leap: DoubleArray? = null
         /** Una precisa, invece: vedi [checkBack]. */
         var place = -1
+        /** È entrata un'altra lente mentre sullo schermo c'è lo sfondo: il fotogramma di prima. Vedi [enterOnBack]. */
+        var from: Slot? = null
         var index = 0
         var started = false
         var narrowIsFresh = true
@@ -1375,6 +1377,16 @@ class ZoomCompositor(
                 // mirino starebbe fermo. Lo stesso se la si sta già guardando da un po'
                 val small = abs(fresh.zoom - old.zoom) > ENTER_REACH
                 if (small || nowNs - enteringNs > ENTER_PATIENCE_NS) {
+                    // Sullo schermo però c'è lo sfondo, largo quanto lui: il fotogramma si mette dove dice lo sfondo, e con la sua luce
+                    val on = if (small && backedNs != 0L) mini.entry(fresh.ts, fresh.zoom + old.shift + (leap?.get(0) ?: 0.0), BACK_LONGER_NS) else -1
+                    if (on >= 0) {
+                        guessLeap(fresh, old, leap)
+                        comparison = Comparison(fresh, null, nowNs, crossing = true).also {
+                            it.place = on
+                            it.from = old
+                        }
+                        return
+                    }
                     if (leap == null) {
                         conclude(Comparison(fresh, old, nowNs, crossing = true), null)
                         continue
@@ -1456,19 +1468,74 @@ class ZoomCompositor(
     @Volatile var oddFrames = 0
         private set
 
-    /** È entrata un'altra lente, e di quanto è spostata si sa già: [leap] = scala (ln), x, y. */
-    private fun leapTo(fresh: Slot, old: Slot, leap: DoubleArray) {
+    /** Dove dovrebbe stare un fotogramma di un'altra lente: accanto a [old], più ciò che ha fatto la mano e ciò che si sa delle due lenti. */
+    private fun guessLeap(fresh: Slot, old: Slot, leap: DoubleArray?) {
         fresh.follow(old)
-        fresh.placed = true
         if (motionTrust > -0.5 && motion.moved(old.ts, fresh.ts, moved)) {
             fresh.x += moved[0] * motionGain
             fresh.y += moved[1] * motionGain
         }
+        if (leap == null) return
         fresh.shift += leap[0]
         fresh.x += leap[1]
         fresh.y += leap[2]
         fresh.lensX += leap[1]
         fresh.lensY += leap[2]
+    }
+
+    /**
+     * Esito del confronto con lo sfondo. Tornando di corsa da 30x a 0,5x il primo fotogramma largo non si può confrontare con quello di
+     * prima, che dentro ci sta venti volte: messo a memoria non combaciava con ciò che si vedeva, e arrivava doppio e con un'altra luce.
+     */
+    private fun enterOnBack(c: Comparison, m: LensAligner.Match?) {
+        val fresh = c.fresh
+        val old = c.from ?: return
+        if (!old.filled) return
+        val tone = mini.toneAt(c.place)
+        val light = if (m == null || tone == null || !(m.found || m.light)) null else {
+            val step = DoubleArray(3) { k -> ln((m.narrowRgb[k] + 4.0) / (m.wideRgb[k] + 4.0)) }
+            val even = step.average()
+            DoubleArray(3) { k -> tone[k] + even + (step[k] - even).coerceIn(-0.10, 0.10) }
+        }
+        if (m == null || !m.found) {
+            unclear++
+            val leap = memory.leap(old.label, labelFor(fresh), System.nanoTime())
+            if (leap != null) leapTo(fresh, old, leap) else conclude(Comparison(fresh, old, c.askedNs, crossing = true), null)
+        } else {
+            compared++
+            lensAligned++
+            val field = exp(-c.windowLog)
+            fresh.x -= m.shiftX * field
+            fresh.y -= m.shiftY * field
+            if (m.scaleError < SURE_SCALE) fresh.shift -= ln(m.scale.toDouble()).coerceIn(-MAX_SHIFT_STEP, MAX_SHIFT_STEP)
+            // Ciò che ha fatto la mano si vede subito, ciò che hanno di diverso le due lenti si raccorda
+            val turned = motionTrust > -0.5 && motion.moved(old.ts, fresh.ts, moved)
+            fresh.lensX = old.lensX + fresh.x - old.x - (if (turned) moved[0] * motionGain else 0.0)
+            fresh.lensY = old.lensY + fresh.y - old.y - (if (turned) moved[1] * motionGain else 0.0)
+            fresh.placed = true
+            fresh.seen = true
+            enter(fresh)
+            sure = fresh
+            sureTs = fresh.ts
+            model.onMeasured(fresh.zoom, fresh.shift)
+            onCrossing(
+                "%.1fx sullo sfondo: scala %+.1f%% spostata %+.1f%% %+.1f%% luce %+.0f%% (%.2f)".format(
+                    java.util.Locale.US, exp(fresh.zoom), (m.scale - 1) * 100, m.shiftX * 100, m.shiftY * 100,
+                    if (light == null || tone == null) 0.0 else (exp(light.average() - tone.average()) - 1) * 100, m.score
+                )
+            )
+        }
+        if (light != null && m != null) for (k in 0..2) {
+            fresh.tone[k] = light[k]
+            fresh.level[k] = m.narrowRgb[k] / 255.0
+        }
+        if (m != null && m.found) keep(fresh, moving = true)
+    }
+
+    /** È entrata un'altra lente, e di quanto è spostata si sa già: [leap] = scala (ln), x, y. */
+    private fun leapTo(fresh: Slot, old: Slot, leap: DoubleArray) {
+        guessLeap(fresh, old, leap)
+        fresh.placed = true
         enter(fresh)
         lensStep = LensStep(old.label, fresh.label, old.tone.copyOf(), fresh.ts)
         model.onMeasured(fresh.zoom, fresh.shift)
@@ -1611,7 +1678,10 @@ class ZoomCompositor(
         if (!keepsWide || !mini.wants(s.zoom)) return
         keptTs = s.ts
         finishNudge()
-        mini.offer(s.picture.texture, width, height, s.ts, s.zoom, s.zoom + s.shift, s.x, s.y, s.tone, moving, s.lens?.takeIf { toldLens(it) }, whiteOf(s)) { w, h ->
+        mini.offer(
+            s.picture.texture, width, height, s.ts, s.zoom, s.zoom + s.shift, s.x, s.y, s.tone, moving, s.lens?.takeIf { toldLens(it) }, whiteOf(s),
+            shown = if (backedNs != 0L) look.back else 0
+        ) { w, h ->
             picture(w, h).let { intArrayOf(it.texture, it.fbo) }
         }
     }
@@ -1814,6 +1884,15 @@ class ZoomCompositor(
                 oddFrames++
                 return
             }
+        }
+        if (c.from != null) {
+            if (fresh.ts - enteringTs < ODD_NS && m != null && !m.found && m.rich) {
+                // Dettagli ne ha, ma nello sfondo non c'è: la lente appena accesa non è ancora pronta
+                fresh.filled = false
+                oddFrames++
+                return
+            }
+            return enterOnBack(c, m)
         }
         c.leap?.let { leap ->
             leapTo(fresh, c.old ?: return, leap)
