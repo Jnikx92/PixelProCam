@@ -6543,7 +6543,8 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         if (cameraProvider != null && !simpleSession) videoGraphics().viewfinder.warmUp()
     }
 
-    private val photoModes = listOf(PhotoMode.NIGHT, PhotoMode.PORTRAIT, PhotoMode.STANDARD)
+    /** Nell'ordine in cui si leggono, dietro e davanti (richiesta del 2/1/2027); strisciando sull'immagine si passa a quella accanto. */
+    private val photoModes = listOf(PhotoMode.STANDARD, PhotoMode.PORTRAIT, PhotoMode.NIGHT)
 
     // ---- Macro: a ogni apertura dell'app riparte da Auto
 

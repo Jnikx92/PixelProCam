@@ -118,7 +118,12 @@ class ZoomCompositor(
         // Col dito che va e viene la fotocamera può metterci di più: un'immagine larga di qualche secondo fa è meglio di una ferma
         private const val BACK_SWING_NS = 5_000_000_000L
         private const val BACK_CHECK_NS = 650_000_000L
-        private const val BACK_FADE_S = 0.14
+        // L'immagine larga dal vivo e lo sfondo non combaciano mai proprio alla perfezione: sovrapposti più a lungo si vedono doppi
+        private const val BACK_FADE_S = 0.10
+        /** Di quanto (ln) lo schermo è più largo dell'immagine dal vivo quando comincia a prendere la luce dello sfondo, e quando l'ha presa. */
+        private const val BENDS_FROM = 0.05
+        private const val BENT = 0.85
+        private const val BEND_S = 0.06
         // Il fotogramma di riferimento: fin dove ci si può spostare, e per quanto tempo vale
         private const val ANCHOR_REACH = 0.30
         /** In quanto tempo si scioglie la correzione di una previsione (s). */
@@ -481,6 +486,8 @@ class ZoomCompositor(
         val oldGain = floatArrayOf(1f, 1f, 1f)
         /** Quante volte più chiara si mostra l'immagine dal vivo. */
         val ratio = doubleArrayOf(1.0, 1.0, 1.0)
+        /** Quanto (ln) si è già passati dalla luce dell'immagine dal vivo a quella dello sfondo: vedi [dressBack]. */
+        val bend = DoubleArray(3)
         val blend = floatArrayOf(-1f, 0.001f, 0.001f)
         /** L'immagine larga vista poco fa, attorno a quella dal vivo. */
         var back = 0
@@ -961,6 +968,7 @@ class ZoomCompositor(
                     screen, slot, nowNs,
                     // Se le due immagini non combaciano, sovrapposte a lungo si vedrebbero doppie
                     if (slot.doubtful) LensBridge.FADE_DOUBTFUL_S
+                    else if (backedNs != 0L) BACK_FADE_S
                     else if (plan.frameLog < look.shownLog - 0.10) LensBridge.FADE_WIDER_S else LensBridge.FADE_S
                 )
                 // È arrivata l'immagine larga dal vivo: prende il posto dello sfondo sfumando
@@ -976,6 +984,7 @@ class ZoomCompositor(
             }
         }
         bridge.covering = !backed && plan.known && plan.frameLog > plan.shownLog + 0.0008
+        feelLight(screen, slot)
         steer(nowNs, slot)
         // Con lo sfondo attorno lo spazio per spostare l'immagine è il suo
         val frame = if (backed) min(plan.frameLog, model.backLog) else plan.frameLog
@@ -1034,6 +1043,8 @@ class ZoomCompositor(
         val l = look
         if (!backed || !mini.back(slot.ts, l.shownLog, slot.x, slot.y, l.x, l.y, slot.tone, BACK_LONGER_NS, around)) {
             backedNs = 0L
+            bent = 0.0
+            bentNs = nowNs
             l.back = 0
             l.backGain[3] = -1f
             return
@@ -1044,8 +1055,17 @@ class ZoomCompositor(
         l.whiteOn[1] = if (!films && white.write(around.white, around.lens, l.backWhite)) 1f else 0f
         for (c in 0..2) toBack[c] = ln(around.gain[c].toDouble().coerceAtLeast(0.05)) + ln(l.ratio[c])
         balance(toBack)
+        // Allargandosi si passa alla luce dell'immagine larga, che è quella giusta per tutta la scena. Tenendo quella del teleobiettivo,
+        // regolata su un angolo buio, la stanza tornava slavata o bruciata, e all'arrivo dell'immagine dal vivo cambiava di colpo
+        val goal = ((ln(l.nowMap[2].toDouble()) - BENDS_FROM) / (BENT - BENDS_FROM)).coerceIn(0.0, 1.0).let { it * it * (3.0 - 2.0 * it) }
+        bent += (goal - bent) * (1.0 - exp(-((nowNs - bentNs) / 1e9).coerceIn(0.0, 0.05) / BEND_S))
+        bentNs = nowNs
         val around1 = (around.gain[0] + around.gain[1] + around.gain[2]) / 3.0
-        for (c in 0..2) l.backGain[c] = gainFor(exp(toBack[c]), slot.brightness / around1.coerceAtLeast(0.05))
+        for (c in 0..2) {
+            l.bend[c] = -bent * toBack[c]
+            l.nowGain[c] = gainFor(l.ratio[c] * exp(l.bend[c]), slot.brightness)
+            l.backGain[c] = gainFor(exp(toBack[c] + l.bend[c]), slot.brightness / around1.coerceAtLeast(0.05))
+        }
         // L'immagine dal vivo non deve mai diventare un riquadro in mezzo allo schermo: appena comincia a non riempirlo il suo bordo
         // sfuma largo, e quando ne copre due terzi si è già sciolta nell'altra. Luce e nitidezza delle due non sono mai proprio uguali
         val open = (l.nowMap[2] - 1f).coerceAtLeast(0f)
@@ -2230,6 +2250,7 @@ class ZoomCompositor(
             else -> b.carry(fresh.x - before.x, fresh.y - before.y)
         }
         b.covering = wall > shown + 0.0008
+        feelLight(film, fresh)
         steerFilm(clock, fresh, shown)
         b.fit(shown, wall)
         compose(film, fresh, if (abs(shown - wall) < 0.0004) wall else shown, wall, b.visibleX, b.visibleY)
@@ -2323,8 +2344,21 @@ class ZoomCompositor(
     /** La luce che si vede adesso diventa quella di partenza del nuovo passaggio. */
     private fun relight(scene: Scene, before: Slot) {
         val even = lift(before.label)
-        for (c in 0..2) scene.light[c] = lightOf(scene, before, even, c)
+        for (c in 0..2) {
+            scene.light[c] = lightOf(scene, before, even, c) + scene.look.bend[c]
+            scene.look.bend[c] = 0.0
+        }
+        if (scene === screen) bent = 0.0
         scene.bridge.light()
+    }
+
+    /** Di quanto (ln) la luce di [slot] si scosta da quella che si sta trattenendo: vedi [LensBridge.lightGap]. */
+    private fun feelLight(scene: Scene, slot: Slot) {
+        if (scene.bridge.lightLeft <= 0.0) return
+        val even = lift(slot.label)
+        var gap = 0.0
+        for (c in 0..2) gap += (slot.tone[c] + (even?.get(c) ?: 0.0) - scene.light[c]) / 3.0
+        scene.bridge.lightGap = gap
     }
 
     /**
@@ -2357,9 +2391,14 @@ class ZoomCompositor(
     private val toOld = DoubleArray(3)
     private val toBack = DoubleArray(3)
 
+    /** Quanto si è già passati alla luce dello sfondo, da 0 a 1: vedi [dressBack]. */
+    private var bent = 0.0
+    private var bentNs = 0L
+
     private fun compose(scene: Scene, slot: Slot, shown: Double, frameLog: Double, x: Double, y: Double) {
         val b = scene.bridge
         val l = scene.look
+        l.bend.fill(0.0)
         val zoom = exp(frameLog)
         l.slot = slot
         l.shownLog = shown

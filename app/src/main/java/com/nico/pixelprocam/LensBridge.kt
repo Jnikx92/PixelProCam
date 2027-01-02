@@ -31,6 +31,12 @@ class LensBridge {
         const val TOO_FAR = 0.60
         /** Luce e colori rientrano così piano che non si vede: in mezzo secondo, come prima, sembrava un cambio di esposizione. */
         private const val LIGHT_S = 1.30
+        /** Ma se la differenza (ln) è grande si fa più in fretta: fin qui è piccola, da qui in su è grande. */
+        private const val LIGHT_BIG_S = 0.40
+        private const val GAP_SMALL = 0.12
+        private const val GAP_BIG = 0.42
+        private const val GAP_S = 0.08
+        private const val CLOSING = 0.03
         private const val SETTLE_S = 0.34
         private const val SETTLE_PER_SCREEN_S = 0.55
         private const val SETTLE_MAX_S = 0.80
@@ -47,6 +53,14 @@ class LensBridge {
     /** Quanto resta della luce di prima del cambio: 1 = tutta, 0 = quella della lente nuova. */
     var lightLeft = 0.0
         private set
+
+    /**
+     * Di quanto (ln) la luce della lente in uso si scosta da quella che si sta trattenendo. Se è tanto e non si chiude da sé non si
+     * aspetta: arrivando a 120x su un angolo in ombra si restava al buio per un secondo (video del 2/1/2027). Se invece l'esposizione
+     * automatica ci sta già tornando, come quando si torna di corsa al campo largo, si lascia fare a lei.
+     */
+    var lightGap = 0.0
+    private var gapSlow = Double.NaN
 
     // Ultima immagine della vecchia lente, congelata al momento del cambio
     var oldValid = false
@@ -116,6 +130,7 @@ class LensBridge {
     fun light() {
         lightClock = 0.0
         lightLeft = 1.0
+        gapSlow = Double.NaN
     }
 
     /** La mano ha spostato la scena di tanto: la vecchia immagine che si dissolve le va dietro, o si vedrebbe doppio. */
@@ -194,7 +209,12 @@ class LensBridge {
             }
         }
         if (lightClock < 1.0) {
-            lightClock = min(1.0, lightClock + dt / LIGHT_S)
+            val gap = abs(lightGap)
+            if (gapSlow.isNaN()) gapSlow = gap
+            val closing = ((gapSlow - gap) / CLOSING).coerceIn(0.0, 1.0)
+            gapSlow += (gap - gapSlow) * (1.0 - exp(-dt / GAP_S))
+            val big = smooth(((gap - GAP_SMALL) / (GAP_BIG - GAP_SMALL)).coerceIn(0.0, 1.0)) * (1.0 - closing)
+            lightClock = min(1.0, lightClock + dt / (LIGHT_S + (LIGHT_BIG_S - LIGHT_S) * big))
             lightLeft = 1.0 - smooth(lightClock)
         }
         if (!oldValid) return
