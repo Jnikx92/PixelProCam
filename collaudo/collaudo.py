@@ -2699,6 +2699,39 @@ def t_split(p):
     return note
 
 
+@test("Pieghevole che si apre e si chiude, tablet di traverso", "vita")
+def t_fold(p):
+    """Da Android 16, su schermi larghi almeno 600 dp, il blocco in verticale non vale più: l'app deve almeno restare in piedi."""
+    p.fresh(clear=True)
+    p.check_live("avvio", 20)
+    out = []
+    try:
+        for name, size, dens in (("aperto", "1840x2208", 360), ("di traverso", "2560x1600", 320), ("stretto", "1080x2520", 480)):
+            p.sh(f"wm size {size}; wm density {dens}")
+            time.sleep(6)
+            p.start(4)
+            p.snap("schermo_" + name.replace(" ", "_"))
+            if p.crashes():
+                raise Fail(f"schermo {name}: l'app si è chiusa o bloccata")
+            p.vf = None
+            p.check_live(name, 25)
+            n = p.find("btnShutter")
+            if not n:
+                out.append(f"{name}: scatto non in vista")
+                continue
+            before = p.media()
+            p.tap_xy(n.cx, n.cy)
+            out.append(f"{name}: foto " + ("salvata" if p.wait_new(before, sec=30) else "NON salvata"))
+    finally:
+        p.sh("wm size reset; wm density reset")
+        if os.environ.get("SCHERMO_L"):
+            p.sh(f"wm size {os.environ['SCHERMO_L']}x{os.environ.get('SCHERMO_A', '')}")
+    time.sleep(5)
+    p.start(3)
+    standing(p, "di nuovo come prima")
+    return "; ".join(out)
+
+
 @test("Lingua da destra a sinistra e testi grandi", "vita")
 def t_rtl(p):
     p.fresh(clear=True)
