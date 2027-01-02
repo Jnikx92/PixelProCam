@@ -66,6 +66,8 @@ class ZoomCompositor(
         // Nei video la stabilizzazione assorbe buona parte di ciò che sente il sensore
         private const val RUSH_FILM = 1.8
         private const val RUSH_OFF = 0.6
+        // Durante uno zoom due immagini vicine si confrontano bene anche se tra l'una e l'altra ci si è spostati di un decimo di schermo
+        private const val RUSH_TRIP = 2.5
         private const val RUSH_CALM_NS = 140_000_000L
         // Una dissolvenza già cominciata si porta a termine: ricominciandola a ogni fotogramma l'immagine vecchia non se ne va mai
         private const val FADE_BUSY = 0.10f
@@ -1099,7 +1101,11 @@ class ZoomCompositor(
 
     /** Capisce se il telefono si muove in fretta: dal sensore, o dalle immagini se il sensore non c'è. */
     private fun feelRush(nowNs: Long) {
-        val unit = exp(plan.shownZoom)
+        // Toccando un numero il telefono trema, e a 10x basta poco per sembrare una corsa: l'immagine larga entrava senza che se ne guardasse
+        // la luce, e tornando a 0,5x si vedeva un lampo (Nico, 2/1/2027, 10:50). Durante uno zoom conta il campo più largo tra quello che
+        // si vede e quello a cui si va, e serve una corsa vera
+        val trip = plan.known && !model.isSteady(nowNs)
+        val unit = exp(plan.shownZoom + if (trip) min(0.0, plan.targetLog - plan.shownLog) else 0.0)
         // Dove l'immagine si tiene ferma il tremolio non conta, per quanto sia forte: conta di quanto ci si sposta davvero
         val v = if (holding && !motion.speed(nowNs).isNaN()) {
             motion.travel(nowNs, WideGlance.SPAN_NS) * 1e9 / WideGlance.SPAN_NS * unit / max(1.0, HOLD_RUSH * (unit / 30.0).pow(0.7))
@@ -1109,13 +1115,15 @@ class ZoomCompositor(
         pace = if (v.isNaN()) 0.0 else v
         // Il sensore sente solo le rotazioni: camminando di lato vicino a un oggetto parlano le immagini. Non durante uno zoom, però:
         // tra un campo e l'altro uno spostamento può essere la lente, o la stabilizzazione che ricomincia
-        val fast = (nowNs < handUntilNs && model.isSteady(nowNs)) || (!v.isNaN() && v > (if (films) RUSH_ON * RUSH_FILM else RUSH_ON))
+        val much = if (films) RUSH_ON * RUSH_FILM else if (trip) RUSH_TRIP else RUSH_ON
+        val fast = (nowNs < handUntilNs && !trip) || (!v.isNaN() && v > much)
         when {
             fast -> {
                 rushing = true
                 calmSinceNs = 0L
             }
             !rushing -> Unit
+            trip && !v.isNaN() && v < RUSH_OFF -> rushing = false
             !v.isNaN() && v > RUSH_OFF -> calmSinceNs = 0L
             calmSinceNs == 0L -> calmSinceNs = nowNs
             nowNs - calmSinceNs > RUSH_CALM_NS -> rushing = false
