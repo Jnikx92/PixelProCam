@@ -19,8 +19,14 @@ class ZoomDiary {
         var stillMs = 0.0
         var upscale = 1.0
         var draws = 0
+        /** Per quanto si è corso con l'immagine larga attorno, e per quanto si è vista. */
+        var rushMs = 0.0
+        var backMs = 0.0
         val lenses = ArrayList<String>()
     }
+
+    /** Solo nell'app di prova: ogni zoom appena finito. */
+    @Volatile var onTrip: ((String) -> Unit)? = null
 
     private val past = ArrayDeque<Trip>()
     private var trip: Trip? = null
@@ -30,13 +36,20 @@ class ZoomDiary {
     private val screens = java.util.TreeMap<Int, Int>()
     private var lastTrouble = ""
 
-    /** Una nuova immagine sullo schermo: [askedNs] = momento dell'ultimo tocco sullo zoom. */
+    /**
+     * Una nuova immagine sullo schermo: [askedNs] = momento dell'ultimo tocco sullo zoom; [rushing] = il mirino crede che il telefono
+     * si muova in fretta; [backed] = attorno all'immagine dal vivo si vede quella larga tenuta da parte.
+     */
     @Synchronized
-    fun frame(nowNs: Long, shownLog: Double, askedNs: Long, upscale: Double) {
+    fun frame(nowNs: Long, shownLog: Double, askedNs: Long, upscale: Double, rushing: Boolean = false, backed: Boolean = false) {
         if (!prevLog.isNaN()) {
             val ms = (nowNs - prevNs) / 1e6
             val stops = abs(shownLog - prevLog) / ln(2.0)
             var t = trip
+            if (t != null && ms < 500.0) {
+                if (rushing) t.rushMs += ms
+                if (backed) t.backMs += ms
+            }
             if (stops > 0.003) {
                 if (t == null) {
                     val delay = (nowNs - askedNs) / 1e6
@@ -82,14 +95,17 @@ class ZoomDiary {
         (if (screens.isNotEmpty()) listOf("schermo durante gli zoom: " + screens.entries.joinToString(", ") { "${it.key} Hz (${it.value})" }) else emptyList()) +
         (if (troubles > 0) listOf("errori del disegno: $troubles, ultimo $lastTrouble") else emptyList())
 
-    private fun trips(): List<String> = (past + listOfNotNull(trip)).map { t ->
+    private fun trips(): List<String> = (past + listOfNotNull(trip)).map { tell(it) }
+
+    private fun tell(t: Trip): String =
         String.format(
             Locale.US, "%.1fx → %.1fx: parte dopo %s, dura %.0f ms (%.0f disegni/s), passo %.2f, fermata %.0f ms, sgranato %.1fx%s",
             exp(t.from), exp(t.to), if (t.delayMs < 0) "?" else "%.0f ms".format(Locale.US, t.delayMs),
             (t.endedNs - t.startedNs) / 1e6, max(0, t.draws - 1) * 1e9 / max(1L, t.endedNs - t.startedNs), t.step, t.stillMs, t.upscale,
-            if (t.lenses.isEmpty()) "" else ", lenti: " + t.lenses.joinToString("; ")
+            (if (t.rushMs > 0) ", in corsa %.0f ms".format(Locale.US, t.rushMs) else "") +
+                (if (t.backMs > 0) ", sullo sfondo %.0f ms".format(Locale.US, t.backMs) else "") +
+                (if (t.lenses.isEmpty()) "" else ", lenti: " + t.lenses.joinToString("; "))
         )
-    }
 
     private fun close(t: Trip) {
         trip = null
@@ -97,5 +113,6 @@ class ZoomDiary {
         if (abs(t.to - t.from) < 0.05) return
         past.addLast(t)
         while (past.size > 18) past.removeFirst()
+        onTrip?.invoke(tell(t))
     }
 }

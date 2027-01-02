@@ -656,6 +656,8 @@ class ZoomCompositor(
     private var handUntilNs = 0L
     /** Il telefono si sta muovendo in fretta: i fotogrammi vanno dritti sullo schermo. */
     val inRush: Boolean get() = rushing
+    /** Attorno all'immagine dal vivo si vede quella larga tenuta da parte. */
+    val onBack: Boolean get() = backedNs != 0L
     /** Quanti schermi al secondo attraversa la scena, secondo il sensore. */
     var pace = 0.0
         private set

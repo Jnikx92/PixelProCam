@@ -49,6 +49,15 @@ class ScreenPace(private val window: Window) {
     private var late = 0
     private val lock = Any()
     @Volatile private var zooming = false
+    /** Chi vuole sapere di ogni gruppo di immagini in ritardo, e di che cosa le ha fatte aspettare. */
+    @Volatile var onLate: ((String) -> Unit)? = null
+    private var shown = 0L
+    private var slow = 0L
+    private var slowest = 0L
+    private var bunch = 0
+    private var bunchWorst = 0L
+    private var bunchStory = ""
+    private var calm = 0
     private var lastVsync = 0L
     private var thread: HandlerThread? = null
 
@@ -84,7 +93,9 @@ class ScreenPace(private val window: Window) {
 
     @RequiresApi(Build.VERSION_CODES.S)
     private fun note(m: FrameMetrics) {
-        if (!zooming || m.getMetric(FrameMetrics.FIRST_DRAW_FRAME) == 1L) return
+        if (m.getMetric(FrameMetrics.FIRST_DRAW_FRAME) == 1L) return
+        watch(m)
+        if (!zooming) return
         val at = m.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP)
         val whole = m.getMetric(FrameMetrics.TOTAL_DURATION)
         val drawn = m.getMetric(FrameMetrics.GPU_DURATION)
@@ -99,6 +110,39 @@ class ScreenPace(private val window: Window) {
             count++
             if (limit > 0 && whole > limit) late++
         }
+    }
+
+    /** Un'immagine che arriva oltre due passi in ritardo si vede: quante di fila, quanto la peggiore e dove è andato il tempo. */
+    @RequiresApi(Build.VERSION_CODES.S)
+    private fun watch(m: FrameMetrics) {
+        val tell = onLate ?: return
+        val whole = m.getMetric(FrameMetrics.TOTAL_DURATION)
+        fun ms(key: Int) = m.getMetric(key) / 1_000_000L
+        synchronized(lock) {
+            shown++
+            if (whole > SLOW_NS) {
+                slow++
+                slowest = maxOf(slowest, whole)
+                bunch++
+                calm = 0
+                if (whole > bunchWorst) {
+                    bunchWorst = whole
+                    bunchStory = "schermata occupata ${ms(FrameMetrics.UNKNOWN_DELAY_DURATION)}, tocchi ${ms(FrameMetrics.INPUT_HANDLING_DURATION)}, " +
+                        "animazioni ${ms(FrameMetrics.ANIMATION_DURATION)}, misure ${ms(FrameMetrics.LAYOUT_MEASURE_DURATION)}, disegno ${ms(FrameMetrics.DRAW_DURATION)}, " +
+                        "passaggio ${ms(FrameMetrics.SYNC_DURATION)}, comandi ${ms(FrameMetrics.COMMAND_ISSUE_DURATION)}, scheda grafica ${ms(FrameMetrics.GPU_DURATION)}"
+                }
+                return
+            }
+            if (bunch == 0 || ++calm < 3) return
+            tell("${if (bunch == 1) "un'immagine" else "$bunch immagini"} in ritardo, la peggiore ${bunchWorst / 1_000_000L} ms: $bunchStory")
+            bunch = 0
+            bunchWorst = 0L
+        }
+    }
+
+    /** Com'è andata tutta la sessione, non solo gli zoom. */
+    fun whole(): String = synchronized(lock) {
+        if (shown == 0L) "-" else String.format(Locale.US, "%d immagini, %d oltre 20 ms (%.2f%%), la peggiore %d ms", shown, slow, 100.0 * slow / shown, slowest / 1_000_000L)
     }
 
     /** Il riassunto per la diagnostica; niente se non si è ancora zoomato abbastanza. */
@@ -118,5 +162,6 @@ class ScreenPace(private val window: Window) {
 
     private companion object {
         const val KEEP = 2400
+        const val SLOW_NS = 20_000_000L
     }
 }

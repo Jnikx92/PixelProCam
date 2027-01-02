@@ -668,6 +668,9 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
     private var burstFusionEnabled: Boolean = true
     private var activeBurst: BurstCapture? = null
     private val shotLog = ShotLog()
+    /** Solo nell'app di prova: tutto ciò che succede, una riga per fatto, e il file dove si mette da parte. */
+    private val appDiary: AppDiary? by lazy { if (isTrial) AppDiary { SimpleDateFormat("dd/MM HH:mm:ss.SSS", Locale.US).format(Date()) } else null }
+    private val diaryFile by lazy { DiaryFile(java.io.File(applicationContext.filesDir, "registro.txt")) }
     /** Solo nelle versioni di prova: come cambia la luce mentre si registra. */
     private val filmLight: FilmLight? by lazy { if (isTrial) FilmLight() else null }
     @Volatile private var lastAfState: Int = CaptureResult.CONTROL_AF_STATE_INACTIVE
@@ -969,6 +972,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
             CloseNotes.listen(this)
             CloseNotes.story = ownStory
             step("aperta" + if (savedInstanceState != null) " di nuovo" else "")
+            shotLog.tell = { kind, text -> appDiary?.note(kind, text) }
         }
         // La fotocamera comincia a svegliarsi mentre si prepara la schermata, non dopo
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
@@ -1011,7 +1015,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         currentTargetRotation = getCurrentDisplayRotation()
         lastDisplayRotation = currentTargetRotation
         loadSavedPreferences()
-        if (isTrial) viewfinderLog = ViewfinderLog({ SimpleDateFormat("HH:mm:ss", Locale.US).format(Date()) }) { Log.i("GcamPro", it) }
+        if (isTrial) viewfinderLog = ViewfinderLog({ SimpleDateFormat("HH:mm:ss", Locale.US).format(Date()) }) { Log.i("GcamPro", it); appDiary?.note("mirino", it.replaceFirst(Regex("^[0-9:]{8} "), "")) }
 
         handleIncomingIntent(intent)
         setupScreen()
@@ -1293,6 +1297,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
                 }
                 if (physRotation != currentTargetRotation) {
                     currentTargetRotation = physRotation
+                    appDiary?.note("telefono", "girato di ${surfaceRotationToDeg(physRotation)} gradi")
                     val dispRot = getCurrentDisplayRotation()
                     activePreview?.setTargetRotation(dispRot)
                     imageCapture?.setTargetRotation(physRotation)
@@ -1381,6 +1386,8 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         dropHand()
         super.onStop()
         step("in secondo piano")
+        mainHandler.removeCallbacks(keepDiary)
+        appDiary?.let { diaryFile.save(it.take()) }
         if (isTrial && SystemClock.elapsedRealtime() - storyKeptMs > 3_000L) {
             storyKeptMs = SystemClock.elapsedRealtime()
             val story = sessionStory()
@@ -1410,6 +1417,11 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         dressScreen()
         FullPace.ask(window, currentDisplay())
         screenPace?.start()
+        if (isTrial) {
+            appDiary?.note("passo", "davanti")
+            mainHandler.removeCallbacks(keepDiary)
+            mainHandler.post(keepDiary)
+        }
         if (cameraProvider != null && (needsRebindOnResume || viewfinderWasTaken())) {
             bindCameraUseCases(animateTransition = false)
         } else {
@@ -1562,6 +1574,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (event?.repeatCount == 0) appDiary?.note("tasto", KeyEvent.keyCodeToString(keyCode))
         if (binding.permissionOverlay.visibility == View.VISIBLE) {
             return super.onKeyDown(keyCode, event)
         }
@@ -3584,6 +3597,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
             }
 
             camera = boundCamera
+            if (isTrial) followForDiary(boundCamera)
             imageCapture?.setFlashMode(mapImageCaptureFlashMode())
             watchViewfinder(boundCamera)
             inspectCameraCapabilities(boundCamera)
@@ -4428,7 +4442,9 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     /** Quante immagini al secondo si vedono durante gli zoom, e quanto costano: solo nella versione di prova. */
-    private val screenPace: ScreenPace? by lazy { if (isTrial) ScreenPace(window) else null }
+    private val screenPace: ScreenPace? by lazy {
+        if (isTrial) ScreenPace(window).also { it.onLate = { late -> appDiary?.note("schermo", late) } } else null
+    }
 
     private val zoomMeasured = object : Runnable {
         override fun run() {
@@ -6015,6 +6031,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
             result.get(CaptureResult.CONTROL_AE_STATE)?.let { lastAeState = it }
             result.get(CaptureResult.CONTROL_AWB_STATE)?.let { lastAwbState = it }
             forwardFrameZoom(result, complete = true)
+            if (isTrial) noteLight(result)
         }
     }
 
@@ -6087,6 +6104,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
             result.get(CaptureResult.CONTROL_AE_STATE)?.let { lastAeState = it }
             result.get(CaptureResult.CONTROL_AWB_STATE)?.let { lastAwbState = it }
             lensMoving = result.get(CaptureResult.LENS_STATE) != CaptureResult.LENS_STATE_STATIONARY
+            if (isTrial) noteLight(result)
             lastTelemetryMs = SystemClock.elapsedRealtime()
             if (firstTelemetryMs == 0L) firstTelemetryMs = lastTelemetryMs
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
@@ -6614,6 +6632,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun refreshNow() {
         if (isDestroyed) return
         viewfinderLog?.mode = (if (isVideoMode) currentVideoSubMode.label else currentPhotoMode.label) + if (isFrontCamera) " davanti" else ""
+        appDiary?.state("scelte", choicesForDiary())
         if (screenLit && !isCapturing) dimScreen()
         if (!waitingForReveal && passage == null && pendingRebindRunnable == null) seenMode = modeKey(seenZoom())
         syncModes()
@@ -7581,6 +7600,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (isTrial) seeTouch(ev)
         when (ev.actionMasked) {
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { fingerDown = false; keepStyle() }
             MotionEvent.ACTION_DOWN -> {
@@ -7724,6 +7744,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
     /** Gesto Indietro: con qualcosa di aperto lo chiude, non esce dall'app. Da uno stile applicato si torna al carosello. */
     private val closePanelOnBack = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
+            appDiary?.note("gesto", "indietro")
             when {
                 isMorePageVisible -> setMorePageVisible(false)
                 isSettingsPanelVisible -> setSettingsPanelVisible(false)
@@ -7792,6 +7813,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun notice(text: String, durationMs: Long = 2600L) {
+        appDiary?.note("avviso", text)
         val view = binding.tvNotice
         holdingStill = false
         view.translationY = noticeY * resources.displayMetrics.density
@@ -7807,6 +7829,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun showStatus(msg: String) {
         lastStatus = msg
+        appDiary?.note("stato", msg)
         runOnUiThread { if (!isDestroyed) binding.btnGallery.setTag(R.id.btnGallery, msg) }
     }
 
@@ -8908,6 +8931,10 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
                     exposedAt.compareAndSet(0L, cameraClockNs())
                 }
 
+                override fun onCaptureProcessProgressed(progress: Int) {
+                    if (progress % 25 == 0) appDiary?.note("foto", "il telefono la sta preparando: $progress%")
+                }
+
                 override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
                     shot.saved()
                     endAutoNightShot()
@@ -8983,8 +9010,9 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
                         lastSavedMimeType = "image/jpeg"
                         loadPhotoThumbnail(savedUri)
                     }
-                    shot.ready()
+                    shotLog.done(shot)
                     if (!shutterFreed) isCapturing = false
+                    if (isTrial && savedUri != null) appDiary?.note("foto", "file ${CameraDiagnostics.describePhoto(this@MainActivity, savedUri)}")
                     runOnUiThread {
                         refreshScreen()
                         setQuickShareDockVisible(true, autoHide = true)
@@ -10090,6 +10118,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
             when (event) {
                 is VideoRecordEvent.Start -> {
                     if (activeRecording === recording) recordingBegan = true
+                    appDiary?.note("video", "partito dopo ${SystemClock.elapsedRealtime() - shotAtMs} ms dal tocco, ${filmAsked()}")
                     filmLight?.start(
                         "${SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())} ${currentVideoSubMode.label}" +
                             (if (isFrontCamera) " davanti" else "") + if (quickLight) " (luce svelta)" else "",
@@ -10109,6 +10138,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
                 // Dopo lo stop arriva ancora qualche avviso: il tempo non deve ricomparire
                 is VideoRecordEvent.Status -> if (activeRecording === recording) {
                     showRecordedTime(TimeUnit.NANOSECONDS.toSeconds(event.recordingStats.recordedDurationNanos))
+                    if (isTrial) noteFilm(event.recordingStats.recordedDurationNanos, event.recordingStats.numBytesRecorded)
                 }
                 is VideoRecordEvent.Finalize -> {
                     openRecordings = (openRecordings - 1).coerceAtLeast(0)
@@ -10135,6 +10165,14 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
                         VideoRecordEvent.Finalize.ERROR_FILE_SIZE_LIMIT_REACHED, VideoRecordEvent.Finalize.ERROR_DURATION_LIMIT_REACHED
                     ))
                     if (event.hasError()) shotLog.event("video chiuso con errore ${event.error}")
+                    if (isTrial) {
+                        appDiary?.note("video", String.format(
+                            Locale.US, "finito: %.1f s, %.1f MB, chiuso in %d ms%s", event.recordingStats.recordedDurationNanos / 1e9, event.recordingStats.numBytesRecorded / 1_048_576.0,
+                            SystemClock.elapsedRealtime() - stoppedAtMs, if (stopAsked) "" else ", senza averlo chiesto"
+                        ))
+                        val film = event.outputResults.outputUri
+                        if (usable) diaryFile.run { appDiary?.note("video", "file ${CameraDiagnostics.describeFilm(applicationContext, film)}") }
+                    }
                     if (usable) {
                         val savedUri = event.outputResults.outputUri
                         if (externalCaptureAction == MediaStore.ACTION_VIDEO_CAPTURE) {
@@ -10993,11 +11031,12 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private val steps = java.util.ArrayDeque<String>()
     private var storyKeptMs = 0L
-    private val ownStory: () -> String = { sessionStory() }
+    private val ownStory: () -> String = { appDiary?.let { diaryFile.saveNow(it.take()) }; sessionStory() }
 
     /** Un passo di chi usa l'app (modalità, fotocamera, registrazione), con l'ora. Solo nell'app di prova. */
     private fun step(what: String) {
         if (!isTrial) return
+        appDiary?.note("passo", what)
         synchronized(steps) {
             steps.addLast("${SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())} $what")
             while (steps.size > 60) steps.removeFirst()
@@ -11016,6 +11055,176 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         part("Eventi") { shotLog.eventLines() }
         part("Scatti") { shotLog.lines() }
         part("Luce nei filmati") { filmLight?.lines().orEmpty() }
+    }
+
+    // ---- il registro: vedi [AppDiary]. Tutto ciò che segue lavora solo nell'app di prova
+
+    private val finger = FingerNotes()
+
+    /** Ogni tocco, dal momento in cui il dito si appoggia a quando si alza: su che cosa, quanto è durato, dove è andato. */
+    private fun seeTouch(ev: MotionEvent) {
+        val diary = appDiary ?: return
+        val x = ev.x / dens
+        val y = ev.y / dens
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> finger.down(touchedName(ev.x, ev.y), x, y, ev.eventTime, SystemClock.uptimeMillis() - ev.eventTime)
+            MotionEvent.ACTION_MOVE, MotionEvent.ACTION_POINTER_DOWN -> finger.move(
+                x, y, ev.pointerCount, if (ev.pointerCount > 1) hypot(ev.getX(0) - ev.getX(1), ev.getY(0) - ev.getY(1)) / dens else 0f
+            )
+            MotionEvent.ACTION_UP -> diary.note("dito", finger.up(x, y, ev.eventTime, lost = false))
+            MotionEvent.ACTION_CANCEL -> diary.note("dito", finger.up(x, y, ev.eventTime, lost = true))
+        }
+    }
+
+    /** Il nome di ciò che sta sotto al dito: quello che leggerebbe TalkBack, o quello che ha nella schermata. */
+    private fun touchedName(x: Float, y: Float): String {
+        fun under(view: View, px: Float, py: Float): View? {
+            if (view.visibility != View.VISIBLE || view.alpha < 0.05f || view === binding.gridOverlay) return null
+            if (view is ViewGroup) for (i in view.childCount - 1 downTo 0) {
+                val child = view.getChildAt(i)
+                val cx = px + view.scrollX - child.x
+                val cy = py + view.scrollY - child.y
+                if (cx >= 0f && cy >= 0f && cx < child.width && cy < child.height) under(child, cx, cy)?.let { return it }
+            }
+            return view.takeIf { it.isClickable || !it.contentDescription.isNullOrEmpty() || it === binding.previewView }
+        }
+        val hit = try { under(binding.rootLayout, x, y) } catch (_: Exception) { null } ?: return "niente"
+        if (hit === binding.previewView || hit === binding.focusView) {
+            val at = stageNow
+            return String.format(
+                Locale.US, "immagine al %.0f%% e %.0f%%", ((x / dens - at[0]) / max(1f, at[2] - at[0]) * 100f), ((y / dens - at[1]) / max(1f, at[3] - at[1]) * 100f)
+            )
+        }
+        hit.contentDescription?.toString()?.takeIf { it.isNotEmpty() }?.let { return "\"${it.take(60)}\"" }
+        return try { resources.getResourceEntryName(hit.id) } catch (_: Exception) { hit.javaClass.simpleName }
+    }
+
+    /** Ogni scelta che si può fare nell'app, com'è adesso. */
+    private fun choicesForDiary(): List<AppDiary.Fact> {
+        fun on(value: Boolean) = if (value) "sì" else "no"
+        val zoom = ZoomScale.label(desiredZoomRatio)
+        // Le scelte dei video si leggono solo lì: in Foto costerebbero un'attesa
+        val film = if (!isVideoMode) emptyList() else listOf(
+            AppDiary.Fact("video", "${if (videoTargetSize().first > 1920) "4K" else "Full HD"} a ${realVideoFps()}"),
+            AppDiary.Fact("HDR nei video", if (hevcVideoEnabled) activeVideoHdr.ifEmpty { "chiesto" } else "no"),
+            AppDiary.Fact("stabilizzazione", on(videoSteady))
+        )
+        return film + listOf(
+            AppDiary.Fact("modalità", if (isVideoMode) "Video ${currentVideoSubMode.label}" else currentPhotoMode.label),
+            AppDiary.Fact("fotocamera", if (isFrontCamera) "davanti" else "dietro"),
+            AppDiary.Fact("zoom", zoom, if (zoomAnimator?.isRunning == true || isSmoothZoomLoopRunning) "si muove" else zoom),
+            AppDiary.Fact("formato foto", photoAspectRatio.name.removePrefix("RATIO_").replace('_', ':')),
+            AppDiary.Fact("flash", flashMode.name),
+            AppDiary.Fact("timer", "$timerSeconds s"),
+            AppDiary.Fact("risoluzione piena", on(highResNow())),
+            AppDiary.Fact("RAW", on(rawDngEnabled)),
+            AppDiary.Fact("Ultra HDR", on(ultraHdrEnabled)),
+            AppDiary.Fact("sfocato", portraitBlurLevel.label),
+            AppDiary.Fact("Macro", "${macroChoice.name}${if (macroOn) " accesa" else ""}"),
+            AppDiary.Fact("fuoco lontano", on(farFocus)),
+            AppDiary.Fact("mano", if (handOn) "accesa" else if (handOffered() && isZoomStabilizationActive) "offerta" else "no"),
+            AppDiary.Fact("stile", if (isStylesPanelVisible) "scelta aperta su ${currentLook.label}" else currentLook.label),
+            AppDiary.Fact("comandi a mano", "ISO ${manualIso ?: "auto"}, tempo ${manualShutterNs?.let { "${it / 1_000} us" } ?: "auto"}, fuoco ${manualFocusDist ?: "auto"}, bianco $wbModeIndex, luce $evCompensation, ombre $styleShadowsOffset"),
+            AppDiary.Fact("aperto", when {
+                isMorePageVisible -> "Altre impostazioni"
+                isSettingsPanelVisible -> "impostazioni"
+                isManualVisible -> "controlli manuali"
+                isShareDockVisible -> "condivisione"
+                else -> "niente"
+            }),
+            AppDiary.Fact("griglia", gridMode.label),
+            AppDiary.Fact("tasti volume", volumeKeyAction.label),
+            AppDiary.Fact("Zoom+", on(oneHandZoomEnabled)),
+            AppDiary.Fact("selfie a specchio", on(mirrorSelfies)),
+            AppDiary.Fact("suono", on(shutterSound)),
+            AppDiary.Fact("vibrazione", on(haptics.enabled)),
+            AppDiary.Fact("sta", if (isRecordingNow) "registrando" else if (isCapturing) "scattando" else "aspettando")
+        )
+    }
+
+    private var lightAtMs = 0L
+
+    /** Una volta al secondo: luce, messa a fuoco, lente e bianco. Arriva da un altro filo; si scrive solo ciò che cambia davvero. */
+    private fun noteLight(result: CaptureResult) {
+        val diary = appDiary ?: return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lightAtMs < 1_000L) return
+        lightAtMs = now
+        val facts = ArrayList<AppDiary.Fact>()
+        val iso = (result.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0) * (result.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST) ?: 100) / 100
+        val ms = (result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L) / 1e6
+        if (iso > 0 && ms > 0) facts.add(
+            AppDiary.Fact("luce", String.format(Locale.US, "ISO %d e %.1f ms", iso, ms), ((ln(iso * ms) / ln(2.0)) * 2.0).roundToInt().toString() + "/" + ((ln(ms) / ln(2.0)) * 2.0).roundToInt())
+        )
+        result.get(CaptureResult.LENS_FOCUS_DISTANCE)?.let { d ->
+            facts.add(AppDiary.Fact("a fuoco", if (d < 0.05f) "lontano" else String.format(Locale.US, "%.2f m", 1f / d), (d * 1.5f).roundToInt().toString()))
+        }
+        result.get(CaptureResult.CONTROL_AF_STATE)?.let { af ->
+            facts.add(AppDiary.Fact("messa a fuoco", when (af) {
+                CaptureResult.CONTROL_AF_STATE_PASSIVE_SCAN, CaptureResult.CONTROL_AF_STATE_ACTIVE_SCAN -> "cerca"
+                CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED, CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED -> "trovata"
+                CaptureResult.CONTROL_AF_STATE_PASSIVE_UNFOCUSED, CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED -> "NON trovata"
+                else -> "ferma"
+            }))
+        }
+        result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)?.let { facts.add(AppDiary.Fact("lente", it)) }
+        result.get(CaptureResult.COLOR_CORRECTION_GAINS)?.let { g ->
+            facts.add(AppDiary.Fact("bianco", String.format(Locale.US, "rosso x%.2f blu x%.2f", g.red, g.blue), "${(g.red * 5f).roundToInt()}/${(g.blue * 5f).roundToInt()}"))
+        }
+        (result.get(CaptureResult.SENSOR_FRAME_DURATION) ?: 0L).takeIf { it > 0L }?.let { ns ->
+            val fps = (1e9 / ns).roundToInt()
+            facts.add(AppDiary.Fact("sensore", "$fps immagini al secondo", (fps / 4).toString()))
+        }
+        diary.state("fotocamera", facts)
+    }
+
+    private var stateSeen: LiveData<CameraState>? = null
+
+    /** Ogni volta che la fotocamera si riapre: com'è fatta la sessione, e come sta la fotocamera da lì in poi. */
+    private fun followForDiary(bound: Camera) {
+        val diary = appDiary ?: return
+        zoomFollower?.diary?.onTrip = { diary.note("zoom", it) }
+        diary.note("fotocamera", buildString {
+            append("agganciata ").append(if (isFrontCamera) "davanti" else "dietro")
+            append(", estensione ").append(extensionLabel(activeExtensionMode))
+            append(", mirino ").append(activePreview?.resolutionInfo?.resolution?.toString() ?: "?")
+            imageCapture?.resolutionInfo?.resolution?.let { append(", foto ").append(it) }
+            if (isVideoMode) append(", filmato ").append(filmAsked())
+            append(", mirino ").append(if (isZoomSyncActive || isVideoGlEffectActive) "fluido" else "classico")
+            if (simpleSession) append(", SESSIONE SEMPLICE")
+        })
+        stateSeen?.removeObservers(this)
+        stateSeen = bound.cameraInfo.cameraState.also { live ->
+            live.observe(this) { now -> diary.note("fotocamera", "${now.type}${now.error?.let { " ERRORE ${it.code}" } ?: ""}") }
+        }
+    }
+
+    private var filmNotedS = -1L
+
+    /** Mentre si registra, ogni cinque secondi: quanto è lungo, quanto pesa e con che zoom. */
+    private fun noteFilm(lastedNs: Long, bytes: Long) {
+        val s = lastedNs / 5_000_000_000L
+        if (s == filmNotedS) return
+        filmNotedS = s
+        appDiary?.note("video", String.format(
+            Locale.US, "%d s, %.1f MB, zoom %s, ISO %d e %.1f ms", lastedNs / 1_000_000_000L, bytes / 1_048_576.0, ZoomScale.label(desiredZoomRatio), lastAutoIso, lastAutoExposureNs / 1e6
+        ))
+    }
+
+    private var vitalsAtMs = 0L
+
+    /** Ogni due secondi le righe nuove vanno su file; ogni venti si guarda come sta il telefono. */
+    private val keepDiary = object : Runnable {
+        override fun run() {
+            val diary = appDiary ?: return
+            val now = SystemClock.elapsedRealtime()
+            if (now - vitalsAtMs > 20_000L) {
+                vitalsAtMs = now
+                diaryFile.run { diary.state("telefono", CameraDiagnostics.vitals(applicationContext)) }
+            }
+            diaryFile.run { diaryFile.saveNow(diary.take()) }
+            mainHandler.postDelayed(this, 2_000L)
+        }
     }
 
     /** La misura del video che si è chiesta e quella che la fotocamera ha dato. */
@@ -11059,6 +11268,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
             "Confronto immagini" to (follower?.comparisons ?: "-"),
             "Miniatura oltre 15x" to (if (secondCameraMiniature) "seconda ripresa" else "disegnata dal mirino"),
             "Ultimi zoom" to (follower?.diary?.lines()?.takeIf { it.isNotEmpty() }?.joinToString("") { "\n    $it" } ?: "-"),
+            "Ritmo dello schermo in tutta la sessione" to (screenPace?.whole() ?: "-"),
             "Ritmo degli zoom" to (screenPace?.lines()?.takeIf { it.isNotEmpty() }?.joinToString("") { "\n    $it" } ?: "-"),
             "Lenti imparate" to (follower?.lensMemory?.save()?.ifEmpty { null } ?: "-"),
             "Luce e colori tra le lenti" to (follower?.lensMemory?.describeTints()?.ifEmpty { null } ?: "ancora nessuna misura"),
@@ -11101,7 +11311,8 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         val rear = if (!isFrontCamera) activeBoundCameraId else null
         runPhotoJob {
             val uri = try {
-                val report = CameraDiagnostics.buildReport(this, session)
+                appDiary?.let { diaryFile.saveNow(it.take()) }
+                val report = CameraDiagnostics.buildReport(this, session) + "\n== Registro di tutto ciò che è successo ==\n" + diaryFile.read()
                 if (rear != null && CameraFacts.nightTakesFocus(this, rear)) runOnUiThread {
                     nightTakesFocus = true
                     getSharedPreferences("gcampro_prefs", Context.MODE_PRIVATE).edit().putString("night_focus", Build.FINGERPRINT).apply()

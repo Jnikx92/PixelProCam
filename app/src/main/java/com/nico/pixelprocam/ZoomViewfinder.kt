@@ -847,7 +847,7 @@ class ZoomViewfinder(name: String, private val painter: ZoomPainter? = null) {
     }
 
     private fun note(nowNs: Long) {
-        if (compositor.known) diary.frame(nowNs, compositor.shownLog, askedNs, compositor.upscale)
+        if (compositor.known) diary.frame(nowNs, compositor.shownLog, askedNs, compositor.upscale, compositor.inRush, compositor.onBack)
     }
 
     private fun ensureGl(): Boolean {

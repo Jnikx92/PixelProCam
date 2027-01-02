@@ -125,17 +125,59 @@ object CameraDiagnostics {
                     (if (power.isPowerSaveMode) ", RISPARMIO ENERGETICO ACCESO" else "")
             },
             "Temperatura" to read {
-                val power = context.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
-                val state = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) when (power.currentThermalStatus) {
-                    android.os.PowerManager.THERMAL_STATUS_NONE -> "normale"
-                    android.os.PowerManager.THERMAL_STATUS_LIGHT -> "tiepido"
-                    android.os.PowerManager.THERMAL_STATUS_MODERATE -> "caldo, il telefono comincia a rallentare"
-                    else -> "molto caldo (${power.currentThermalStatus})"
-                } else "?"
-                val room = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) power.getThermalHeadroom(0) else Float.NaN
-                state + if (room.isNaN()) "" else String.format(Locale.US, ", %.0f%% del limite", room * 100)
+                val room = warmth(context)
+                heat(context) + if (room.isNaN()) "" else String.format(Locale.US, ", %.0f%% del limite", room * 100)
             }
         )
+    }
+
+    private fun heat(context: Context): String {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return "?"
+        val power = context.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+        return when (power.currentThermalStatus) {
+            android.os.PowerManager.THERMAL_STATUS_NONE -> "normale"
+            android.os.PowerManager.THERMAL_STATUS_LIGHT -> "tiepido"
+            android.os.PowerManager.THERMAL_STATUS_MODERATE -> "caldo, il telefono comincia a rallentare"
+            else -> "molto caldo (${power.currentThermalStatus})"
+        }
+    }
+
+    /** Quanto manca al punto in cui il telefono rallenta per il calore: 1 = ci siamo. */
+    private fun warmth(context: Context): Float =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) (context.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager).getThermalHeadroom(0) else Float.NaN
+
+    /** Batteria, calore, memoria e spazio: nel registro dell'app di prova si riscrivono solo quando cambiano davvero. */
+    fun vitals(context: Context): List<AppDiary.Fact> {
+        val out = ArrayList<AppDiary.Fact>()
+        fun add(name: String, read: () -> AppDiary.Fact?) { try { read()?.let { out.add(it) } } catch (_: Exception) { } }
+        val battery = try { context.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED)) } catch (_: Exception) { null }
+        if (battery != null) {
+            val level = battery.getIntExtra("level", -1)
+            val full = battery.getIntExtra("scale", 100).coerceAtLeast(1)
+            out.add(AppDiary.Fact("batteria", "${level * 100 / full}%"))
+            val warm = battery.getIntExtra("temperature", 0) / 10f
+            out.add(AppDiary.Fact("batteria a", String.format(Locale.US, "%.1f gradi", warm), (warm / 1.5f).toInt().toString()))
+            out.add(AppDiary.Fact("in carica", if (battery.getIntExtra("plugged", 0) != 0) "sì" else "no"))
+        }
+        add("calore") { AppDiary.Fact("telefono", heat(context)) }
+        add("limite") {
+            warmth(context).takeIf { !it.isNaN() }?.let { AppDiary.Fact("calore", String.format(Locale.US, "%.0f%% del limite", it * 100), (it * 10f).toInt().toString()) }
+        }
+        add("memoria") {
+            val run = Runtime.getRuntime()
+            val used = (run.totalMemory() - run.freeMemory() + android.os.Debug.getNativeHeapAllocatedSize()) / 1_048_576L
+            AppDiary.Fact("memoria usata", "$used MB", (used / 120L).toString())
+        }
+        add("libera") {
+            val info = android.app.ActivityManager.MemoryInfo()
+            context.getSystemService(android.app.ActivityManager::class.java).getMemoryInfo(info)
+            AppDiary.Fact("memoria libera del telefono", "${info.availMem / 1_048_576L} MB${if (info.lowMemory) " (SCARSA)" else ""}", "${info.availMem / 1_073_741_824L}${info.lowMemory}")
+        }
+        add("spazio") {
+            val free = android.os.StatFs(Environment.getDataDirectory().path).availableBytes / 1_073_741_824L
+            AppDiary.Fact("spazio libero", "$free GB", (free / 5L).toString())
+        }
+        return out
     }
 
     fun saveToDownloads(context: Context, report: String): Uri? {
@@ -284,33 +326,46 @@ object CameraDiagnostics {
         val out = ArrayList<String>()
         val video = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
         context.contentResolver.query(
-            video, arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.SIZE),
+            video, arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME),
             "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?", arrayOf("GCAMPRO_VID_%"), "${MediaStore.MediaColumns.DATE_ADDED} DESC"
         )?.use { c ->
-            while (c.moveToNext() && out.size < 4) {
-                val reader = android.media.MediaMetadataRetriever()
-                try {
-                    reader.setDataSource(context, android.content.ContentUris.withAppendedId(video, c.getLong(0)))
-                    fun get(key: Int): Long = reader.extractMetadata(key)?.toLongOrNull() ?: 0L
-                    val ms = get(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION).coerceAtLeast(1L)
-                    val frames = get(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)
-                    out.add(
-                        String.format(
-                            Locale.US, "%s: %dx%d, %.1f immagini al secondo, %.0f s, %.0f Mbit/s", c.getString(1),
-                            get(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH), get(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT),
-                            frames * 1000.0 / ms, ms / 1000.0, c.getLong(2) * 8.0 / ms / 1000.0
-                        )
-                    )
-                } catch (e: Exception) {
-                    out.add("${c.getString(1)}: non leggibile")
-                } finally {
-                    reader.release()
-                }
-            }
+            while (c.moveToNext() && out.size < 4) out.add("${c.getString(1)}: ${describeFilm(context, android.content.ContentUris.withAppendedId(video, c.getLong(0)))}")
         }
         out.ifEmpty { listOf("nessuno") }
     } catch (e: Exception) {
         listOf("non leggibili: ${e.javaClass.simpleName}")
+    }
+
+    /** Misura, ritmo, durata, peso e codifica di un filmato. */
+    fun describeFilm(context: Context, film: Uri): String {
+        val reader = android.media.MediaMetadataRetriever()
+        return try {
+            reader.setDataSource(context, film)
+            fun get(key: Int): Long = reader.extractMetadata(key)?.toLongOrNull() ?: 0L
+            val ms = get(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION).coerceAtLeast(1L)
+            val frames = get(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)
+            val bytes = context.contentResolver.openAssetFileDescriptor(film, "r")?.use { it.length } ?: 0L
+            String.format(
+                Locale.US, "%dx%d, %.1f immagini al secondo, %.1f s, %.0f Mbit/s, %.1f MB%s",
+                get(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH), get(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT),
+                frames * 1000.0 / ms, ms / 1000.0, bytes * 8.0 / ms / 1000.0, bytes / 1_048_576.0,
+                if (reader.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == "yes") ", con audio" else ", senza audio"
+            )
+        } catch (e: Exception) {
+            "non leggibile (${e.javaClass.simpleName})"
+        } finally {
+            try { reader.release() } catch (_: Exception) { }
+        }
+    }
+
+    /** Misura e peso di una foto appena salvata. */
+    fun describePhoto(context: Context, photo: Uri): String = try {
+        val bytes = context.contentResolver.openAssetFileDescriptor(photo, "r")?.use { it.length } ?: 0L
+        val size = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(photo)?.use { android.graphics.BitmapFactory.decodeStream(it, null, size) }
+        String.format(Locale.US, "%dx%d, %.1f MB", size.outWidth, size.outHeight, bytes / 1_048_576.0)
+    } catch (e: Exception) {
+        "non leggibile (${e.javaClass.simpleName})"
     }
 
     private fun extensionName(type: Int): String = when (type) {

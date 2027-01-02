@@ -52,11 +52,15 @@ class ShotLog {
         }
     }
 
+    /** Solo nell'app di prova: ogni fatto appena succede, con di che si tratta. */
+    @Volatile var tell: ((String, String) -> Unit)? = null
+
     private val shots = ArrayDeque<Shot>()
     private val events = ArrayDeque<String>()
 
     /** Problemi e ripieghi della fotocamera, per capire dopo cosa è successo. */
     fun event(text: String) {
+        tell?.invoke("fotocamera", text)
         val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
         synchronized(events) {
             events.addLast("$stamp $text")
@@ -71,7 +75,14 @@ class ShotLog {
         val shot = Shot(label)
         shots.addLast(shot)
         while (shots.size > MAX_SHOTS) shots.removeFirst()
+        tell?.invoke("foto", "scatto $label")
         return shot
+    }
+
+    /** La foto è finita del tutto: nel registro va la sua riga intera. */
+    fun done(shot: Shot) {
+        shot.ready()
+        tell?.invoke("foto", "pronta ${synchronized(this) { describe(shot) }}")
     }
 
     /** Metadati di ogni foto a piena risoluzione, compresi gli scatti extra della fusione. */
@@ -109,9 +120,11 @@ class ShotLog {
      * fotogrammi precedenti al tocco.
      */
     @Synchronized
-    fun lines(): List<String> = shots.map { s ->
+    fun lines(): List<String> = shots.map { describe(it) }
+
+    private fun describe(s: Shot): String {
         val sensor = if (s.lagsMs.isEmpty()) "?" else s.lagsMs.joinToString("/") { String.format(Locale.US, "%.0f", it) }
-        buildString {
+        return buildString {
             append(s.label)
             append(" | invio ").append(delta(s, s.sentMs))
             append(" sensore ").append(sensor)
