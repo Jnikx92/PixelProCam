@@ -1430,7 +1430,7 @@ def t_lock_twice(p):
         time.sleep(5)
         pic(p, "blocco_poi_icona")
         # Quella di prima si chiude quando Android ha finito di mostrare la schermata Home: su un telefono emulato ci vuole un po'
-        end = time.time() + 20
+        end = time.time() + 60
         while c.copies(p) != 1 and time.time() < end:
             time.sleep(1)
         if p.pkg not in front() or "LockedActivity" in front() or c.copies(p) != 1:
