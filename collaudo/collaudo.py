@@ -2326,6 +2326,13 @@ def main():
             pass
         if cr:
             state = "CRASH"
+            # Se non rispondeva, Android ha scritto che cosa stava facendo ogni filo
+            try:
+                last = p.sh("ls -t /data/anr | head -1").strip()
+                if last:
+                    p.pull("/data/anr/" + last, os.path.join(a.out, f"blocco_{len(results):02d}.txt"))
+            except Exception:
+                pass
             for k, c in enumerate(cr):
                 with open(os.path.join(a.out, f"crash_{len(results):02d}_{k}.txt"), "w") as fh:
                     fh.write(c)
