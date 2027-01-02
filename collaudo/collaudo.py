@@ -1770,6 +1770,29 @@ def t_video_home(p):
     return f"video interrotto salvato {where}: " + vfmt(v)
 
 
+@test("Uscita durante un video e subito un altro video, 12 volte", "tante")
+def t_video_home_many(p):
+    p.fresh(clear=True)
+    to_video(p)
+    bad = []
+    for k in range(12):
+        before = p.media("video")
+        p.tap("btnShutter", settle=2.0)
+        if not wait_recorded(p, 2, time.time() + 25):
+            bad.append(f"{k + 1}: la registrazione non parte")
+            p.tap("btnShutter", settle=2.0)
+            p.wait_new(before, "video", sec=6)
+        p.sh("input keyevent HOME")
+        time.sleep((0.4, 2.5, 5.0)[k % 3])
+        p.start(3)
+        p.vf = None
+        p.check_live(f"rientro {k + 1}", 15)
+        p.wait_new(before, "video", sec=10)
+    if bad:
+        raise Fail("; ".join(bad))
+    return "12 su 12"
+
+
 @test("Uscita dall'app col dito sullo scatto", "video")
 def t_quick_home(p):
     """Uscendo mentre lo scatto è premuto, al rientro si deve poter fotografare."""

@@ -1,5 +1,6 @@
 package com.nico.pixelprocam
 
+import android.util.Log
 import androidx.camera.core.CameraEffect
 import androidx.camera.core.SurfaceOutput
 import androidx.camera.core.SurfaceProcessor
@@ -40,9 +41,14 @@ open class ZoomSurfaces(final override val viewfinder: ZoomViewfinder) : Surface
 
     override fun onOutputSurface(surfaceOutput: SurfaceOutput) {
         val output = try {
-            val surface = surfaceOutput.getSurface(executor) { closeOutput(surfaceOutput) }
-            val size = surfaceOutput.size
             val recording = (surfaceOutput.targets and CameraEffect.VIDEO_CAPTURE) != 0
+            val surface = surfaceOutput.getSurface(executor) {
+                if (recording) Log.i("GcamPro", "filmato: CameraX richiede la superficie ${surfaceOutput.hashCode()}")
+                closeOutput(surfaceOutput)
+                if (recording) Log.i("GcamPro", "filmato: superficie ${surfaceOutput.hashCode()} restituita")
+            }
+            if (recording) Log.i("GcamPro", "filmato: superficie ${surfaceOutput.hashCode()} ricevuta")
+            val size = surfaceOutput.size
             viewfinder.openOutput(surface, size.width, size.height, recording) { out, input ->
                 surfaceOutput.updateTransformMatrix(out, input)
             }
