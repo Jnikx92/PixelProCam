@@ -48,6 +48,8 @@ class ZoomCompositor(
         private const val CROSSING_TIMEOUT_NS = 90_000_000L
         /** Quando si sa già dove va la lente nuova basta poco: nel frattempo si resta su quella di prima. */
         private const val LEAP_TIMEOUT_NS = 40_000_000L
+        /** Per tanto tempo una lente appena accesa può riprendere troppo chiaro o troppo scuro. */
+        private const val YOUNG_LENS_NS = 450_000_000L
         /** Una lente appena accesa che ingrandisce così tanto di più o di meno (ln) del dichiarato non è pronta; dopo questo tempo lo è. */
         private const val ODD_SCALE = 0.06
         /** La prima volta che la si vede, di quanto sbaglia il dichiarato non si sa ancora. */
@@ -122,7 +124,7 @@ class ZoomCompositor(
         private const val BACK_FADE_S = 0.10
         /** Di quanto (ln) lo schermo è più largo dell'immagine dal vivo quando comincia a prendere la luce dello sfondo, e quando l'ha presa. */
         private const val BENDS_FROM = 0.05
-        private const val BENT = 0.85
+        private const val BENT = 0.60
         private const val BEND_S = 0.06
         // Il fotogramma di riferimento: fin dove ci si può spostare, e per quanto tempo vale
         private const val ANCHOR_REACH = 0.30
@@ -1463,6 +1465,8 @@ class ZoomCompositor(
     private var enteringTs = 0L
     private var enteringNs = 0L
     private var enteringOdd = false
+    /** Da quale fotogramma riprende la lente in uso. */
+    private var enteredTs = 0L
     /** Fotogrammi di una lente appena accesa scartati perché il loro ingrandimento non era quello dichiarato. */
     @Volatile var oddFrames = 0
         private set
@@ -1679,7 +1683,7 @@ class ZoomCompositor(
         finishNudge()
         mini.offer(
             s.picture.texture, width, height, s.ts, s.zoom, s.zoom + s.shift, s.x, s.y, s.tone, moving, s.lens?.takeIf { toldLens(it) }, whiteOf(s),
-            shown = if (backedNs != 0L) look.back else 0
+            shown = if (backedNs != 0L) look.back else 0, young = s.ts - enteredTs in 0L..YOUNG_LENS_NS
         ) { w, h ->
             picture(w, h).let { intArrayOf(it.texture, it.fbo) }
         }
@@ -2145,6 +2149,7 @@ class ZoomCompositor(
 
     /** Da questo fotogramma in poi la vista è un'altra. */
     private fun enter(s: Slot) {
+        enteredTs = s.ts
         s.view = ++views
         s.label = labelFor(s)
         entering = ""

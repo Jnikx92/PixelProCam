@@ -221,7 +221,7 @@ class ZoomMiniature {
      */
     fun offer(
         texture: Int, w: Int, h: Int, ts: Long, zoom: Double, log: Double, x: Double, y: Double, tone: DoubleArray, moving: Boolean,
-        lens: String? = null, white: DoubleArray? = null, shown: Int = 0, picture: (Int, Int) -> IntArray
+        lens: String? = null, white: DoubleArray? = null, shown: Int = 0, young: Boolean = false, picture: (Int, Int) -> IntArray
     ) {
         val i = TOPS.indexOfFirst { zoom + unitLog <= it }
         if (i < 0) return
@@ -236,6 +236,8 @@ class ZoomMiniature {
         if (k.filled) {
             // È sullo schermo, e tra un attimo la si congela per passare al fotogramma dal vivo: riscritta adesso si vedrebbe un lampo
             if (k.texture == shown) return
+            // La lente appena accesa sta ancora cercando la luce: se ce n'è già una larga uguale, e buona, si tiene quella
+            if (young && ts - k.goodTs in 0L..BACK_FRESH_NS && abs(log - k.log) < 0.06) return
             if (!moving && ts - k.ts in 0L..REFRESH_NS) return
             // Chi si avvicina non perde la più larga, finché si sa dove sta
             if (log > k.log + SAME_WIDTH && ts - k.goodTs in 0L..BACK_FRESH_NS) return
@@ -421,8 +423,10 @@ class ZoomMiniature {
     /** Come [confirm], ma solo per la luminosità: la scena è troppo uniforme per dire se combacia ancora. */
     fun relight(index: Int, tone: DoubleArray) {
         val k = kept[index] ?: return
-        // La prima volta tutta insieme, poi un po' per volta: una misura sola può essere imprecisa
-        val part = if (k.lit) 0.35 else 1.0
+        // La prima volta tutta insieme, poi un po' per volta: una misura sola può essere imprecisa. Ma se è cambiato parecchio è stata
+        // l'esposizione automatica: arrivandoci piano, chi intanto si allargava vedeva una cornice più chiara attorno all'immagine
+        val gap = (0..2).maxOf { c -> abs(tone[c] - k.tone[c]) }
+        val part = if (k.lit) 0.35 + 0.65 * ((gap - 0.05) / 0.10).coerceIn(0.0, 1.0) else 1.0
         k.lit = true
         val d = DoubleArray(3) { c -> (tone[c] - k.tone[c]) * part }
         for (i in 0..index) kept[i]?.let { for (c in 0..2) it.tone[c] += d[c] }
