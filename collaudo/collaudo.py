@@ -2292,8 +2292,13 @@ def t_monkey(p):
     out = []
     if p.fast:
         p.fast.close()
-    for seed in range(1, 1 + max(1, p.monkey // 1500)):
-        r = p.sh(f"monkey -p {p.pkg} -s {seed} --throttle 90 --pct-syskeys 0 --pct-appswitch 2 --pct-anyevent 2 -v 1500", 600)
+    # Ogni giro tocchi diversi: con gli stessi di sempre non si trova mai niente di nuovo. Il seme sta nell'esito, per ripeterli
+    base = int(os.environ.get("SEME", "0")) or int(time.time()) % 1_000_000
+    # Solo ciò che fanno le dita (tocchi, strisciate, due dita), il tasto indietro e i salti ad altre app
+    mix = "--pct-touch 48 --pct-motion 26 --pct-pinchzoom 12 --pct-majornav 5 --pct-appswitch 3 --pct-rotation 2 --pct-anyevent 4 " \
+        "--pct-trackball 0 --pct-nav 0 --pct-syskeys 0 --pct-flip 0 --pct-permission 0"
+    for seed in range(base, base + max(1, p.monkey // 1500)):
+        r = p.sh(f"monkey -p {p.pkg} -s {seed} --throttle 90 {mix} -v 1500", 600)
         fin = "Monkey finished" in r
         bad = re.search(r"// (CRASH|NOT RESPONDING).*", r)
         out.append(f"serie {seed}: {'1500 tocchi, nessun blocco' if fin and not bad else 'INTERROTTA ' + (bad.group(0) if bad else '')}")
