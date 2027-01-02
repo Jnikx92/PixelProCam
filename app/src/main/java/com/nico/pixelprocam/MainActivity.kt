@@ -4627,9 +4627,12 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
-    /** La mano può tenere ferma l'immagine in questa modalità: nei video e in Ritratto no, come nella Fotocamera Pixel. */
-    private fun handOffered(): Boolean = !isFrontCamera && !isVideoMode && !isQuickVideoRebindSession && !isDualStreamZoomActive &&
-        !rawDngEnabled && (currentPhotoMode == PhotoMode.STANDARD || currentPhotoMode == PhotoMode.NIGHT) && viewfinderMagnifies()
+    /** In questa modalità la mano ha il suo posto accanto alla barra: nei video e in Ritratto no, come nella Fotocamera Pixel. */
+    private fun handBelongs(): Boolean = !isFrontCamera && !isVideoMode && !rawDngEnabled &&
+        (currentPhotoMode == PhotoMode.STANDARD || currentPhotoMode == PhotoMode.NIGHT)
+
+    /** E può tenere ferma l'immagine adesso. */
+    private fun handOffered(): Boolean = handBelongs() && !isQuickVideoRebindSession && !isDualStreamZoomActive && viewfinderMagnifies()
 
     /**
      * Zoom da chiedere alla fotocamera per mostrare [hardware]: da 10x in su un po' più largo, perché attorno a ciò che si
@@ -5575,6 +5578,11 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         zoomFollower?.hand = offered && handOn
         binding.btnZoomStabilization.on = handOn
         binding.zoomMinimapView.isStabilized = offered && handOn
+        // Dove c'è la mano la barra le ha già fatto posto: mai l'una senza l'altra
+        if (offered && !binding.zoomBar.hand) {
+            binding.zoomBar.hand = true
+            placeZoomBar()
+        }
         fadeTo(binding.btnZoomStabilization, offered)
     }
 
@@ -6510,6 +6518,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         if (!waitingForReveal && passage == null && pendingRebindRunnable == null) seenMode = modeKey(seenZoom())
         syncModes()
         syncZoomBar()
+        syncHand()
         syncShutter()
         syncBadges()
         syncButtons()
@@ -6576,7 +6585,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         val last = if (isVideoMode) 5.35f else 10.05f
         val stops = getActiveZoomMilestones().filter { it <= last && it <= most + 0.05f }.ifEmpty { listOf(1f) }
         binding.zoomBar.scale = ZoomScale(stops.toFloatArray(), max(most, stops.last()))
-        binding.zoomBar.hand = most >= HoldStill.FROM && handOffered()
+        binding.zoomBar.hand = most >= HoldStill.FROM && handBelongs()
         placeZoomBar()
         showZoom()
     }
