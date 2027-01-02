@@ -10,7 +10,6 @@ Usa gli attrezzi di collaudo.py; le fotografie a piena misura vanno in <out>/sch
 import os
 import re
 import sys
-import threading
 import time
 
 import numpy as np
@@ -749,12 +748,16 @@ def t_styles(p):
         time.sleep(1.8)
         applied(p, "Vaniglia")
     # Di lato col dito: si torna al carosello e si continua a scorrere
-    # Un gesto svelto: se il telefono emulato disegna due immagini al secondo, uno lento sembra un dito fermo, che blocca il fuoco
-    p.swipe((l + r) // 2 + int(80 * d), y, (l + r) // 2 - int(90 * d), y, 260)
-    time.sleep(2.5)
-    pic(p, "vetro_a_meta")
-    if not p.find("styleTitles"):
+    # Quando il telefono emulato disegna due immagini al secondo, un gesto lento gli sembra un dito fermo e uno svelto un tocco: si riprova
+    for ms in (700, 1200, 260, 900, 1800):
+        p.swipe((l + r) // 2 + int(80 * d), y, (l + r) // 2 - int(90 * d), y, ms)
+        time.sleep(2.5)
+        if p.find("styleTitles"):
+            break
+        time.sleep(2)
+    else:
         raise Fail("riprendendo a scorrere il carosello non torna")
+    pic(p, "vetro_a_meta")
     pic(p, "stile_dopo_il_dito")
     now = [n.desc for n in p.dump() if n.desc.startswith("Stile ") and n.selected]
     if now and now != ["Stile Editorial"]:
