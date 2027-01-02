@@ -81,6 +81,12 @@ class LockedActivity : MainActivity() {
         slept = false
     }
 
+    /** Due colpi al tasto di accensione con la fotocamera già aperta: il primo spegne, il secondo la richiede. Resta. */
+    override fun onNewIntent(intent: Intent) {
+        slept = false
+        super.onNewIntent(intent)
+    }
+
     override fun onPause() {
         slept = !isLit && SystemClock.elapsedRealtime() - resumedMs > SETTLED_MS
         super.onPause()

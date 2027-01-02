@@ -1404,6 +1404,45 @@ def t_lock(p):
         time.sleep(2)
 
 
+@test("Dal blocco, due colpi al tasto di accensione: la fotocamera si apre, e resta aperta", "blocco")
+def t_lock_double(p):
+    """Il primo colpo spegne lo schermo, il secondo apre la fotocamera: lo spegnimento non deve richiuderla, nemmeno se l'avviso arriva tardi."""
+    fresh(p)
+    p.stop()
+
+    def front():
+        return p.sh("dumpsys window | grep mCurrentFocus").strip()
+
+    ask = f"am start -a android.media.action.STILL_IMAGE_CAMERA_SECURE -p {p.pkg}"
+    try:
+        p.sh("locksettings set-pin 1234")
+        p.sh("input keyevent SLEEP")
+        time.sleep(3)
+        p.sh("input keyevent WAKEUP")
+        time.sleep(3)
+        for k in range(4):
+            # La prima volta l'app è chiusa, poi è già aperta sopra il blocco
+            p.sh(f"input keyevent SLEEP; input keyevent WAKEUP; {ask}")
+            for after in (6, 12):
+                time.sleep(6)
+                if "LockedActivity" not in front():
+                    time.sleep(3)
+                    if "LockedActivity" not in front():
+                        pic(p, f"blocco_due_colpi_{k}")
+                        raise Fail(f"volta {k + 1}, dopo {after} s: davanti non c'è la fotocamera, ma {front()[-80:]}")
+        p.vf = None
+        p.check_live("aperta con due colpi", 20)
+        good_photo(p, p.shoot()[0])
+        # Un avviso arrivato mezzo minuto dopo non deve chiuderla
+        time.sleep(30)
+        if "LockedActivity" not in front():
+            raise Fail("dopo mezzo minuto la fotocamera si è chiusa da sola")
+        return "4 volte su 4"
+    finally:
+        p.sh("locksettings clear --old 1234; input keyevent WAKEUP; wm dismiss-keyguard")
+        time.sleep(2)
+
+
 @test("Dal blocco alla galleria e poi a casa: la volta dopo si riapre la fotocamera, e dall'icona una schermata sola", "blocco")
 def t_lock_twice(p):
     for _ in range(6):
