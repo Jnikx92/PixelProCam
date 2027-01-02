@@ -42,6 +42,8 @@ class RoundButton @JvmOverloads constructor(context: Context, attrs: AttributeSe
     private val swap = Spring(1f, 260f, 26f)
     private var past: Glyph? = null
     private var pastSize = 0f
+    /** Da che parte girano le icone che si scambiano: 1 in senso orario, -1 al contrario. */
+    var swirl = 1f
     /** Quanto il tasto con le freccette si è allungato, e da che parte pendono: 1 in su, -1 in giù. */
     private val stretch = Spring(0f, 420f, 26f)
     private val lean = Spring(0f, 520f, 40f)
@@ -175,8 +177,8 @@ class RoundButton @JvmOverloads constructor(context: Context, attrs: AttributeSe
             val k = swap.value.coerceIn(0f, 1f)
             val gone = 1f - min(1f, k * 2.2f)
             val come = min(1f, k * 1.8f)
-            if (gone > 0f) old.draw(canvas, w / 2f, h / 2f, pastSize * density * (1f - 0.5f * k), fade(ink, gone), 130f * k)
-            glyph?.draw(canvas, w / 2f, h / 2f, glyphSize * density * (0.5f + 0.5f * swap.value), fade(ink, come), 90f * (swap.value - 1f))
+            if (gone > 0f) old.draw(canvas, w / 2f, h / 2f, pastSize * density * (1f - 0.5f * k), fade(ink, gone), 130f * k * swirl)
+            glyph?.draw(canvas, w / 2f, h / 2f, glyphSize * density * (0.5f + 0.5f * swap.value), fade(ink, come), 90f * (swap.value - 1f) * swirl)
         } else if (word == null) {
             glyph?.draw(canvas, w / 2f, h / 2f, glyphSize * density, ink, spin.value)
         } else {

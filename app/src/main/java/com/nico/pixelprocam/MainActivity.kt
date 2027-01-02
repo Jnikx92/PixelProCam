@@ -6189,7 +6189,8 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun setupScreen() {
         val b = binding
-        b.btnStylesToggle.apply { glyph = Glyphs.styles; glyphSize = 28f }
+        // I due tasti ai lati sono speculari: quello di sinistra gira al contrario
+        b.btnStylesToggle.apply { glyph = Glyphs.styles; glyphSize = 28f; swirl = -1f }
         b.btnCameraSettings.apply { glyph = Glyphs.gear; glyphSize = 27f }
         b.btnQuickShareToggle.glyph = Glyphs.share
         b.btnSwitchCamera.apply { glyph = Glyphs.flip; glyphSize = 27f }
@@ -6724,17 +6725,18 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         fadeTo(b.btnOneHandZoom, oneHandZoomEnabled && !(isQuickVideoRecording && !isQuickVideoLocked))
         b.btnQuickShareToggle.on = isShareDockVisible
         b.btnGallery.isEnabled = !quiet
+        // Come la rotella: finché il vetro degli stili è aperto il tasto è una X, che dice che di lì si chiude
         b.btnStylesToggle.apply {
-            glyph = if (manual) Glyphs.close else Glyphs.styles
-            glyphSize = if (manual) 24f else 28f
+            val closes = manual || isStylesPanelVisible
             on = (isStylesPanelVisible || styleApplied) && !manual
-            dot = !manual && styleApplied
+            dot = styleApplied && !closes
             contentDescription = when {
                 manual -> "Chiudi i controlli manuali"
                 isStylesPanelVisible -> "Chiudi gli stili"
                 styleApplied -> "Stili: ${currentLook.label}"
                 else -> "Stili"
             }
+            if (closes) morphTo(Glyphs.close, 24f) else morphTo(Glyphs.styles, 28f)
         }
         b.zoomBar.isEnabled = true
         // La stessa rotella apre e chiude: aperta diventa una X
