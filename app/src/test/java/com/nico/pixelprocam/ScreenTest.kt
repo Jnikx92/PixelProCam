@@ -274,8 +274,8 @@ class ScreenTest {
         // Il Pixel 11 Pro XL di Nico, nei video: prima avanzavano 110 dp tutti in fondo
         val pixel = stage(screens[1])
         val tall = pixel.wide[3] - pixel.hole
-        assertEquals("righe nei video", 64f, SheetShape.pageRow(tall, 8, 1), 0.01f)
-        assertTrue("aria nei video", SheetShape.pageAir(tall, 8, 1) in 8f..24f)
+        assertEquals("righe nei video", 66f, SheetShape.pageRow(tall, 8, 1), 0.01f)
+        assertTrue("aria nei video (${SheetShape.pageAir(tall, 8, 1)})", SheetShape.pageAir(tall, 8, 1) in 8f..24f)
         assertEquals("righe in 4:3", 52.4f, SheetShape.pageRow(pixel.photo[3] - pixel.photo[1], 8, 1), 1f)
         assertEquals("in 4:3 niente aria in più", 0f, SheetShape.pageAir(pixel.photo[3] - pixel.photo[1], 8, 1), 0.01f)
     }

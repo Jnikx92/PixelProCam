@@ -6700,7 +6700,8 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         val manual = isManualVisible
         for (view in listOf(b.btnGallery, b.btnSwitchCamera)) fadeTo(view, !quiet)
         fadeTo(b.btnQuickShareToggle, !quiet)
-        fadeTo(b.btnStylesToggle, !quiet)
+        // Nei video lo stesso tasto serve solo a chiudere i controlli manuali
+        fadeTo(b.btnStylesToggle, !quiet && (stylesOffered() || manual))
         fadeTo(b.primaryModeSwitch, !quiet && !manual)
         fadeTo(b.btnCameraSettings, !quiet && !manual)
         fadeTo(b.manualTools, !quiet && manual)
@@ -7152,8 +7153,11 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
      * Apre il carosello degli stili o lo chiude. Uno stile resta solo se lo si applica toccandolo: chiudendo senza toccare si torna ai
      * colori veri, e riaprendo il carosello quello applicato torna una scelta tra le altre (voluto da Nico, 1/1/2027).
      */
+    /** Gli stili sono delle foto: Foto, Ritratto e Notturna, dietro e davanti. I video tengono i loro colori (richiesta del 2/1/2027). */
+    private fun stylesOffered(): Boolean = !isVideoMode
+
     private fun setStylesPanelVisible(visible: Boolean, sameSession: Boolean = true) {
-        if (isStylesPanelVisible == visible) return
+        if (isStylesPanelVisible == visible || (visible && !stylesOffered())) return
         isStylesPanelVisible = visible
         glassHeld = false
         if (visible) {

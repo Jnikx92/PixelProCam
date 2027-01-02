@@ -181,7 +181,7 @@ class SheetShape {
 
         /** La pagina "Altro": intestazione, righe (la più alta e la più bassa), quanto sono più basse le ultime, versione dell'app. */
         const val BAR = 46f
-        const val PAGE_ROW = 64f
+        const val PAGE_ROW = 66f
         const val PAGE_LEAST = 44f
         const val PAGE_LESS = 5f
         const val ABOUT = 26f
