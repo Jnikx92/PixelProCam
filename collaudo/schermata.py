@@ -73,9 +73,13 @@ def places(p, nodes=None):
 
 def picture(p, nodes=None):
     n = p.find("viewfinderCard", nodes)
-    if not n:
-        raise Fail("mirino non presente")
-    return n.l, n.t, n.r, n.b
+    # Con qualcosa che si muove sempre, come le freccette degli stili, sul telefono emulato la lettura della schermata ogni tanto va a vuoto
+    for _ in range(5):
+        if n:
+            return n.l, n.t, n.r, n.b
+        time.sleep(1.5)
+        n = p.find("viewfinderCard")
+    raise Fail("mirino non presente")
 
 
 def same_places(p, where, first):
