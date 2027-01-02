@@ -2253,6 +2253,134 @@ def t_monkey(p):
     return "; ".join(out)
 
 
+@test("Maratona: azioni di tutti i giorni in ordine sparso, di corsa", "maratona")
+def t_marathon(p):
+    """
+    Come una persona impaziente: cambia modalità, gira la fotocamera, scatta, registra, esce a metà, spegne lo schermo, rientra. Ogni
+    tanto si controlla che l'app sia ancora in piedi: davanti, mirino vivo, una foto che arriva e un filmato che si salva.
+    """
+    import random
+    seed = int(os.environ.get("SEME", "0")) or int(time.time()) % 100000
+    rnd = random.Random(seed)
+    p.fresh(clear=True)
+    p.check_live("avvio", 20)
+
+    def places():
+        out = {}
+        for rid in ("btnPrimaryPhoto", "btnPrimaryVideo", "btnSwitchCamera", "btnShutter", "btnCameraSettings", "btnStylesToggle", "btnOneHandZoom", "zoomBar"):
+            n = p.find(rid, nodes)
+            if n:
+                out[rid] = n
+        return out
+
+    nodes = p.dump()
+    fixed = places()
+    box = p.find("viewfinderCard", nodes)
+    bar = fixed["zoomBar"]
+    names_y = (box.b + fixed["btnShutter"].t) // 2
+    wide = p.size()[0] if hasattr(p, "size") else box.r + box.l
+    done = []
+
+    def at(rid):
+        n = fixed[rid]
+        p.tap_xy(n.cx, n.cy)
+
+    def rest():
+        time.sleep(rnd.choice((0.05, 0.1, 0.25, 0.5, 1.0, 2.0)))
+
+    def name():
+        p.tap_xy(wide * rnd.choice((0.33, 0.52, 0.70)), names_y)
+
+    def number():
+        p.tap_xy(bar.l + bar.w * rnd.choice((0.13, 0.37, 0.62, 0.86)), bar.cy)
+
+    def drag():
+        a, b = rnd.sample((0.1, 0.35, 0.6, 0.9), 2)
+        p.swipe(bar.l + bar.w * a, bar.cy, bar.l + bar.w * b, bar.cy, rnd.choice((120, 300, 700)))
+
+    def away():
+        p.sh("input keyevent " + rnd.choice(("HOME", "HOME", "BACK", "APP_SWITCH")))
+        rest()
+        p.start(0.1)
+
+    def dark():
+        p.sh("input keyevent SLEEP")
+        rest()
+        p.sh("input keyevent WAKEUP; wm dismiss-keyguard")
+
+    def style():
+        at("btnStylesToggle")
+        rest()
+        p.swipe(wide * 0.75, box.cy, wide * 0.25, box.cy, 160)
+        rest()
+        p.tap_xy(wide * 0.5, box.cy)
+
+    def panel():
+        at("btnCameraSettings")
+        rest()
+        at("btnCameraSettings")
+
+    actions = [
+        ("Foto", lambda: at("btnPrimaryPhoto"), 3), ("Video", lambda: at("btnPrimaryVideo"), 3), ("modalità", name, 4),
+        ("gira", lambda: at("btnSwitchCamera"), 3), ("scatto", lambda: at("btnShutter"), 6), ("numero", number, 3), ("zoom col dito", drag, 2),
+        ("esce e rientra", away, 3), ("schermo spento", dark, 1), ("stile", style, 1), ("impostazioni", panel, 1),
+        ("fuoco", lambda: p.tap_xy(wide * 0.4, box.cy), 1)
+    ]
+    bag = [(n, f) for n, f, w in actions for _ in range(w)]
+
+    def healthy(k):
+        """Torna a Foto e controlla che tutto funzioni ancora. Le ultime azioni finiscono nel messaggio."""
+        story = f"seme {seed}, giro {k}, prima: " + " > ".join(done[-14:])
+        if not p.focused():
+            p.start(2)
+        # Un filmato può essere ancora in corso, o un pannello aperto
+        for _ in range(3):
+            n = p.find("btnShutter")
+            if n and "Ferma" in (n.desc or ""):
+                p.tap_xy(n.cx, n.cy)
+                time.sleep(3)
+            n = p.find("btnPrimaryPhoto")
+            if n:
+                break
+            p.sh("input keyevent BACK")
+            time.sleep(1.5)
+            if not p.focused():
+                p.start(2)
+        try:
+            p.tap("btnPrimaryPhoto", sec=12, settle=2.5)
+            p.vf = None
+            p.check_live("maratona", 25)
+            if k % 2:
+                before = p.media()
+                p.tap("btnShutter", settle=0.3)
+                if not p.wait_new(before, sec=35):
+                    raise Fail("la foto non arriva")
+            else:
+                to_video(p)
+                before = p.media("video")
+                p.tap("btnShutter", settle=3.0)
+                wait_recorded(p, 2, time.time() + 30)
+                p.tap("btnShutter", settle=1.0)
+                if not p.wait_new(before, "video", sec=30):
+                    raise Fail("il video non si salva")
+            if p.crashes():
+                raise Fail("l'app si è chiusa o bloccata")
+        except Fail as e:
+            raise Fail(f"{e} [{story}]")
+
+    end = time.time() + float(os.environ.get("MINUTI", "14")) * 60
+    k = 0
+    while time.time() < end:
+        for _ in range(rnd.randint(5, 12)):
+            n, f = rnd.choice(bag)
+            done.append(n)
+            f()
+            rest()
+        k += 1
+        healthy(k)
+    return f"seme {seed}: {len(done)} azioni, {k} controlli, sempre in piedi"
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--pkg", required=True)
