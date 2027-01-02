@@ -67,3 +67,54 @@ class ZoomScale(val stops: FloatArray, val most: Float) {
         }
     }
 }
+
+/**
+ * Dove sta la barra dello zoom, e accanto la mano, in dp. Fino all'ultimo numero la barra sta in mezzo allo schermo. Oltre, la
+ * pillola resta dov'è e la barra si allunga verso sinistra, con i numeri che le scorrono sotto: a destra il posto della mano è
+ * sempre libero, e la mano non si sposta mai. Allungata del tutto, la barra e la mano insieme stanno di nuovo in mezzo.
+ *
+ * [wide] = larghezza dello schermo; [stops] = quanti numeri ci sono; [length] = quanti passi, compreso il tratto senza numeri.
+ */
+class BarShape(wide: Float, stops: Int, length: Float, hand: Boolean) {
+    private val middle = wide / 2f
+    private val last = max(0f, stops - 1f)
+    private val extra = max(0f, length - last)
+    /** La mano c'è solo dove la barra va oltre l'ultimo numero. */
+    private val beside = if (hand && extra > 0f) GAP + HAND else 0f
+
+    /** Tra un numero e il successivo: sugli schermi stretti si stringe, e ci sta tutto. */
+    val step: Float = min(STEP, (wide - 2f * (StageGeometry.MARGIN + SIDE) - 2f * ZoomScale.EDGE - beside) / max(1f, last + extra))
+
+    private val calm = middle - last * step / 2f
+    private val full = if (extra == 0f) calm else middle - ((last + extra) * step + beside) / 2f
+
+    /** Il centro della mano. */
+    val handX: Float = middle + (2f * ZoomScale.EDGE + (last + extra) * step + beside - HAND) / 2f
+
+    /** Dove sta il primo numero con lo zoom in [position] (vedi [ZoomScale.positionOf]). */
+    fun zero(position: Float): Float =
+        if (extra == 0f) calm else calm + (full - calm) * ((position - last) / extra).coerceIn(0f, 1f)
+
+    fun left(position: Float): Float = zero(position) - ZoomScale.EDGE
+    fun right(position: Float): Float = zero(position) + max(last, position) * step + ZoomScale.EDGE
+
+    /** Il punto della scala sotto al dito in [x]. [lent] = di quanti passi la barra era già scorsa quando il dito si è appoggiato. */
+    fun positionAt(x: Float, lent: Float): Float = (x - calm) / step + lent
+
+    /** Di quanti passi la barra è scorsa a sinistra. */
+    fun slid(position: Float): Float = (calm - zero(position)) / step
+
+    override fun equals(other: Any?) = other is BarShape && other.calm == calm && other.full == full && other.step == step && other.handX == handX
+    override fun hashCode() = (calm * 31f + full * 17f + step).hashCode()
+
+    companion object {
+        const val STEP = 54f
+        /** La mano, e quanto spazio la separa dalla barra. */
+        const val HAND = 44f
+        const val GAP = 8f
+        /** Almeno tanto tra la barra, o la mano, e il bordo dell'immagine. */
+        const val SIDE = 6f
+        /** Dopo quanti passi fatti dal dito la pillola l'ha raggiunto, se si è partiti con la barra già scorsa. */
+        const val CATCH = 3f
+    }
+}

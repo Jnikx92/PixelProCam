@@ -99,7 +99,7 @@ class ZoomCompositor(
         private const val SLOW_READ_REST = 5
         private const val USUAL_READ_NS = 2_500_000.0
         private const val READ_STEP_NS = 700_000.0
-        // La mano accesa: da quanti schermi al secondo in su, a 30x, si rinuncia a tenere fermo
+        // Tenendo ferma l'immagine: da quanti schermi al secondo in su, a 30x, ci si rinuncia
         private const val HOLD_RUSH = 2.5
         // Quanta scena si confronta, in schermi: più è larga più ci sono dettagli, più è stretta più la misura è fine
         private const val HOLD_WINDOW = 2.0
@@ -683,9 +683,12 @@ class ZoomCompositor(
     private var glancedFrom = 0.0
     val glances: Int get() = glance.count
 
-    /** La mano è accesa: l'immagine resta ferma sulla scena anche se il telefono trema. */
+    /** Da 15x in su l'immagine si tiene ferma sulla scena anche se il telefono trema; [hand] = la mano è accesa: di più. Vedi [HoldStill]. */
     @Volatile var holding = false
+    @Volatile var hand = false
     private val hold = HoldStill()
+    /** Quanto balla l'immagine da 15x in su: per la Diagnostica. */
+    val shake = ShakeMeter()
     private val pan = SmoothPan()
     /** Con chi si confrontano i fotogrammi mentre si tiene fermo: sempre lo stesso, così gli errori non si sommano. */
     private var anchor: Slot? = null
@@ -978,13 +981,17 @@ class ZoomCompositor(
         val frame = if (backed) min(plan.frameLog, model.backLog) else plan.frameLog
         bridge.fit(plan.shownLog, frame)
         // Lo scarto della lente lo raccorda già il passaggio: qui conta solo ciò che ha fatto la mano
-        hold.update(nowNs, slot.x - slot.lensX, slot.y - slot.lensY, plan.shownLog, frame, mini.unitLog, holding && plan.known)
+        val sceneX = slot.x - slot.lensX
+        val sceneY = slot.y - slot.lensY
+        hold.update(nowNs, sceneX, sceneY, plan.shownLog, frame, mini.unitLog, holding && plan.known, hand)
+        val unit = exp(plan.shownLog)
+        shake.feel(nowNs, sceneX * unit, sceneY * unit, (sceneX - hold.x) * unit, (sceneY - hold.y) * unit, holding && plan.known && model.isSteady(nowNs))
         look.heldX = hold.x
         look.heldY = hold.y
         // Nei video le immagini sono già 60 al secondo, e a zoom fermo il mirino è l'immagine della fotocamera così com'è
         val spare = max(0.0, (exp(-frame) - exp(-plan.shownLog)) / 2.0)
         pan.update(
-            nowNs, slot.ts, motion, exp(plan.shownLog), max(0.0, spare - abs(bridge.visibleX)), max(0.0, spare - abs(bridge.visibleY)),
+            nowNs, slot.ts, motion, unit, max(0.0, spare - abs(bridge.visibleX)), max(0.0, spare - abs(bridge.visibleY)),
             motionTrust, motionGain, allowed = !films && !holding && !guesses && plan.known && !glance.active
         )
         val told = slot.lens?.takeIf { toldLens(it) }
@@ -1070,7 +1077,7 @@ class ZoomCompositor(
     /** Capisce se il telefono si muove in fretta: dal sensore, o dalle immagini se il sensore non c'è. */
     private fun feelRush(nowNs: Long) {
         val unit = exp(plan.shownZoom)
-        // Con la mano accesa il tremolio non conta, per quanto sia forte: conta di quanto ci si sposta davvero
+        // Dove l'immagine si tiene ferma il tremolio non conta, per quanto sia forte: conta di quanto ci si sposta davvero
         val v = if (holding && !motion.speed(nowNs).isNaN()) {
             motion.travel(nowNs, WideGlance.SPAN_NS) * 1e9 / WideGlance.SPAN_NS * unit / max(1.0, HOLD_RUSH * (unit / 30.0).pow(0.7))
         } else {
@@ -1287,7 +1294,7 @@ class ZoomCompositor(
             val late = nowNs - it.askedNs > (if (it.leap != null) LEAP_TIMEOUT_NS else if (it.crossing) CROSSING_TIMEOUT_NS else COMPARE_TIMEOUT_NS)
             if (it.aside) {
                 if (nowNs - it.askedNs > ASIDE_TIMEOUT_NS) comparison = null
-                // Con la mano accesa il confronto con l'immagine ampia va portato a termine: il fotogramma nuovo aspetta un attimo
+                // Tenendo ferma l'immagine il confronto con quella ampia va portato a termine: il fotogramma nuovo aspetta un attimo
                 else if (holding && !rush && it.old == null && !late) return
             } else if (late) conclude(it, null) else return
         }
@@ -1517,7 +1524,7 @@ class ZoomCompositor(
         newest { it.placed && it.view == fresh.view }?.let { model.onMeasured(it.zoom, it.shift) }
     }
 
-    /** La mano è accesa: dove sta adesso, in [fresh], ciò che si vede? [old] = l'ultimo fotogramma messo a posto. */
+    /** L'immagine si tiene ferma: dove sta adesso, in [fresh], ciò che si vede? [old] = l'ultimo fotogramma messo a posto. */
     private fun steadily(fresh: Slot, old: Slot, nowNs: Long): Comparison {
         val a = anchor?.takeIf {
             it.filled && it.placed && it.ts == anchorTs && it !== fresh && it.view == old.view &&
@@ -1799,7 +1806,7 @@ class ZoomCompositor(
             if (m != null && m.found) correct(fresh, old, m, c)
             else if (m != null && old == null) {
                 if (m.light) mini.relight(c.index, toneOfWide(fresh, m))
-                // Dove si è lo dicono intanto i fotogrammi inseguiti uno per uno, con la mano accesa, o il sensore di movimento
+                // Dove si è lo dicono intanto i fotogrammi inseguiti uno per uno, da 15x in su, o il sensore di movimento
                 val followed = (holding && fresh.seen) || (motionTrust > -0.2 && motion.moved(fresh.ts - 50_000_000L, fresh.ts, moved))
                 if (m.weak && followed) mini.believe(c.index, fresh.ts)
             }

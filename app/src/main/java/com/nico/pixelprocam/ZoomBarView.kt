@@ -21,6 +21,7 @@ import kotlin.math.roundToInt
 /**
  * La barra dello zoom: vetro sopra l'immagine, i numeri fermi e una pillola che dice dove si è. C'è un numero solo, quello
  * nella pillola: la barra non ne tiene uno suo, mostra lo zoom che le viene dato. Mentre si trascina la pillola è una goccia.
+ * Oltre l'ultimo numero si allunga verso sinistra, e a destra resta libero il posto della mano: vedi [BarShape].
  */
 class ZoomBarView @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null) : ViewGroup(context, attrs) {
     interface Listener {
@@ -36,7 +37,6 @@ class ZoomBarView @JvmOverloads constructor(context: Context, attrs: AttributeSe
     }
 
     private val density = resources.displayMetrics.density
-    private val step = 54f * density
     private val half = 24f * density
     private val number = Fonts.paint(16f * density, 600).apply { color = 0xFFFFFFFF.toInt() }
     private val big = Fonts.paint(16f * density, 750)
@@ -71,14 +71,43 @@ class ZoomBarView @JvmOverloads constructor(context: Context, attrs: AttributeSe
             rebuild()
         }
 
+    /** In questa modalità accanto alla barra, da 15x in su, può comparire la mano: il suo posto resta libero. */
+    var hand = false
+        set(value) {
+            if (field == value) return
+            field = value
+            rebuild()
+        }
+
+    private var shape = BarShape(0f, 1, 0f, false)
+
+    /** Il centro della mano, in dp, su uno schermo largo [wide] dp. */
+    fun handX(wide: Float): Float = shapeOn(wide).handX
+
+    private fun shapeOn(wide: Float) = BarShape(wide, scale.stops.size, scale.length, hand)
+
+    private fun fit() {
+        shape = shapeOn(width / density)
+        slide()
+    }
+
     /** Lo zoom mostrato. È lo stesso valore che muove l'immagine, mai una copia addolcita. */
     var zoom = 1f
         set(value) {
             if (field == value) return
             field = value
             text = ZoomScale.label(value)
+            slide()
             invalidate()
         }
+
+    private val position: Float get() = scale.positionOf(zoom.coerceIn(scale.first, scale.last))
+
+    /** I posti per chi usa TalkBack seguono i numeri quando la barra scorre. */
+    private fun slide() {
+        val by = -shape.slid(position) * shape.step * density
+        for (s in spots) s.translationX = by
+    }
     private var text = "1×"
 
     /** Qualcuno sta trascinando lo zoom: la barra, Zoom+, le due dita o lo scatto tenuto premuto. */
@@ -111,11 +140,13 @@ class ZoomBarView @JvmOverloads constructor(context: Context, attrs: AttributeSe
             spots.add(spot)
             addView(spot)
         }
+        if (width > 0) fit()
         requestLayout()
         invalidate()
     }
 
-    private fun xOf(position: Float) = width / 2f + (position - (scale.stops.size - 1) / 2f) * step
+    /** Dove si vede adesso il punto [at] della scala. */
+    private fun xOf(at: Float) = (shape.zero(position) + at * shape.step) * density
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.getSize(heightMeasureSpec))
@@ -125,9 +156,10 @@ class ZoomBarView @JvmOverloads constructor(context: Context, attrs: AttributeSe
     }
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        fit()
         val y = ((height - 48f * density) / 2f).toInt()
         spots.forEachIndexed { i, s ->
-            val x = (xOf(i.toFloat()) - s.measuredWidth / 2f).toInt()
+            val x = ((shape.zero(0f) + i * shape.step) * density - s.measuredWidth / 2f).toInt()
             s.layout(x, y, x + s.measuredWidth, y + s.measuredHeight)
         }
     }
@@ -141,16 +173,18 @@ class ZoomBarView @JvmOverloads constructor(context: Context, attrs: AttributeSe
     override fun onDraw(canvas: Canvas) {
         if (width == 0) return
         val y = height / 2f
-        val x = xOf(scale.positionOf(zoom.coerceIn(scale.first, scale.last)))
-        val n = scale.stops.size
-        cap.set(xOf(0f) - ZoomScale.EDGE * density, y - half, max(xOf(n - 1f), x) + ZoomScale.EDGE * density, y + half)
+        val now = position
+        val step = shape.step * density
+        val zero = shape.zero(now) * density
+        val x = zero + now * step
+        cap.set(shape.left(now) * density, y - half, shape.right(now) * density, y + half)
         glass.draw(canvas, cap, half, density, colors.panel)
         val hold = held.value.coerceIn(0f, 1f)
 
         // Puntini e numeri svaniscono prima che la goccia li tocchi, e nessun puntino esce dal vetro
         if (hold > 0f) {
             for (i in 0 until scale.length.roundToInt()) for (f in DOTS) {
-                val at = xOf(i + f)
+                val at = zero + (i + f) * step
                 val seen = ZoomScale.dotSeen(at / density, x / density, cap.right / density)
                 if (seen == 0f) continue
                 paint.color = fade(0xFFFFFFFF.toInt(), 0.75f * hold * seen)
@@ -158,7 +192,7 @@ class ZoomBarView @JvmOverloads constructor(context: Context, attrs: AttributeSe
             }
         }
         for (i in words.indices) {
-            val at = xOf(i.toFloat())
+            val at = zero + i * step
             val word = words[i]
             val seen = ZoomScale.numberSeen(at / density, x / density, halves[i])
             if (seen > 0f) {
@@ -208,8 +242,12 @@ class ZoomBarView @JvmOverloads constructor(context: Context, attrs: AttributeSe
     private var downX = 0f
     private var pressed = -1
     private var moved = false
+    /** Di quanti passi la barra era già scorsa quando il dito si è appoggiato, e quanta strada ha fatto da lì. */
+    private var lent = 0f
+    private var gone = 0f
 
     private fun stopAt(x: Float): Int {
+        val step = shape.step * density
         val i = ((x - xOf(0f)) / step).roundToInt()
         return if (i in scale.stops.indices && abs(x - xOf(i.toFloat())) <= step * 0.52f) i else -1
     }
@@ -221,6 +259,8 @@ class ZoomBarView @JvmOverloads constructor(context: Context, attrs: AttributeSe
                 if (event.x < cap.left - 6f * density || event.x > cap.right + 6f * density || abs(event.y - height / 2f) > half + 6f * density) return false
                 downX = event.x
                 moved = false
+                lent = shape.slid(position)
+                gone = 0f
                 pressed = stopAt(event.x)
                 parent?.requestDisallowInterceptTouchEvent(true)
                 listener?.onFinger(true)
@@ -233,7 +273,9 @@ class ZoomBarView @JvmOverloads constructor(context: Context, attrs: AttributeSe
                     listener?.onLetGo()
                     listener?.onDragStart()
                 }
-                if (moved) listener?.onDrag(scale.zoomAt((event.x - xOf(0f)) / step))
+                // Partiti con la barra già scorsa, pillola e dito non stanno allo stesso punto della scala: ci tornano strada facendo
+                gone = max(gone, abs(event.x - downX) / (density * shape.step))
+                if (moved) listener?.onDrag(scale.zoomAt(shape.positionAt(event.x / density, lent * max(0f, 1f - gone / BarShape.CATCH))))
                 return true
             }
             MotionEvent.ACTION_UP -> {

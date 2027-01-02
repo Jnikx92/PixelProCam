@@ -82,20 +82,93 @@ class ScreenTest {
         }
     }
 
-    /** La freccetta delle impostazioni: sotto Foto e Video, e sopra la fascia dove lo striscio in su torna alla schermata principale. */
+    /** Sotto Foto e Video non c'è più niente: l'ultima riga scende, ma resta fuori dalla fascia dove lo striscio in su torna alla schermata principale. */
     @Test
-    fun `la freccetta sta sotto l'ultima riga e fuori dalla zona dei gesti`() {
+    fun `l'ultima riga sta appena sopra la zona dei gesti`() {
         for (s in screens) {
             val g = stage(s)
             val name = "schermo ${s[0].toInt()}x${s[1].toInt()}"
-            assertTrue("$name: la freccetta tocca i tasti", g.handleY - g.handleTall / 2f >= g.lowTop + g.lowRow - 0.01f)
-            assertTrue("$name: la freccetta finisce nella zona dei gesti", g.handleY + g.handleTall / 2f <= s[1] - max(s[3], s[4]) + 0.01f)
-            assertTrue("$name: la zona da toccare è troppo bassa (${g.handleTall})", g.handleTall >= 22f)
+            val under = s[1] - max(s[3], s[4]) - (g.lowTop + g.lowRow)
+            assertTrue("$name: l'ultima riga finisce nella zona dei gesti ($under)", under >= 10f)
+            assertTrue("$name: sotto l'ultima riga avanza troppo spazio ($under)", under <= 30f)
             // Zoom+ premuto si allunga, ma non arriva mai alle righe vicine
             val half = g.zoomTall / 2f
             assertTrue("$name: Zoom+ non riesce ad allungarsi (${g.zoomTall})", g.zoomTall >= g.round + 24f)
             assertTrue("$name: Zoom+ allungato copre le modalità", g.shutterY - half >= g.slotY + g.slotRow / 2f - 1f)
             assertTrue("$name: Zoom+ allungato copre l'ultima riga", g.shutterY + half <= g.lowTop + 0.01f)
+        }
+    }
+
+    /** La barra dello zoom e la mano, su ogni schermo e a ogni zoom: mai una sull'altra, mai fuori dall'immagine. */
+    @Test
+    fun `la barra dello zoom non arriva mai alla mano`() {
+        val scales = listOf(
+            ZoomScale(floatArrayOf(0.5f, 1f, 2f, 5f, 10f), 120f), ZoomScale(floatArrayOf(0.5f, 1f, 2f, 5f, 10f), 30f),
+            ZoomScale(floatArrayOf(1f, 2f, 5f, 10f), 30f), ZoomScale(floatArrayOf(1f, 2f), 20f), ZoomScale(floatArrayOf(0.5f, 1f, 2f, 5f), 20f)
+        )
+        for (wide in listOf(320f, 360f, 384f, 393f, 411.43f, 412f, 448f, 600f, 840f)) for (scale in scales) for (hand in listOf(true, false)) {
+            val b = BarShape(wide, scale.stops.size, scale.length, hand)
+            val name = "schermo largo $wide, ${scale.stops.size} numeri, mano $hand"
+            val left = b.handX - BarShape.HAND / 2f
+            var before = Float.NaN
+            var zoom = scale.first
+            while (zoom <= scale.last * 1.0001f) {
+                val p = scale.positionOf(min(zoom, scale.last))
+                assertTrue("$name: a ${zoom}x la barra esce a sinistra (${b.left(p)})", b.left(p) >= StageGeometry.MARGIN + 5.9f)
+                assertTrue("$name: a ${zoom}x la barra esce a destra (${b.right(p)})", b.right(p) <= wide - StageGeometry.MARGIN - 5.9f)
+                if (hand) assertTrue("$name: a ${zoom}x la barra tocca la mano (${left - b.right(p)})", left - b.right(p) >= (if (wide < 340f) 0f else 4f))
+                val pill = b.zero(p) + p * b.step
+                assertTrue("$name: la pillola esce dalla barra", pill + 26f <= b.right(p) + 0.01f && pill - 26f >= b.left(p) - 0.01f)
+                // Ingrandendo la pillola non torna mai indietro, se non di un niente
+                if (!before.isNaN()) assertTrue("$name: la pillola torna indietro a ${zoom}x", pill >= before - 0.35f)
+                before = pill
+                zoom *= 1.01f
+            }
+            if (hand) assertTrue("$name: la mano esce dall'immagine", b.handX + BarShape.HAND / 2f <= wide - StageGeometry.MARGIN - 5.9f)
+            val calm = (b.left(0f) + b.right(0f)) / 2f
+            assertEquals("$name: fino all'ultimo numero la barra sta in mezzo", wide / 2f, calm, 0.01f)
+            val most = scale.length
+            val end = if (hand) b.handX + BarShape.HAND / 2f else b.right(most)
+            assertEquals("$name: allungata, barra e mano stanno in mezzo", wide / 2f, (b.left(most) + end) / 2f, 0.01f)
+        }
+        // Sul Pixel 11 Pro XL i numeri restano alla distanza di sempre, e accanto alla mano c'è lo spazio giusto
+        val pixel = BarShape(411.43f, 5, 5f, true)
+        assertEquals(BarShape.STEP, pixel.step, 0f)
+        assertEquals(8f, pixel.handX - 22f - pixel.right(5f), 0.01f)
+        assertEquals(9f, pixel.handX - 22f - pixel.right(4f), 0.01f)
+    }
+
+    /** Il dito sulla barra: da fermo o dopo averla già fatta scorrere, lo zoom parte da dov'è e non salta. */
+    @Test
+    fun `trascinando la barra lo zoom non salta`() {
+        val scale = ZoomScale(floatArrayOf(0.5f, 1f, 2f, 5f, 10f), 120f)
+        val b = BarShape(411.43f, 5, 5f, true)
+        for (zoom in listOf(0.5f, 1f, 3f, 10f, 15f, 40f, 120f)) {
+            val from = scale.positionOf(zoom)
+            val lent = b.slid(from)
+            val pill = b.zero(from) + from * b.step
+            assertEquals("a ${zoom}x il dito sulla pillola trova lo zoom che c'è", from, b.positionAt(pill, lent), 1e-3f)
+            // Verso sinistra si torna fino a 0,5x, senza scatti
+            var gone = 0f
+            var before = from
+            var x = pill
+            while (x > 20f) {
+                x -= 1f
+                gone = max(gone, abs(x - pill) / b.step)
+                val p = b.positionAt(x, lent * max(0f, 1f - gone / BarShape.CATCH)).coerceIn(0f, 5f)
+                assertTrue("a $x torna indietro o salta (${before - p})", before - p in -1e-4f..0.05f)
+                before = p
+            }
+            assertEquals("si arriva a 0,5x", 0f, before, 1e-4f)
+            // Verso destra si arriva in fondo prima che finisca lo schermo
+            gone = 0f
+            x = pill
+            while (x < 400f) {
+                x += 1f
+                gone = max(gone, abs(x - pill) / b.step)
+                before = b.positionAt(x, lent * max(0f, 1f - gone / BarShape.CATCH)).coerceIn(0f, 5f)
+            }
+            assertEquals("si arriva a 120x", 5f, before, 1e-4f)
         }
     }
 

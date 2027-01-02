@@ -19,7 +19,7 @@ class HoldStillTest {
     private val vsync = 8_333_333L
 
     /** Il telefono guarda in [hand] (schermi): ritorna dove si vede il centro, in schermi, a ogni aggiornamento dello schermo. */
-    private fun watch(zoom: Float, seconds: Double, on: Boolean = true, hand: (Double) -> Double): List<Double> {
+    private fun watch(zoom: Float, seconds: Double, on: Boolean = true, tight: Boolean = true, hand: (Double) -> Double): List<Double> {
         val hold = HoldStill()
         val shown = ln(zoom.toDouble())
         // La fotocamera arriva a 30x: più su il margine è quello che avanza
@@ -32,7 +32,7 @@ class HoldStillTest {
             // I fotogrammi sono 30 al secondo: tra uno e l'altro la scena nel fotogramma non cambia
             val frameT = Math.floor(t * 30) / 30
             val scene = -hand(frameT) * screen
-            hold.update(n, scene, 0.0, shown, frame, 0.0, on)
+            hold.update(n, scene, 0.0, shown, frame, 0.0, on, tight)
             assertTrue("il ritaglio non esce dal fotogramma", abs(hold.x) <= (exp(-frame) - screen) / 2 + 1e-9)
             out += hand(frameT) + hold.x / screen
             t += vsync / 1e9
@@ -66,6 +66,73 @@ class HoldStillTest {
             }
             assertTrue("il passo più lungo è ${fastest / (speed * vsync / 1e9)} volte quello del telefono", fastest < speed * vsync / 1e9 * 1.9)
         }
+    }
+
+    /** Quanto va e viene, più di una volta e mezza al secondo, in centesimi di schermo. */
+    private fun shake(path: List<Double>): Double {
+        val meter = ShakeMeter()
+        path.forEachIndexed { i, v -> meter.feel(1_000_000_000L + i * vsync, v, 0.0, v, 0.0, true) }
+        return meter.shown
+    }
+
+    @Test
+    fun `senza la mano l'immagine balla molto meno del telefono, ma segue chi si sposta`() {
+        for (zoom in listOf(15f, 30f, 60f, 120f)) {
+            // Il dondolio vero di una mano (video del 2/1/2027, a 120x): lento e ampio, con sopra un tremito piccolo e svelto
+            val k = zoom / 120.0
+            fun hand(t: Double) = k * (0.16 * sin(2 * PI * 0.8 * t) + 0.05 * sin(2 * PI * 2.3 * t + 1) + 0.02 * sin(2 * PI * 5.1 * t + 2))
+            val phone = ArrayList<Double>()
+            for (i in 0 until 720) phone += hand(Math.floor(i * vsync / 1e9 * 30) / 30)
+            val loose = watch(zoom, 6.0, tight = false) { hand(it) }
+            val firm = watch(zoom, 6.0, tight = true) { hand(it) }
+            assertTrue("a ${zoom}x balla ${shake(loose)} contro ${shake(phone)} del telefono", shake(loose) < shake(phone) * 0.32)
+            assertTrue("con la mano a ${zoom}x è ferma (${shake(firm)})", shake(firm) < 0.05)
+        }
+        // Spostandosi di uno schermo e mezzo in sei decimi di secondo: la segue, e quando ci si ferma si ferma anche lei
+        val seen = watch(120f, 3.0, tight = false) { t -> 1.5 * ((t - 0.5) / 0.6).coerceIn(0.0, 1.0) }
+        val half = seen.indexOfFirst { it > 0.75 } * vsync / 1e9
+        assertTrue("a metà strada è indietro di ${half - 0.8} s", half - 0.8 < 0.24)
+        assertTrue("si ferma a ${seen.last()}", seen.last() in 1.25..1.5)
+        val stopped = seen.drop(((1.1 + 0.45) / (vsync / 1e9)).toInt())
+        assertTrue("dopo mezzo secondo scivola ancora di ${stopped.max() - stopped.min()}", stopped.max() - stopped.min() < 0.05)
+        for (i in 1 until seen.size) assertTrue("non torna mai indietro", seen[i] - seen[i - 1] > -1e-6)
+    }
+
+    @Test
+    fun `accendendo e spegnendo la mano l'immagine non salta`() {
+        val hold = HoldStill()
+        val shown = ln(120.0)
+        val frame = ln(30.0)
+        val screen = exp(-shown)
+        var n = 1_000_000_000L
+        var before = 0.0
+        for (i in 0 until 900) {
+            val t = i * vsync / 1e9
+            val scene = -(0.25 * sin(2 * PI * 0.5 * t)) * screen
+            hold.update(n, scene, 0.0, shown, frame, 0.0, true, hand = i / 180 % 2 == 1)
+            val seen = (hold.x - scene) / screen - 0.0
+            if (i > 0) assertTrue("salto di ${abs(seen - before)} a $t s", abs(seen - before) < 0.02)
+            before = seen
+            n += vsync
+        }
+    }
+
+    @Test
+    fun `il misuratore sente il tremito e non gli spostamenti`() {
+        val m = ShakeMeter()
+        var n = 1_000_000_000L
+        for (i in 0 until 1200) {
+            val t = i * vsync / 1e9
+            // Nella fotocamera un tremito di tre volte al secondo, sullo schermo solo uno spostamento lento
+            m.feel(n, 0.03 * sin(2 * PI * 3 * t), 0.0, 0.1 * t, 0.0, true)
+            n += vsync
+        }
+        assertEquals("il tremito", 2.1, m.taken, 0.35)
+        assertTrue("lo spostamento ${m.shown}", m.shown < 1.2)
+        val before = m.seconds
+        m.feel(n + 2_000_000_000L, 5.0, 0.0, 5.0, 0.0, true)
+        m.feel(n + 2_008_000_000L, 9.0, 0.0, 9.0, 0.0, false)
+        assertEquals("dopo una pausa o durante uno zoom non si conta", before, m.seconds, 0.0)
     }
 
     @Test

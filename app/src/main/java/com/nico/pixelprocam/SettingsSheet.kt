@@ -66,7 +66,7 @@ class WordButton(context: Context) : FrameLayout(context) {
  * Le impostazioni: un vetro che sale dal bordo basso dell'immagine e lì rientra. Sta dentro la sua cornice, con gli stessi
  * lati, lo stesso fondo e gli stessi angoli, in ogni formato: così non copre mai un tasto. Dentro ci sono solo le righe che
  * servono nella modalità in uso; "Altro" lo allunga fino a coprire tutta l'immagine. Si chiude solo quando lo decide chi lo
- * usa: con la X, con la freccetta, tirandolo giù o toccando fuori.
+ * usa: con la X al posto della rotella, tirandolo giù o toccando fuori.
  */
 class SettingsSheet @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null) : FrameLayout(context, attrs) {
     private class Line(val title: String, val view: LinearLayout, val name: TextView, val group: ConnectedGroup)
@@ -129,8 +129,6 @@ class SettingsSheet @JvmOverloads constructor(context: Context, attrs: Attribute
     var onMore: (() -> Unit)? = null
     /** Lo si è tirato giù col dito. */
     var onLeave: (() -> Unit)? = null
-    /** A che punto è, da 0 a 1: la freccetta sotto Foto e Video si gira insieme a lui. */
-    var onMove: ((Float) -> Unit)? = null
     var backdrop: Backdrop?
         get() = glass.backdrop
         set(value) { glass.backdrop = value }
@@ -307,7 +305,6 @@ class SettingsSheet @JvmOverloads constructor(context: Context, attrs: Attribute
             visibility = INVISIBLE
             accessibilityPaneTitle = null
         }
-        onMove?.invoke(0f)
     }
 
     /** Vero se si può rifare le righe senza che si veda: è chiusa del tutto. */
@@ -367,7 +364,6 @@ class SettingsSheet @JvmOverloads constructor(context: Context, attrs: Attribute
         // Le righe più lontane dal bordo lo seguono con un filo di ritardo, come una fisarmonica
         lines.forEachIndexed { i, l -> l.view.translationY = (1f - o) * 9f * (i + 1) * density }
         keys.translationY = (1f - o) * 9f * (lines.size + 1) * density
-        if (!warming) onMove?.invoke(o)
         invalidate()
     }
 
@@ -452,13 +448,6 @@ class SettingsSheet @JvmOverloads constructor(context: Context, attrs: Attribute
         open.speed = 0f
     }
 
-    /** Il vetro sale quanto il dito che striscia in su, dalla freccetta, dai tasti o dall'immagine: [up] è la strada fatta, in dp. */
-    fun pullUp(up: Float, time: Long) {
-        val p = pull ?: Pull(max(0f, open.value), 0f).also { pull = it }
-        warming = false
-        pullTo(p.from + up / max(1f, rise()), time)
-    }
-
     private fun pullTo(to: Float, time: Long) {
         val p = pull ?: return
         val next = max(0f, if (to > 1f) 1f + (to - 1f) * 0.12f else to)
@@ -483,89 +472,6 @@ class SettingsSheet @JvmOverloads constructor(context: Context, attrs: Attribute
             run(Motion.wanted)
         } else onLeave?.invoke()
         return stays
-    }
-}
-
-/**
- * La freccetta delle impostazioni, sotto Foto e Video. Da chiuse punta in su: si tira su o si tocca. Da aperte si gira in giù,
- * e toccandola le chiude. Finché non la si è tirata una volta dice anche che cosa apre.
- */
-class HandleView @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null) : View(context, attrs) {
-    private val density = resources.displayMetrics.density
-    private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 3.4f * density
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-        color = 0xDBFFFFFF.toInt()
-    }
-    private val words = Fonts.paint(14f * density, 600).apply { textAlign = Paint.Align.LEFT; color = 0xFFFFFFFF.toInt() }
-    private val wide = words.measureText(WORD)
-    private val arrow = Path()
-
-    /** La parola, da 0 a 1, e il respiro della freccetta mentre c'è. */
-    private val said = Spring(0f, 240f, 27f)
-    private var beat = 0f
-    private var open = 0f
-    private val motion = Motion { dt ->
-        val moving = said.step(dt)
-        val talks = said.target > 0f
-        beat = if (talks || moving) (beat + dt) % BEAT else 0f
-        invalidate()
-        moving || talks
-    }
-
-    init {
-        isClickable = true
-        isFocusable = true
-    }
-
-    override fun getAccessibilityClassName(): CharSequence = Button::class.java.name
-
-    /** Dice, o smette di dire, che cosa apre. */
-    fun tell(on: Boolean) {
-        val goal = if (on) 1f else 0f
-        if (said.target == goal) return
-        said.target = goal
-        if (on) beat = 0f
-        if (Motion.wanted && isAttachedToWindow) motion.start() else { said.jump(goal); invalidate() }
-    }
-
-    /** A che punto sono le impostazioni: la freccetta si gira con loro, e a metà strada si alza un filo. */
-    fun follow(value: Float) {
-        val next = value.coerceIn(0f, 1f)
-        if (next == open) return
-        open = next
-        invalidate()
-    }
-
-    override fun onDetachedFromWindow() {
-        super.onDetachedFromWindow()
-        motion.stop()
-        said.jump(0f)
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        val t = said.value.coerceIn(0f, 1f)
-        val x = width / 2f - (wide + 8f * density) / 2f * t
-        val sway = if (Motion.wanted) t * (3f * cos(2f * PI.toFloat() * beat / BEAT) - 0.5f) else 0f
-        val y = height / 2f + (sway - 5f * sin(PI.toFloat() * open)) * density
-        val k = ((open - 0.25f) / 0.5f).coerceIn(0f, 1f)
-        val bend = (3.2f - 6.4f * k * k * (3f - 2f * k)) * density
-        arrow.rewind()
-        arrow.moveTo(x - 10f * density, y + bend)
-        arrow.lineTo(x, y - bend)
-        arrow.lineTo(x + 10f * density, y + bend)
-        canvas.drawPath(arrow, line)
-        if (t > 0.02f) {
-            words.alpha = (235f * t * t).toInt()
-            canvas.drawText(WORD, x + 22f * density, Fonts.baseline(words, height / 2f), words)
-        }
-    }
-
-    private companion object {
-        const val WORD = "Impostazioni"
-        const val BEAT = 1.25f
     }
 }
 

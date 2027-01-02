@@ -188,8 +188,6 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         /** Il nome sulla targhetta quando la Macro è al lavoro, e fino a quale zoom ha senso: oltre c'è il teleobiettivo. */
         const val MACRO = "Macro"
         const val MACRO_MOST_ZOOM = 2.6f
-        /** Quante volte, al massimo, la freccetta dice da sola "Impostazioni" a chi non l'ha mai tirata su. */
-        const val HANDLE_CALLS = 24
         /** Mezza larghezza del vetro di uno stile rispetto all'immagine. */
         const val STYLE_PANE = 176f / 396f
         /** I social appena comparsi da soli: per questo tempo un tocco lì vale ancora per la riga di prima. */
@@ -567,9 +565,12 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
     // Mirino PiP + Stabilizzazione dello zoom >= 15x stile Google Camera
     private var isZoomMinimapVisible: Boolean = false
     private var isZoomMinimapExpanded: Boolean = false
-    /** Oltre 15x c'è la mano: tiene ferma l'immagine, ed è accesa finché non la si spegne con un tocco. Vedi [HoldStill]. */
+    /**
+     * Oltre 15x l'immagine si tiene un po' ferma da sola, e c'è la mano: un tocco la inchioda, un altro la libera. Non si accende
+     * mai da sé e riparte sempre spenta, come nella Fotocamera Pixel (richiesta del 2/1/2027). Vedi [HoldStill].
+     */
     private var isZoomStabilizationActive: Boolean = false
-    private var handOn: Boolean = true
+    private var handOn: Boolean = false
     /** Le misure del mirino, solo nell'app di prova: finiscono nella Diagnostica. */
     private var viewfinderLog: ViewfinderLog? = null
     private var lastBindMs = 0L
@@ -697,10 +698,8 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
     private var oneHandZoomMoved: Boolean = false
 
     // Gesti già imparati: finché uno non si è usato una volta, lo schermo lo suggerisce
-    private var settingsPulled: Boolean = false
     private var zoomPlusSlid: Boolean = false
     private var zoomPlusTaps: Int = 0
-    private var handleCalls: Int = 0
 
     // Video Rapido da modalità Foto (QuickTake: tieni premuto -> registra + scorri in avanti per zoom + lucchetto).
     // Spento per ora, come chiesto il 30/12/2026: tenendo premuto lo scatto la foto parte quando si alza il dito
@@ -1128,9 +1127,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
 
         // Sensore, hardware, interfaccia e comandi
         oneHandZoomEnabled = prefs.getBoolean("one_hand_zoom_enabled", true)
-        settingsPulled = prefs.getBoolean("learned_settings_pull", false)
         zoomPlusSlid = prefs.getBoolean("learned_zoom_slide", false)
-        handleCalls = prefs.getInt("settings_handle_calls", 0)
         mirrorSelfies = prefs.getBoolean("mirror_selfies", false)
         shutterSound = prefs.getBoolean("shutter_sound", false)
         frontHighRes = prefs.getBoolean("front_high_res", false)
@@ -1141,7 +1138,6 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
             VolumeKeyAction.SHUTTER
         )
         isZoomMinimapExpanded = prefs.getBoolean("zoom_minimap_expanded", false)
-        handOn = prefs.getBoolean("hand_on", true)
         // Non hanno più una voce nelle impostazioni: sono sempre al loro valore migliore
         selectedRearSensor = RearSensorSlot.AUTO
         continuousAutoFocusEnabled = true
@@ -1194,16 +1190,16 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
             .remove("style_saturation")
             .remove("style_warmth")
             .putBoolean("one_hand_zoom_enabled", oneHandZoomEnabled)
-            .putBoolean("learned_settings_pull", settingsPulled)
+            .remove("learned_settings_pull")
             .putBoolean("learned_zoom_slide", zoomPlusSlid)
-            .putInt("settings_handle_calls", handleCalls)
+            .remove("settings_handle_calls")
             .putBoolean("mirror_selfies", mirrorSelfies)
             .putBoolean("shutter_sound", shutterSound)
             .putBoolean("front_high_res", frontHighRes)
             .putBoolean("haptics_enabled", haptics.enabled)
             .putString("volume_key_action", volumeKeyAction.name)
             .putBoolean("zoom_minimap_expanded", isZoomMinimapExpanded)
-            .putBoolean("hand_on", handOn)
+            .remove("hand_on")
             .remove("lens_memory")
             .putString("lens_memory_photo", lensMemory)
             .putFloat("rear_min_zoom", rearMinZoom)
@@ -1377,6 +1373,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         unregisterMediaStoreObserver()
         cameraWasStopped = true
         leftAtMs = SystemClock.elapsedRealtime()
+        dropHand()
         super.onStop()
         step("in secondo piano")
         if (isTrial && SystemClock.elapsedRealtime() - storyKeptMs > 3_000L) {
@@ -1428,7 +1425,6 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         syncStage(animate = false)
         refreshScreen()
         restStyleAfterReturn()
-        callHandle(1_500L)
     }
 
     /**
@@ -1498,8 +1494,6 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         binding.zoomBar.dragging = false
         isOneHandZoomDragging = false
         glassHeld = false
-        if (low == Low.PULLING) { low = Low.SPENT; leaveSettings() }
-        hushHandleNow()
         setQuickShareDockVisible(false)
         hideFocus()
         // Uscendo a metà di un cambio di modalità la fotocamera è ancora quella di prima: la si riapre al rientro
@@ -4638,11 +4632,11 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         !rawDngEnabled && (currentPhotoMode == PhotoMode.STANDARD || currentPhotoMode == PhotoMode.NIGHT) && viewfinderMagnifies()
 
     /**
-     * Zoom da chiedere alla fotocamera per mostrare [hardware]: con la mano accesa un po' più largo, perché attorno a ciò che si
+     * Zoom da chiedere alla fotocamera per mostrare [hardware]: da 10x in su un po' più largo, perché attorno a ciò che si
      * vede resti il posto per compensare il tremolio. La differenza la ritaglia il mirino, e poi la foto.
      */
     private fun withRoomForHand(hardware: Float): Float =
-        if (handOn && handOffered()) hardware / HoldStill.room(displayZoomFor(hardware)) else hardware
+        if (handOffered()) hardware / HoldStill.room(displayZoomFor(hardware)) else hardware
 
     /** Zoom da chiedere all'hardware per mostrare [display]. Oltre il massimo ci pensa l'ingrandimento della vista. */
     private fun hardwareZoomFor(display: Float): Float = when {
@@ -5558,22 +5552,27 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
-    /** Un tocco sulla mano: la spegne o la riaccende. La scelta vale anche alle prossime aperture. */
+    /** Un tocco sulla mano: inchioda l'immagine, o la libera. */
     private fun toggleHand() {
         if (!isZoomStabilizationActive || !handOffered()) return
         handOn = !handOn
         syncHand()
-        savePreferences()
-        // Cambia quanto più largo riprende la fotocamera: nel mirino non si vede
-        if (camera != null && zoomAnimator?.isRunning != true && !isSmoothZoomLoopRunning) {
-            applyHybridZoom(desiredZoomRatio, allowMicroCrossfade = false, throttleCamera = false)
-        }
     }
 
-    /** La mano sta a sinistra della barra dello zoom: a destra la barra si allunga fino allo zoom massimo. */
+    /** Cambiando modalità e uscendo dall'app la mano si spegne: la riaccende chi la vuole. */
+    private fun dropHand() {
+        if (!handOn) return
+        handOn = false
+        syncHand()
+    }
+
+    /** La mano sta a destra della barra dello zoom, a portata di pollice: il suo posto lo tiene libero [BarShape]. */
     private fun syncHand() {
+        // Scendendo sotto i 15x si spegne: la volta dopo la riaccende chi la vuole
+        if (!isZoomStabilizationActive) handOn = false
         val offered = isZoomStabilizationActive && handOffered()
-        zoomFollower?.holding = offered && handOn
+        zoomFollower?.holding = offered
+        zoomFollower?.hand = offered && handOn
         binding.btnZoomStabilization.on = handOn
         binding.zoomMinimapView.isStabilized = offered && handOn
         fadeTo(binding.btnZoomStabilization, offered)
@@ -6360,8 +6359,6 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         val low = g.lowTop + g.lowRow / 2f
         centre(b.btnStylesToggle, g.sideX[0], low)
         centre(b.btnCameraSettings, g.sideX[3], low)
-        resize(b.settingsHandle, dp(180), (g.handleTall * d).roundToInt())
-        centre(b.settingsHandle, g.middle, g.handleY)
         b.primaryModeSwitch.translationY = g.lowTop * d
         for (row in listOf(b.modeGroup, b.appliedGroup)) row.translationY = (g.slotY - 24f) * d
         val slotWide = min(360f, g.width - 24f)
@@ -6440,7 +6437,6 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         b.modeGroup.held = !rowIsClear()
         val up = stageTall.value.coerceIn(0f, 1f)
         placeZoomBar()
-        b.btnZoomStabilization.translationX = (stageNow[0] + 9f) * d
         b.focusView.floor = (g.barTop - 10f - stageNow[1]) * d
         b.badges.translationX = (stageNow[0] + 12f) * d
         b.badges.translationY = g.badgeTop(up) * d
@@ -6472,7 +6468,9 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         val g = stage ?: return
         val lift = StageGeometry.LIFT * styleGlass.carousel.coerceIn(0f, 1.1f)
         binding.zoomBar.translationY = (g.barTop - 12f - lift) * dens
-        binding.btnZoomStabilization.translationY = (g.barTop + 2f - lift) * dens
+        // Sulla stessa riga della barra, e sempre nello stesso punto: la barra non ci arriva mai
+        binding.btnZoomStabilization.translationX = (binding.zoomBar.handX(g.width) - BarShape.HAND / 2f) * dens
+        binding.btnZoomStabilization.translationY = (g.barTop + (g.bar - BarShape.HAND) / 2f - lift) * dens
     }
 
     // ---- icone dritte per chi guarda, comunque si tenga il telefono
@@ -6577,6 +6575,8 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         val last = if (isVideoMode) 5.35f else 10.05f
         val stops = getActiveZoomMilestones().filter { it <= last && it <= most + 0.05f }.ifEmpty { listOf(1f) }
         binding.zoomBar.scale = ZoomScale(stops.toFloatArray(), max(most, stops.last()))
+        binding.zoomBar.hand = most >= HoldStill.FROM && handOffered()
+        placeZoomBar()
         showZoom()
     }
 
@@ -6703,8 +6703,6 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         fadeTo(b.btnStylesToggle, !quiet)
         fadeTo(b.primaryModeSwitch, !quiet && !manual)
         fadeTo(b.btnCameraSettings, !quiet && !manual)
-        fadeTo(b.settingsHandle, !quiet && !manual && !isStylesPanelVisible && activeCountdown == null)
-        b.settingsHandle.contentDescription = if (isSettingsPanelVisible) "Chiudi le impostazioni" else "Apri le impostazioni"
         fadeTo(b.manualTools, !quiet && manual)
         // Dove le targhette stanno sull'immagine, con gli stili aperti finirebbero a cavallo del vetro e addosso al nome dello stile
         val onGlass = isStylesPanelVisible && stage?.badgeOver(isWide16x9ViewfinderActive()) == true
@@ -6803,9 +6801,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
             if (isManualVisible) setManualVisible(false) else setStylesPanelVisible(!isStylesPanelVisible)
         }
         b.btnCameraSettings.setOnClickListener { haptics.click(it); setSettingsPanelVisible(!isSettingsPanelVisible) }
-        b.settingsHandle.setOnClickListener { haptics.click(it); setSettingsPanelVisible(!isSettingsPanelVisible) }
         b.settingsSheet.onLeave = { haptics.tick(b.settingsSheet); setSettingsPanelVisible(false) }
-        b.settingsSheet.onMove = { b.settingsHandle.follow(it) }
         b.settingsSheet.onManual = { haptics.click(b.settingsSheet); setSettingsPanelVisible(false); setManualVisible(true) }
         b.settingsSheet.onMore = { haptics.click(b.settingsSheet); setMorePageVisible(true) }
         val morePage = b.settingsSheet.page
@@ -6997,6 +6993,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun goToPhoto() {
         if (!isVideoMode || activeRecording != null) return
         haptics.click(binding.primaryModeSwitch)
+        dropHand()
         dropStyle(sameSession = false)
         closePanels()
         isVideoMode = false
@@ -7019,6 +7016,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
             return
         }
         haptics.click(binding.primaryModeSwitch)
+        dropHand()
         dropStyle(sameSession = false)
         closePanels()
         isVideoMode = true
@@ -7472,73 +7470,21 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
             // Le voci dei video servono solo nei video. In Foto le si leggeva lo stesso, qui: aprendo il pannello appena partita l'app si
             // aspettava il telefono, e l'animazione cominciava con uno scatto
             if (isVideoMode) activeFacts?.readVideo()
-            hushHandleNow()
             syncRows()
             sheet.openUp(Motion.wanted)
         } else {
             sheet.close(Motion.wanted)
-            callHandle(900L)
         }
         syncButtons()
         refreshScreen()
     }
 
-    // ---- le impostazioni si tirano su dalla freccetta, dalle modalità, da Foto e Video o dall'immagine
-
-    private val hushHandle = Runnable { binding.settingsHandle.tell(false) }
-    private val nameHandle = Runnable {
-        if (!canPullSettings() || shownSlot != Slot.MODES) return@Runnable
-        handleCalls++
-        savePreferences()
-        binding.settingsHandle.tell(true)
-        mainHandler.postDelayed(hushHandle, 6_000L)
-    }
-
-    /** La freccetta dice che cosa apre, tra [wait] millisecondi: finché non la si è tirata su una volta, e non all'infinito. */
-    private fun callHandle(wait: Long) {
-        mainHandler.removeCallbacks(nameHandle)
-        if (!settingsPulled && handleCalls < HANDLE_CALLS) mainHandler.postDelayed(nameHandle, wait)
-    }
-
-    private fun hushHandleNow() {
-        mainHandler.removeCallbacks(nameHandle)
-        mainHandler.removeCallbacks(hushHandle)
-        binding.settingsHandle.tell(false)
-    }
-
-    /** Il dito partito da lì sotto: niente, forse, sta tirando, ha finito ma è ancora giù. */
-    private enum class Low { NONE, WAITING, PULLING, SPENT }
-    private var low = Low.NONE
-    private var lowX = 0f
-    private var lowY = 0f
-
-    /** Vero se da qui si possono tirare su: lo scatto e i tasti tondi hanno già i loro gesti. */
-    private fun pullsFrom(x: Float, y: Float): Boolean {
-        val g = stage ?: return false
-        if (!canPullSettings()) return false
-        val at = y / dens
-        if (abs(at - g.slotY) <= 24f) return shownSlot == Slot.MODES
-        return abs(x / dens - g.middle) <= 92f && at >= g.lowTop && at <= g.handleY + g.handleTall / 2f
-    }
-
-    private fun pullSettings(time: Long) {
-        binding.settingsSheet.pullUp(0f, time)
-        setSettingsPanelVisible(true)
-    }
-
-    private fun leaveSettings() {
-        if (!binding.settingsSheet.letGo()) return
-        haptics.click(binding.settingsSheet)
-        if (!settingsPulled) { settingsPulled = true; savePreferences() }
-    }
-
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         when (ev.actionMasked) {
-            MotionEvent.ACTION_DOWN -> { fingerDown = true; keepStyle() }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { fingerDown = false; keepStyle() }
-        }
-        when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                fingerDown = true
+                keepStyle()
                 fun on(view: View) = ev.x >= view.x && ev.x <= view.x + view.width && ev.y >= view.y && ev.y <= view.y + view.height
                 // La riga è cambiata da sola mentre il dito scendeva: voleva una modalità, non aprire un social
                 if (isShareDockVisible && SystemClock.elapsedRealtime() - socialCameMs < SOCIAL_SETTLES_MS && on(binding.quickShareDock)) {
@@ -7548,39 +7494,11 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
                 // Toccando qualunque altra cosa le impostazioni si tolgono, e il tocco fa quello che deve fare
                 if (isSettingsPanelVisible) {
                     val b = binding
-                    if (!on(b.btnCameraSettings) && !on(b.settingsHandle) && !b.settingsSheet.holds(ev.x, ev.y)) setSettingsPanelVisible(false)
+                    if (!on(b.btnCameraSettings) && !b.settingsSheet.holds(ev.x, ev.y)) setSettingsPanelVisible(false)
                 }
-                low = if (pullsFrom(ev.x, ev.y)) Low.WAITING else Low.NONE
-                lowX = ev.x
-                lowY = ev.y
-            }
-            MotionEvent.ACTION_POINTER_DOWN -> if (low == Low.WAITING) low = Low.NONE
-            MotionEvent.ACTION_POINTER_UP -> if (low == Low.PULLING) { low = Low.SPENT; leaveSettings() }
-            MotionEvent.ACTION_MOVE -> if (low == Low.WAITING || low == Low.PULLING) {
-                val dx = ev.x - lowX
-                val dy = ev.y - lowY
-                val slop = 8f * dens
-                if (low == Low.WAITING && dx * dx + dy * dy > slop * slop) {
-                    low = if (dy < 0f && abs(dy) > abs(dx) && canPullSettings()) Low.PULLING else Low.NONE
-                    if (low == Low.PULLING) {
-                        // Il tasto da cui è partito il dito non deve scattare quando lo si alza
-                        val stop = MotionEvent.obtain(ev)
-                        stop.action = MotionEvent.ACTION_CANCEL
-                        super.dispatchTouchEvent(stop)
-                        stop.recycle()
-                        pullSettings(ev.eventTime)
-                    }
-                }
-                if (low == Low.PULLING) binding.settingsSheet.pullUp(-dy / dens - 8f, ev.eventTime)
-            }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                val was = low
-                low = Low.NONE
-                if (was == Low.PULLING) leaveSettings()
-                if (was == Low.PULLING || was == Low.SPENT) return true
             }
         }
-        return if (low == Low.PULLING || low == Low.SPENT) true else super.dispatchTouchEvent(ev)
+        return super.dispatchTouchEvent(ev)
     }
 
     private fun setMorePageVisible(visible: Boolean) {
@@ -7792,16 +7710,11 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         runOnUiThread { if (!isDestroyed) binding.btnGallery.setTag(R.id.btnGallery, msg) }
     }
 
-    // ---- dito sull'immagine: fuoco subito al tocco, impostazioni strisciando in su, modalità o stili di lato, zoom con due dita
+    // ---- dito sull'immagine: fuoco subito al tocco, modalità o stili di lato, zoom con due dita
 
     private fun hideFocus() {
         if (binding.focusView.shown || binding.focusView.locked) binding.focusView.hide()
     }
-
-    /** Strisciando in su si aprono le impostazioni, se non si sta già facendo altro. */
-    private fun canPullSettings(): Boolean =
-        !isSettingsPanelVisible && !isStylesPanelVisible && !isManualVisible && !isRecordingNow && !isCapturing && activeCountdown == null &&
-            binding.permissionOverlay.visibility != View.VISIBLE
 
     @SuppressLint("ClickableViewAccessibility")
     private fun setupTouchGestures() {
@@ -7824,7 +7737,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         var downX = 0f
         var downY = 0f
         var downTime = 0L
-        var way = 0            // 0 non si sa, 1 di lato, 2 in su o in giù, 3 sta tirando su le impostazioni, -1 gesto finito
+        var way = 0            // 0 non si sa, 1 di lato, 2 in su o in giù, -1 gesto finito
         val slop = 8f * dens
         val longPress = Runnable {
             if (way != 0) return@Runnable
@@ -7846,7 +7759,6 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
                     fingerOnZoom(true)
                     mainHandler.removeCallbacks(longPress)
                     if (way == 1 && isStylesPanelVisible) dropGlass(0f, 0f)
-                    if (way == 3) leaveSettings()
                     way = -1
                 }
                 MotionEvent.ACTION_POINTER_UP -> if (event.pointerCount <= 2) {
@@ -7867,20 +7779,14 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
                             glassHeld = true
                             glassMotion.start()
                         }
-                        if (way == 2 && dy < 0f && canPullSettings()) {
-                            way = 3
-                            pullSettings(event.eventTime)
-                        }
                     }
                     if (way == 1 && isStylesPanelVisible) slideGlass(dx)
-                    if (way == 3) binding.settingsSheet.pullUp(-dy / dens - 8f, event.eventTime)
                 }
                 MotionEvent.ACTION_UP -> {
                     mainHandler.removeCallbacks(longPress)
                     val dx = event.x - downX
                     val quick = abs(dx) / dens / max(1L, event.eventTime - downTime)
                     when {
-                        way == 3 -> leaveSettings()
                         way == 1 && isStylesPanelVisible -> dropGlass(dx, quick)
                         way == 1 && abs(dx) > 40f * dens && !isManualVisible -> stepMode(if (dx < 0f) 1 else -1)
                         way == 0 && isStylesPanelVisible && !styleGlass.full && styleBeside(downX, downY) != null -> styleBeside(downX, downY)?.let { chooseLook(it) }
@@ -7893,7 +7799,6 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
                 MotionEvent.ACTION_CANCEL -> {
                     mainHandler.removeCallbacks(longPress)
                     if (way == 1 && isStylesPanelVisible) dropGlass(0f, 0f)
-                    if (way == 3) leaveSettings()
                     way = -1
                     fingerOnZoom(false)
                     dropLensAnticipation()
@@ -7970,6 +7875,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
             return
         }
 
+        dropHand()
         dropStyle(sameSession = false)
         setQuickShareDockVisible(false)
         setManualVisible(false)
@@ -8205,7 +8111,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
 
     /**
      * Il punto che la fotocamera deve guardare per mettere a fuoco ciò che nel mirino sta in ([x], [y]), in pixel della vista.
-     * Oltre il suo zoom massimo, e con la mano accesa, sullo schermo c'è solo una parte di ciò che lei inquadra.
+     * Oltre il suo zoom massimo, e dove l'immagine si tiene ferma, sullo schermo c'è solo una parte di ciò che lei inquadra.
      */
     private fun meteringPointAt(x: Float, y: Float): androidx.camera.core.MeteringPoint {
         val view = binding.previewView
@@ -8813,7 +8719,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         val capture = imageCapture ?: return shutterNotReady()
         isCapturing = true
         val extraDigitalCrop = currentDigitalExtraScale
-        // Con la mano accesa ciò che si vede non sta al centro di ciò che la fotocamera riprende: la foto si ritaglia lì
+        // Da 15x in su ciò che si vede non sta al centro di ciò che la fotocamera riprende: la foto si ritaglia lì
         val aimed = zoomFollower?.takeIf { it.holding }
         val aimedTurn = try {
             camera?.cameraInfo?.getSensorRotationDegrees(capture.targetRotation) ?: 90
@@ -8823,8 +8729,8 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         val exposedAt = java.util.concurrent.atomic.AtomicLong(0L)
         val aimedNow = aimed?.centreAt(0L)
         stillTakenNs = 0L
-        // Ciò che si ingrandisce solo per via della mano non deve rimpicciolire la foto
-        val handShare = if (!handOn || !handOffered() || macroOn) 1f else
+        // Ciò che si ingrandisce solo per tenere ferma l'immagine non deve rimpicciolire la foto
+        val handShare = if (!handOffered() || macroOn) 1f else
             (extraDigitalCrop / max(1f, hardwareZoomFor(desiredZoomRatio) / maxHardwareZoomRatio)).coerceAtLeast(1f)
         val activeStyleMatrix = if (shouldApplyColorPipeline(forStillPhoto = true)) buildEffectiveColorMatrix(forStillPhoto = true) else null
         val look = currentLook

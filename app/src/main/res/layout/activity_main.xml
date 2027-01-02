@@ -356,13 +356,6 @@
         android:layout_height="52dp"
         android:contentDescription="Impostazioni" />
 
-    <!-- Sotto Foto e Video, sopra la barra dei gesti del telefono: si tira su o si tocca -->
-    <com.nico.pixelprocam.HandleView
-        android:id="@+id/settingsHandle"
-        android:layout_width="180dp"
-        android:layout_height="30dp"
-        android:contentDescription="Apri le impostazioni" />
-
     <LinearLayout
         android:id="@+id/manualTools"
         android:layout_width="wrap_content"

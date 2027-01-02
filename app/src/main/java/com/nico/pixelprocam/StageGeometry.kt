@@ -21,10 +21,10 @@ class StageGeometry(
     /** Sugli schermi bassi le distanze tra le righe si stringono, i tasti no. */
     private val tight = (height / 916f).coerceIn(0.76f, 1f)
 
-    /** Sotto l'ultima riga di tasti resta il posto per la freccetta delle impostazioni, fuori dalla zona dei gesti. */
-    private val floor = height - max(max(bottomInset, gestureInset) + 30f * tight, 38f * tight)
+    /** L'ultima riga di tasti sta appena sopra la zona dei gesti del telefono: tanto spazio sotto quanto ce n'è tra l'immagine e le modalità. */
+    private val floor = height - max(max(bottomInset, gestureInset) + UNDER * tight, 2f * UNDER * tight)
 
-    val margin = 8f
+    val margin = MARGIN
     val middle = width / 2f
 
     /** Fin qui, dall'alto, c'è il foro della fotocamera frontale, allineato con l'ora: niente scritte e niente tasti. */
@@ -33,10 +33,6 @@ class StageGeometry(
     /** Riga in fondo: Stili, Foto e Video, Impostazioni. */
     val lowRow = 52f
     val lowTop = floor - lowRow
-
-    /** Centro della freccetta che apre le impostazioni, sotto Foto e Video, e quanto è alta la zona da toccare. */
-    val handleY = floor + 15f * tight
-    val handleTall = 30f * tight
 
     /** Riga dello scatto. */
     val shutter = 88f
@@ -129,13 +125,17 @@ class StageGeometry(
         const val INSET = 12f
         /** L'immagine non è mai più bassa di così, nemmeno in una finestra minuscola. */
         const val LEAST = 48f
+        /** Tra l'ultima riga di tasti e la zona dei gesti. */
+        const val UNDER = 14f
+        /** Tra l'immagine e i lati dello schermo. */
+        const val MARGIN = 8f
     }
 }
 
 /**
  * La forma del vetro delle impostazioni, in dp. Vive dentro la cornice dell'immagine: stessi lati, stesso fondo, stessi
  * angoli, in 4:3, in 16:9 e mentre si passa dall'una all'altra; così non passa mai né sopra né sotto ai tasti. Un numero
- * solo, "aperto", dice a che punto è: da 0 nasce stretto in mezzo al bordo basso, proprio sopra la freccetta, e sale.
+ * solo, "aperto", dice a che punto è: da 0 nasce stretto in mezzo al bordo basso e sale.
  */
 class SheetShape {
     var left = 0f
