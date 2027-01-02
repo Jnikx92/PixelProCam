@@ -63,6 +63,9 @@ jobs:
           # Caricando un ramo si sceglie che cosa provare scrivendo nel messaggio, per esempio, [solo: ~Stili,blocco]
           SOLO="$CHIESTO"
           [ -n "$SOLO" ] || SOLO=$(printf '%s' "$MESSAGGIO" | sed -n 's/.*\[solo: \([^]]*\)\].*/\1/p' | head -1)
+          # Un telefono regolato in modo insolito: [animazioni spente], [lingua: ar-EG]
+          case "$MESSAGGIO" in *"[animazioni spente]"*) export SENZA_ANIMAZIONI=1;; esac
+          export LINGUA=$(printf '%s' "$MESSAGGIO" | sed -n 's/.*\[lingua: \([^]]*\)\].*/\1/p' | head -1)
           python3 collaudo/schermata.py --titolo "Android ${{ matrix.android }}" --pkg com.nico.gcampro.prova --apk apk/emulato.apk \
             --schermo "$RUNNER_TEMP/schermo.jar" --out risultati --solo "$SOLO" --monkey 1200 --max-min 28
       - name: Registro

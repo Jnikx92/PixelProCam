@@ -412,6 +412,8 @@ class ConnectedGroup @JvmOverloads constructor(context: Context, attrs: Attribut
     }
 
     private fun follow() {
+        // La fila si sta rifacendo: i tasti avvisano uno per uno, quando gli altri non ci sono ancora
+        if (spots.size != items.size) return
         spots.forEachIndexed { i, s ->
             s.press.target = if (s.isPressed) 1f else 0f
             s.pick.target = if (i == chosen) 1f else 0f
@@ -467,7 +469,7 @@ class ConnectedGroup @JvmOverloads constructor(context: Context, attrs: Attribut
 
     /** Posto di ogni tasto: tutti di seguito, centrati; quello premuto prende qualche punto ai vicini. */
     private fun arrange() {
-        if (items.isEmpty() || width == 0) return
+        if (items.isEmpty() || spots.size != items.size || width == 0) return
         var sum = 0f
         for (i in items.indices) sum += widthOf(i) + if (i < items.lastIndex) gapAfter(i) else 0f
         val free = (width - paddingLeft - paddingRight).toFloat()

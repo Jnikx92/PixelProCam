@@ -283,6 +283,7 @@ class Phone:
         if clear:
             self.sh(f"pm clear {self.pkg}")
             self.grant()
+            self.unusual()
         self.viewfinder_kind()
         self.start()
         self.vf = None
@@ -315,6 +316,17 @@ class Phone:
         os.remove(tmp)
         self.sh(f"mkdir -p {d}; cp /data/local/tmp/prefs.xml {f}; U=$(stat -c %u /data/data/{self.pkg}); "
                 f"chown $U:$U {d} {f}; chmod 771 {d}; chmod 660 {f}; restorecon -R {d}")
+
+    def unusual(self):
+        """
+        Un telefono regolato in modo insolito, se chiesto: SENZA_ANIMAZIONI (voce "Rimuovi animazioni" dell'accessibilità) e LINGUA
+        (per esempio ar-EG, che si scrive da destra a sinistra). Il 2/1/2027 con le animazioni spente l'app si chiudeva passando a Video.
+        """
+        if os.environ.get("SENZA_ANIMAZIONI"):
+            for k in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
+                self.sh(f"settings put global {k} 0")
+        if os.environ.get("LINGUA"):
+            self.sh(f"cmd locale set-app-locales {self.pkg} --locales {os.environ['LINGUA']}")
 
     def grant(self, names=("CAMERA", "RECORD_AUDIO")):
         """Concede i permessi come fa la pagina Impostazioni di Android."""
@@ -2301,6 +2313,11 @@ def t_monkey(p):
         r = p.sh(f"monkey -p {p.pkg} -s {seed} --throttle 90 {mix} -v 1500", 600)
         fin = "Monkey finished" in r
         bad = re.search(r"// (CRASH|NOT RESPONDING).*", r)
+        if bad and p.pkg not in bad.group(0):
+            # Si è chiusa un'altra app del telefono emulato (di solito System UI): non è la nostra, si va avanti con altri tocchi
+            out.append(f"serie {seed}: fermata da {bad.group(0)[3:60]}")
+            p.fresh()
+            continue
         out.append(f"serie {seed}: {'1500 tocchi, nessun blocco' if fin and not bad else 'INTERROTTA ' + (bad.group(0) if bad else '')}")
         if bad or not fin:
             i = r.find("// CRASH")
@@ -2488,14 +2505,17 @@ def t_no_mic(p):
         before = p.media("video")
         p.tap("btnShutter", settle=2.5)
         p.snap("domanda_microfono")
-        for _ in range(4):
+        asked = False
+        # Mentre la finestra si apre i tocchi non contano: si insiste finché non se ne va
+        for _ in range(10):
             deny = next((n for n in p.dump() if "permission_deny" in n.id), None)
             if deny:
+                asked = True
                 p.tap_xy(deny.cx, deny.cy)
-                time.sleep(2)
+            elif asked:
                 break
-            time.sleep(1)
-        else:
+            time.sleep(1.5)
+        if not asked:
             raise Fail("nessuna domanda sul microfono")
         n = p.wait_id("btnShutter", 20)
         alone = "Ferma" in (n.desc or "")
@@ -2553,7 +2573,7 @@ def t_still(p):
         p.snap("alla_fine")
     finally:
         for k in scales:
-            p.sh(f"settings delete global {k}")
+            p.sh(f"settings put global {k} 1")
         p.sh("cmd power set-mode 0; cmd battery reset")
     return "modalità, impostazioni, stili, frontale, foto e video a posto"
 
@@ -2800,6 +2820,13 @@ def t_marathon(p):
         """Torna a Foto e controlla che tutto funzioni ancora. Le ultime azioni finiscono nel messaggio."""
         story = f"seme {seed}, giro {k}, prima: " + " > ".join(done[-14:])
         rested()
+        # Appena scattata una foto al posto delle modalità ci sono i social: un tocco lì apre l'elenco per condividere
+        for _ in range(4):
+            if p.focused():
+                break
+            p.sh("am force-stop com.android.intentresolver")
+            p.sh("input keyevent BACK")
+            p.start(3)
         if not p.focused():
             p.start(2)
         # Un filmato può essere ancora in corso, o un pannello aperto
@@ -2881,6 +2908,7 @@ def main():
     p.sh("svc power stayon true; settings put system screen_off_timeout 1800000")
     # Un telefono emulato lento mostra "System UI isn't responding" sopra a tutto. I blocchi dell'app si leggono dal registro
     p.sh("settings put global hide_error_dialogs 1")
+    p.unusual()
     # Le guide del sistema a schermo intero coprono i pulsanti
     p.sh("settings put secure immersive_mode_confirmations confirmed")
     ver = re.search(r"versionName=(\S+)", p.sh(f"dumpsys package {a.pkg}"))

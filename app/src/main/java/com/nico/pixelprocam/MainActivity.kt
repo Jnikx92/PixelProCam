@@ -52,6 +52,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.os.Process
+import android.os.StatFs
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.Settings
@@ -8794,6 +8795,13 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
         }, delayMs)
     }
 
+    /** Meno di 50 MB liberi: uno scatto o un video non riusciti si spiegano così, "riprova" non servirebbe a niente. */
+    private fun isStorageFull(): Boolean = try {
+        StatFs(Environment.getExternalStorageDirectory().path).availableBytes < 50L * 1024 * 1024
+    } catch (_: Exception) {
+        false
+    }
+
     private fun shutterNotReady() {
         isCapturing = false
         notice("Un attimo, la fotocamera si sta preparando", 1500L)
@@ -9021,7 +9029,7 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
                     activeBurst = null
                     endAutoNightShot()
                     isCapturing = false
-                    notice("Scatto non riuscito, riprova")
+                    notice(if (isStorageFull()) "Memoria del telefono piena: libera spazio per scattare" else "Scatto non riuscito, riprova", 3_500L)
                     shotLog.event("errore scatto: ${exception.message.orEmpty().take(80)}")
                 }
             }
@@ -10140,14 +10148,21 @@ open class MainActivity : AppCompatActivity(), SensorEventListener {
                             loadVideoThumbnail(savedUri)
                             setQuickShareDockVisible(true, autoHide = true)
                             showStatus(if (isQuickVideo) "Video rapido salvato" else "Video salvato")
-                            if (event.hasError() && !stopAsked) notice("Registrazione interrotta, il video è salvo fin qui")
+                            if (event.hasError() && !stopAsked) notice(
+                                if (event.error == VideoRecordEvent.Finalize.ERROR_INSUFFICIENT_STORAGE) "Memoria del telefono piena: il video è salvo fin qui"
+                                else "Registrazione interrotta, il video è salvo fin qui", 3_500L
+                            )
                         }
                     } else if (isQuickVideo && event.error == VideoRecordEvent.Finalize.ERROR_NO_VALID_DATA) {
                         notice("Tieni premuto più a lungo per il video")
                     } else {
                         notice(
-                            if (event.error == VideoRecordEvent.Finalize.ERROR_NO_VALID_DATA) "Video troppo breve"
-                            else "Registrazione interrotta (${event.error})"
+                            when {
+                                event.error == VideoRecordEvent.Finalize.ERROR_INSUFFICIENT_STORAGE || isStorageFull() ->
+                                    "Memoria del telefono piena: libera spazio per registrare"
+                                event.error == VideoRecordEvent.Finalize.ERROR_NO_VALID_DATA -> "Video troppo breve"
+                                else -> "Registrazione interrotta (${event.error})"
+                            }, 3_500L
                         )
                     }
                     if (wasQuickRebind && !isVideoMode && !isDestroyed) {
